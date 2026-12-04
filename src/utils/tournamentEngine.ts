@@ -1,0 +1,878 @@
+import {
+  Associado,
+  Campeonato,
+  ClassificacaoLinha,
+  DisciplinaConfig,
+  GolRegistro,
+  Jogo,
+  JogoEvento,
+  ResultadoCurto,
+  StatusClassificacao,
+  SumulaJogo,
+  TimeCampeonato,
+  VotoCraque,
+} from '../types/club';
+
+export interface PlacarCalculado {
+  mandante: number;
+  visitante: number;
+}
+
+export function calcularPlacarPorEventos(
+  jogo: Pick<Jogo, 'id' | 'timeMandanteId' | 'timeVisitanteId'>,
+  eventos: JogoEvento[]
+): PlacarCalculado {
+  let mandante = 0;
+  let visitante = 0;
+
+  for (const ev of eventos) {
+    if (ev.jogoId !== jogo.id) continue;
+    if (ev.tipo === 'gol' || ev.tipo === 'penalti_marcado') {
+      if (ev.timeId === jogo.timeMandanteId) mandante += 1;
+      else if (ev.timeId === jogo.timeVisitanteId) visitante += 1;
+    } else if (ev.tipo === 'gol_contra') {
+      if (ev.timeId === jogo.timeMandanteId) visitante += 1;
+      else if (ev.timeId === jogo.timeVisitanteId) mandante += 1;
+    }
+  }
+
+  return { mandante, visitante };
+}
+
+export function obterPlacarEfetivoJogo(
+  jogo: Jogo,
+  eventos: JogoEvento[],
+  sumulas: SumulaJogo[]
+): PlacarCalculado | null {
+  const sumula = sumulas.find((s) => s.jogoId === jogo.id);
+  const jogoEventos = eventos.filter((e) => e.jogoId === jogo.id);
+
+  if (sumula && (sumula.periodoAtual !== 'nao_iniciado' || jogoEventos.length > 0)) {
+    return calcularPlacarPorEventos(jogo, jogoEventos);
+  }
+  if (jogo.placarMandante !== null && jogo.placarVisitante !== null) {
+    return { mandante: jogo.placarMandante, visitante: jogo.placarVisitante };
+  }
+  return null;
+}
+
+export interface ClassificacaoResultado {
+  linhas: ClassificacaoLinha[];
+  explicacoesDesempate: string[];
+}
+
+export function calcularClassificacaoCompleta(
+  times: TimeCampeonato[],
+  jogos: Jogo[],
+  eventos: JogoEvento[] = [],
+  sumulas: SumulaJogo[] = []
+): ClassificacaoResultado {
+  const statsMap = new Map<
+    string,
+    {
+      time: TimeCampeonato;
+      pontos: number;
+      jogos: number;
+      vitorias: number;
+      empates: number;
+      derrotas: number;
+      golsPro: number;
+      golsContra: number;
+      saldoGols: number;
+      cartoesVermelhos: number;
+      cartoesAmarelos: number;
+      ultimos5: ResultadoCurto[];
+    }
+  >();
+
+  times.forEach((time) => {
+    statsMap.set(time.id, {
+      time,
+      pontos: 0,
+      jogos: 0,
+      vitorias: 0,
+      empates: 0,
+      derrotas: 0,
+      golsPro: 0,
+      golsContra: 0,
+      saldoGols: 0,
+      cartoesVermelhos: 0,
+      cartoesAmarelos: 0,
+      ultimos5: [],
+    });
+  });
+
+  // Somente jogos encerrados (excluindo Final) contam na classificação oficial
+  const jogosClassificatorios = jogos
+    .filter((j) => j.fase !== 'final' && j.status === 'finalizado')
+    .sort((a, b) => {
+      const da = a.dataIso || '';
+      const db = b.dataIso || '';
+      if (da !== db) return da.localeCompare(db);
+      return (a.numeroJogo ?? 0) - (b.numeroJogo ?? 0);
+    });
+
+  const jogoIdsClassificatorios = new Set(jogosClassificatorios.map((j) => j.id));
+
+  jogosClassificatorios.forEach((j) => {
+    const placar = obterPlacarEfetivoJogo(j, eventos, sumulas);
+    if (!placar) return;
+    const m = statsMap.get(j.timeMandanteId);
+    const v = statsMap.get(j.timeVisitanteId);
+    if (!m || !v) return;
+
+    const gm = placar.mandante;
+    const gv = placar.visitante;
+
+    m.jogos += 1;
+    v.jogos += 1;
+    m.golsPro += gm;
+    m.golsContra += gv;
+    v.golsPro += gv;
+    v.golsContra += gm;
+
+    if (gm > gv) {
+      m.vitorias += 1;
+      m.pontos += 3;
+      v.derrotas += 1;
+      m.ultimos5.push('V');
+      v.ultimos5.push('D');
+    } else if (gm < gv) {
+      v.vitorias += 1;
+      v.pontos += 3;
+      m.derrotas += 1;
+      v.ultimos5.push('V');
+      m.ultimos5.push('D');
+    } else {
+      m.empates += 1;
+      v.empates += 1;
+      m.pontos += 1;
+      v.pontos += 1;
+      m.ultimos5.push('E');
+      v.ultimos5.push('E');
+    }
+
+    m.saldoGols = m.golsPro - m.golsContra;
+    v.saldoGols = v.golsPro - v.golsContra;
+  });
+
+  // Contabiliza cartões disciplinares dos jogos classificatórios encerrados
+  eventos.forEach((ev) => {
+    if (!jogoIdsClassificatorios.has(ev.jogoId)) return;
+    const t = statsMap.get(ev.timeId);
+    if (!t) return;
+    if (ev.tipo === 'vermelho') t.cartoesVermelhos += 1;
+    if (ev.tipo === 'amarelo') t.cartoesAmarelos += 1;
+  });
+
+  const baseList = Array.from(statsMap.values()).map((row) => ({
+    ...row,
+    ultimos5: row.ultimos5.slice(-5),
+  }));
+
+  // Helper para confronto direto entre exatamente 2 times
+  const compararConfrontoDireto = (idA: string, idB: string): number => {
+    let ptsA = 0;
+    let ptsB = 0;
+    let sgA = 0;
+    let gpA = 0;
+    let gpB = 0;
+
+    for (const j of jogosClassificatorios) {
+      const involves =
+        (j.timeMandanteId === idA && j.timeVisitanteId === idB) ||
+        (j.timeMandanteId === idB && j.timeVisitanteId === idA);
+      if (!involves) continue;
+      const placar = obterPlacarEfetivoJogo(j, eventos, sumulas);
+      if (!placar) continue;
+      const gA = j.timeMandanteId === idA ? placar.mandante : placar.visitante;
+      const gB = j.timeMandanteId === idB ? placar.mandante : placar.visitante;
+      gpA += gA;
+      gpB += gB;
+      sgA += gA - gB;
+      if (gA > gB) ptsA += 3;
+      else if (gB > gA) ptsB += 3;
+      else {
+        ptsA += 1;
+        ptsB += 1;
+      }
+    }
+
+    if (ptsB !== ptsA) return ptsB - ptsA;
+    if (sgA !== 0) return -sgA;
+    if (gpB !== gpA) return gpB - gpA;
+    return 0;
+  };
+
+  // Conta quantos times estão empatados em Pontos + Vitórias para aplicar Confronto Direto apenas se forem 2
+  const countTiedOnPtsAndWins = (pts: number, wins: number) =>
+    baseList.filter((r) => r.pontos === pts && r.vitorias === wins).length;
+
+  const explicacoesDesempate: string[] = [];
+
+  const sorted = [...baseList].sort((a, b) => {
+    if (b.pontos !== a.pontos) return b.pontos - a.pontos;
+    if (b.vitorias !== a.vitorias) return b.vitorias - a.vitorias;
+
+    const tiedCount = countTiedOnPtsAndWins(a.pontos, a.vitorias);
+    if (tiedCount === 2) {
+      const h2h = compararConfrontoDireto(a.time.id, b.time.id);
+      if (h2h !== 0) return h2h;
+    }
+
+    if (b.saldoGols !== a.saldoGols) return b.saldoGols - a.saldoGols;
+    if (b.golsPro !== a.golsPro) return b.golsPro - a.golsPro;
+    if (a.cartoesVermelhos !== b.cartoesVermelhos) {
+      return a.cartoesVermelhos - b.cartoesVermelhos;
+    }
+    if (a.cartoesAmarelos !== b.cartoesAmarelos) {
+      return a.cartoesAmarelos - b.cartoesAmarelos;
+    }
+    return a.time.slotNumero - b.time.slotNumero;
+  });
+
+  // Gera explicação legível dos critérios que definiram cada empate
+  const criterioPorTime = new Map<string, string>();
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (a.pontos !== b.pontos || (a.jogos === 0 && b.jogos === 0)) continue;
+
+    let motivo = 'Sorteio / Ordem do grupo';
+    if (a.vitorias !== b.vitorias) {
+      motivo = `Vitórias (${a.vitorias} × ${b.vitorias})`;
+    } else if (
+      countTiedOnPtsAndWins(a.pontos, a.vitorias) === 2 &&
+      compararConfrontoDireto(a.time.id, b.time.id) !== 0
+    ) {
+      motivo = 'Confronto direto';
+    } else if (a.saldoGols !== b.saldoGols) {
+      motivo = `Saldo de gols (${a.saldoGols >= 0 ? `+${a.saldoGols}` : a.saldoGols} × ${b.saldoGols >= 0 ? `+${b.saldoGols}` : b.saldoGols})`;
+    } else if (a.golsPro !== b.golsPro) {
+      motivo = `Gols pró (${a.golsPro} × ${b.golsPro})`;
+    } else if (a.cartoesVermelhos !== b.cartoesVermelhos) {
+      motivo = `Menos vermelhos (${a.cartoesVermelhos} × ${b.cartoesVermelhos})`;
+    } else if (a.cartoesAmarelos !== b.cartoesAmarelos) {
+      motivo = `Menos amarelos (${a.cartoesAmarelos} × ${b.cartoesAmarelos})`;
+    }
+
+    criterioPorTime.set(a.time.id, motivo);
+    explicacoesDesempate.push(
+      `${i + 1}º ${a.time.nomeTime} à frente de ${i + 2}º ${b.time.nomeTime} (${a.pontos} pts) por ${motivo}.`
+    );
+  }
+
+  const totalJogosPorTime = Math.max(0, (times.length - 1) * 2);
+  const segundoColocado = sorted[1];
+
+  const linhas: ClassificacaoLinha[] = sorted.map((row, idx) => {
+    const jogosRestantes = Math.max(0, totalJogosPorTime - row.jogos);
+    const maxPts = row.pontos + jogosRestantes * 3;
+    let statusVaga: StatusClassificacao = 'na_briga';
+
+    if (totalJogosPorTime > 0 && jogosClassificatorios.length > 0) {
+      const todosEncerrados = sorted.every((s) => s.jogos >= totalJogosPorTime);
+      if (todosEncerrados) {
+        statusVaga = idx < 2 ? 'classificado' : 'eliminado';
+      } else {
+        // Quantos times ainda podem terminar estritamente acima ou empatar com row.pontos?
+        const timesQuePodemPassar = sorted.filter((other) => {
+          if (other.time.id === row.time.id) return false;
+          const restOther = Math.max(0, totalJogosPorTime - other.jogos);
+          return other.pontos + restOther * 3 >= row.pontos;
+        }).length;
+
+        if (idx < 2 && timesQuePodemPassar < 2) {
+          statusVaga = 'classificado';
+        } else if (segundoColocado && maxPts < segundoColocado.pontos) {
+          statusVaga = 'eliminado';
+        }
+      }
+    }
+
+    return {
+      ...row,
+      statusVaga,
+      criterioDesempateUsado: criterioPorTime.get(row.time.id),
+    };
+  });
+
+  return { linhas, explicacoesDesempate };
+}
+
+export interface EstatisticaJogador {
+  associado: Associado;
+  jogos: number;
+  gols: number;
+  golsContra: number;
+  assistencias: number;
+  amarelos: number;
+  vermelhos: number;
+  craquesDoJogo: number;
+  mediaGols: number;
+}
+
+export function calcularEstatisticasJogadores(
+  associados: Associado[],
+  jogos: Jogo[],
+  eventos: JogoEvento[],
+  sumulas: SumulaJogo[],
+  golsLegacy: GolRegistro[] = []
+): Record<string, EstatisticaJogador> {
+  const map: Record<string, EstatisticaJogador> = {};
+  const jogosCountedPerPlayer: Record<string, Set<string>> = {};
+
+  associados.forEach((a) => {
+    map[a.id] = {
+      associado: a,
+      jogos: 0,
+      gols: 0,
+      golsContra: 0,
+      assistencias: 0,
+      amarelos: 0,
+      vermelhos: 0,
+      craquesDoJogo: 0,
+      mediaGols: 0,
+    };
+    jogosCountedPerPlayer[a.id] = new Set();
+  });
+
+  const finishedGameIds = new Set(
+    jogos.filter((j) => j.status === 'finalizado').map((j) => j.id)
+  );
+  const gamesWithEvents = new Set(eventos.map((e) => e.jogoId));
+
+  sumulas.forEach((s) => {
+    if (!s.encerrada && !finishedGameIds.has(s.jogoId)) return;
+    [...s.escalacaoMandanteIds, ...s.escalacaoVisitanteIds].forEach((id) => {
+      jogosCountedPerPlayer[id]?.add(s.jogoId);
+    });
+    if (s.craqueVencedorId && map[s.craqueVencedorId]) {
+      map[s.craqueVencedorId].craquesDoJogo += 1;
+    }
+  });
+
+  eventos.forEach((ev) => {
+    const sumula = sumulas.find((s) => s.jogoId === ev.jogoId);
+    const isCountable = finishedGameIds.has(ev.jogoId) || sumula?.encerrada;
+    if (!isCountable) return;
+
+    jogosCountedPerPlayer[ev.associadoId]?.add(ev.jogoId);
+    if (ev.assistenciaId) jogosCountedPerPlayer[ev.assistenciaId]?.add(ev.jogoId);
+
+    const st = map[ev.associadoId];
+    if (st) {
+      if (ev.tipo === 'gol' || ev.tipo === 'penalti_marcado') {
+        st.gols += 1;
+      } else if (ev.tipo === 'gol_contra') {
+        st.golsContra += 1;
+      } else if (ev.tipo === 'amarelo') {
+        st.amarelos += 1;
+      } else if (ev.tipo === 'vermelho') {
+        st.vermelhos += 1;
+      }
+    }
+
+    if (ev.assistenciaId && map[ev.assistenciaId]) {
+      map[ev.assistenciaId].assistencias += 1;
+    }
+  });
+
+  // Compatibilidade com registros antigos de gols que não tenham eventos de súmula
+  golsLegacy.forEach((g) => {
+    if (gamesWithEvents.has(g.jogoId)) return;
+    const st = map[g.associadoId];
+    if (st) {
+      st.gols += g.quantidade;
+      jogosCountedPerPlayer[g.associadoId]?.add(g.jogoId);
+    }
+  });
+
+  Object.keys(map).forEach((id) => {
+    const gamesCount = jogosCountedPerPlayer[id]?.size ?? 0;
+    map[id].jogos = gamesCount;
+    map[id].mediaGols = gamesCount > 0 ? Number((map[id].gols / gamesCount).toFixed(2)) : 0;
+  });
+
+  return map;
+}
+
+export interface DisciplinaJogadorResumo {
+  associado: Associado;
+  amarelosAtivos: number;
+  vermelhos: number;
+  suspenso: boolean;
+  pendurado: boolean;
+  motivoSuspensao?: string;
+}
+
+export function calcularDisciplina(
+  associados: Associado[],
+  jogos: Jogo[],
+  eventos: JogoEvento[],
+  config: DisciplinaConfig
+): {
+  suspensos: DisciplinaJogadorResumo[];
+  pendurados: DisciplinaJogadorResumo[];
+  todosComCartao: DisciplinaJogadorResumo[];
+} {
+  const cutoffMs = config.zeradoParaMataMata && config.zeradoEm ? Date.parse(config.zeradoEm) : 0;
+  const jogosPorId = new Map(jogos.map((j) => [j.id, j]));
+
+  const maxFinishedRound = jogos
+    .filter((j) => j.status === 'finalizado')
+    .reduce((acc, j) => Math.max(acc, j.rodada), 0);
+
+  const summaryMap = new Map<
+    string,
+    {
+      associado: Associado;
+      amarelosAtivos: number;
+      vermelhos: number;
+      ultimoCartaoRodada: number;
+      ultimoVermelhoRodada: number;
+    }
+  >();
+
+  associados.forEach((a) => {
+    summaryMap.set(a.id, {
+      associado: a,
+      amarelosAtivos: 0,
+      vermelhos: 0,
+      ultimoCartaoRodada: 0,
+      ultimoVermelhoRodada: 0,
+    });
+  });
+
+  const sortedEvents = [...eventos].sort((a, b) => a.criadoEm.localeCompare(b.criadoEm));
+
+  sortedEvents.forEach((ev) => {
+    const rec = summaryMap.get(ev.associadoId);
+    if (!rec) return;
+    const jogo = jogosPorId.get(ev.jogoId);
+    const rodada = jogo?.rodada ?? 1;
+    const evMs = Date.parse(ev.criadoEm) || 0;
+
+    if (ev.tipo === 'amarelo') {
+      if (!cutoffMs || evMs > cutoffMs) {
+        rec.amarelosAtivos += 1;
+        rec.ultimoCartaoRodada = Math.max(rec.ultimoCartaoRodada, rodada);
+      }
+    } else if (ev.tipo === 'vermelho') {
+      rec.vermelhos += 1;
+      rec.ultimoVermelhoRodada = Math.max(rec.ultimoVermelhoRodada, rodada);
+    }
+  });
+
+  const suspensos: DisciplinaJogadorResumo[] = [];
+  const pendurados: DisciplinaJogadorResumo[] = [];
+  const todosComCartao: DisciplinaJogadorResumo[] = [];
+
+  const limite = Math.max(1, config.amarelosParaSuspensao || 3);
+
+  summaryMap.forEach((rec) => {
+    const extraSusp = config.suspensoesExtrasPorJogador?.[rec.associado.id] ?? 0;
+    const suspensoPorVermelho =
+      rec.vermelhos > 0 &&
+      maxFinishedRound > 0 &&
+      rec.ultimoVermelhoRodada >= maxFinishedRound - Math.max(0, config.jogosSuspensaoVermelho - 1);
+
+    const ciclosAmarelos = Math.floor(rec.amarelosAtivos / limite);
+    const restoAmarelos = rec.amarelosAtivos % limite;
+    const suspensoPorAmarelos =
+      ciclosAmarelos > 0 && restoAmarelos === 0 && rec.ultimoCartaoRodada >= maxFinishedRound;
+
+    const suspenso = extraSusp > 0 || suspensoPorVermelho || suspensoPorAmarelos;
+    const pendurado = !suspenso && restoAmarelos === limite - 1 && rec.amarelosAtivos > 0;
+
+    const motivoSuspensao =
+      extraSusp > 0
+        ? `Suspensão manual da Direção (${extraSusp} jogo(s))`
+        : suspensoPorVermelho
+        ? 'Cartão vermelho na última rodada'
+        : suspensoPorAmarelos
+        ? `Acumulou ${limite} cartões amarelos`
+        : undefined;
+
+    if (rec.amarelosAtivos > 0 || rec.vermelhos > 0 || extraSusp > 0) {
+      const item: DisciplinaJogadorResumo = {
+        associado: rec.associado,
+        amarelosAtivos: rec.amarelosAtivos,
+        vermelhos: rec.vermelhos,
+        suspenso,
+        pendurado,
+        motivoSuspensao,
+      };
+      todosComCartao.push(item);
+      if (suspenso) suspensos.push(item);
+      else if (pendurado) pendurados.push(item);
+    }
+  });
+
+  todosComCartao.sort((a, b) => b.vermelhos - a.vermelhos || b.amarelosAtivos - a.amarelosAtivos);
+
+  return { suspensos, pendurados, todosComCartao };
+}
+
+export interface SelecaoJogadorSlot {
+  setor: 'GOL' | 'ZAG' | 'MEI' | 'ATA';
+  associado: Associado;
+  timeNome: string;
+  timeCor: string;
+  pontos: number;
+  gols: number;
+  assistencias: number;
+  votosCraque: number;
+}
+
+export function calcularSelecaoRodada(
+  rodada: number,
+  times: TimeCampeonato[],
+  associados: Associado[],
+  jogos: Jogo[],
+  eventos: JogoEvento[],
+  sumulas: SumulaJogo[],
+  votosCraque: VotoCraque[]
+): SelecaoJogadorSlot[] {
+  const jogosRodada = jogos.filter((j) => j.rodada === rodada && j.status === 'finalizado');
+  if (jogosRodada.length === 0) return [];
+
+  const jogosIds = new Set(jogosRodada.map((j) => j.id));
+  const timeMap = new Map(times.map((t) => [t.id, t]));
+  const assocMap = new Map(associados.map((a) => [a.id, a]));
+
+  const scores = new Map<
+    string,
+    { gols: number; assistencias: number; votos: number; pontos: number; timeId?: string }
+  >();
+
+  const ensure = (id: string, timeId?: string) => {
+    if (!scores.has(id)) {
+      scores.set(id, { gols: 0, assistencias: 0, votos: 0, pontos: 1, timeId });
+    }
+    return scores.get(id)!;
+  };
+
+  sumulas.forEach((s) => {
+    if (!jogosIds.has(s.jogoId)) return;
+    const jogo = jogosRodada.find((j) => j.id === s.jogoId);
+    if (!jogo) return;
+    s.escalacaoMandanteIds.forEach((id) => ensure(id, jogo.timeMandanteId));
+    s.escalacaoVisitanteIds.forEach((id) => ensure(id, jogo.timeVisitanteId));
+
+    // Bônus de clean sheet para goleiro do time que não sofreu gol
+    const placar = obterPlacarEfetivoJogo(jogo, eventos, sumulas);
+    if (placar) {
+      if (placar.visitante === 0) {
+        s.escalacaoMandanteIds.forEach((id) => {
+          if (assocMap.get(id)?.ehGoleiro) ensure(id, jogo.timeMandanteId).pontos += 3;
+        });
+      }
+      if (placar.mandante === 0) {
+        s.escalacaoVisitanteIds.forEach((id) => {
+          if (assocMap.get(id)?.ehGoleiro) ensure(id, jogo.timeVisitanteId).pontos += 3;
+        });
+      }
+    }
+  });
+
+  eventos.forEach((ev) => {
+    if (!jogosIds.has(ev.jogoId)) return;
+    const st = ensure(ev.associadoId, ev.timeId);
+    if (ev.tipo === 'gol' || ev.tipo === 'penalti_marcado') {
+      st.gols += 1;
+      st.pontos += 4;
+    } else if (ev.tipo === 'amarelo') {
+      st.pontos -= 1;
+    } else if (ev.tipo === 'vermelho') {
+      st.pontos -= 3;
+    }
+    if (ev.assistenciaId) {
+      const ast = ensure(ev.assistenciaId, ev.timeId);
+      ast.assistencias += 1;
+      ast.pontos += 3;
+    }
+  });
+
+  votosCraque.forEach((v) => {
+    if (!jogosIds.has(v.jogoId)) return;
+    const st = ensure(v.candidatoAssociadoId);
+    st.votos += 1;
+    st.pontos += 2;
+  });
+
+  const candidatos = Array.from(scores.entries())
+    .map(([id, st]) => {
+      const assoc = assocMap.get(id);
+      if (!assoc) return null;
+      const t = timeMap.get(st.timeId || assoc.timeId || '');
+      return {
+        associado: assoc,
+        timeNome: t?.nomeTime || 'Baba',
+        timeCor: t?.corPrimaria || '#84CC16',
+        ...st,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => b.pontos - a.pontos || b.gols - a.gols || b.assistencias - a.assistencias);
+
+  const goleiro = candidatos.find((c) => c.associado.ehGoleiro || c.associado.posicao === 'Goleiro');
+  const linha = candidatos.filter((c) => c.associado.id !== goleiro?.associado.id).slice(0, 6);
+
+  const result: SelecaoJogadorSlot[] = [];
+  if (goleiro) {
+    result.push({
+      setor: 'GOL',
+      associado: goleiro.associado,
+      timeNome: goleiro.timeNome,
+      timeCor: goleiro.timeCor,
+      pontos: goleiro.pontos,
+      gols: goleiro.gols,
+      assistencias: goleiro.assistencias,
+      votosCraque: goleiro.votos,
+    });
+  }
+
+  linha.forEach((item, idx) => {
+    const setor: SelecaoJogadorSlot['setor'] = idx < 2 ? 'ATA' : idx < 4 ? 'MEI' : 'ZAG';
+    result.push({
+      setor,
+      associado: item.associado,
+      timeNome: item.timeNome,
+      timeCor: item.timeCor,
+      pontos: item.pontos,
+      gols: item.gols,
+      assistencias: item.assistencias,
+      votosCraque: item.votos,
+    });
+  });
+
+  return result;
+}
+
+export async function gerarImagemSumulaPNG(params: {
+  campeonato: Campeonato;
+  jogo: Jogo;
+  mandante: TimeCampeonato;
+  visitante: TimeCampeonato;
+  placarMandante: number;
+  placarVisitante: number;
+  eventos: JogoEvento[];
+  associados: Associado[];
+  sumula?: SumulaJogo;
+}): Promise<{ shared: boolean; downloaded: boolean }> {
+  const {
+    campeonato,
+    jogo,
+    mandante,
+    visitante,
+    placarMandante,
+    placarVisitante,
+    eventos,
+    associados,
+    sumula,
+  } = params;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 1080;
+  canvas.height = 1350;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { shared: false, downloaded: false };
+
+  const assocMap = new Map(associados.map((a) => [a.id, a]));
+
+  // Background Dark Teal Gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, 1350);
+  grad.addColorStop(0, '#071716');
+  grad.addColorStop(1, '#0C2422');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1080, 1350);
+
+  // Subtle decorative glow
+  ctx.fillStyle = 'rgba(163, 230, 53, 0.08)';
+  ctx.beginPath();
+  ctx.arc(540, 220, 340, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Header Badge
+  ctx.fillStyle = '#A3E635';
+  ctx.fillRect(72, 72, 10, 88);
+
+  ctx.fillStyle = '#A3E635';
+  ctx.font = '700 26px "Outfit", sans-serif';
+  ctx.fillText('BABA DA CHÁCARA · SÚMULA OFICIAL', 102, 108);
+
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
+  const subTitle = `${campeonato.rotuloEdicao} — ${campeonato.tema}`;
+  ctx.fillText(subTitle, 102, 148);
+
+  // Match card container
+  ctx.fillStyle = '#112E2B';
+  ctx.strokeStyle = 'rgba(163, 230, 53, 0.32)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(72, 200, 936, 300, 32);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '600 22px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  const metaText = `${jogo.fase === 'final' ? 'GRANDE FINAL' : `${jogo.rodada}ª RODADA · JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')}`} · ${jogo.local || campeonato.localPadrao}`;
+  ctx.fillText(metaText.toUpperCase(), 540, 255);
+
+  // Team dots
+  ctx.fillStyle = mandante.corPrimaria;
+  ctx.beginPath();
+  ctx.arc(240, 340, 24, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = visitante.corPrimaria;
+  ctx.beginPath();
+  ctx.arc(840, 340, 24, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Team names
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '700 34px "Outfit", sans-serif';
+  ctx.fillText(mandante.nomeTime.slice(0, 18), 240, 415);
+  ctx.fillText(visitante.nomeTime.slice(0, 18), 840, 415);
+
+  // Score
+  ctx.fillStyle = '#A3E635';
+  ctx.font = '800 108px "Outfit", sans-serif';
+  ctx.fillText(`${placarMandante} × ${placarVisitante}`, 540, 405);
+
+  // Penaltis summary if Final tied
+  if (sumula?.penaltis && sumula.penaltis.length > 0) {
+    const pM = sumula.penaltis.filter((p) => p.timeId === mandante.id && p.convertido).length;
+    const pV = sumula.penaltis.filter((p) => p.timeId === visitante.id && p.convertido).length;
+    ctx.fillStyle = '#FACC15';
+    ctx.font = '700 24px "JetBrains Mono", monospace';
+    ctx.fillText(`PÊNALTIS: ${pM} × ${pV}`, 540, 468);
+  }
+
+  // Events Section (Gols & Cartões)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#A3E635';
+  ctx.font = '700 24px "Outfit", sans-serif';
+  ctx.fillText('GOLS E PRINCIPAIS LANCES', 72, 570);
+
+  const golsEv = eventos.filter(
+    (e) => e.jogoId === jogo.id && (e.tipo === 'gol' || e.tipo === 'penalti_marcado' || e.tipo === 'gol_contra')
+  );
+  const cartoesEv = eventos.filter(
+    (e) => e.jogoId === jogo.id && (e.tipo === 'amarelo' || e.tipo === 'vermelho')
+  );
+
+  let y = 620;
+  ctx.font = '500 24px "Plus Jakarta Sans", sans-serif';
+  if (golsEv.length === 0) {
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText('Sem gols registrados na súmula.', 72, y);
+    y += 42;
+  } else {
+    golsEv.slice(0, 10).forEach((ev) => {
+      const player = assocMap.get(ev.associadoId);
+      const time = ev.timeId === mandante.id ? mandante.nomeTime : visitante.nomeTime;
+      const assist = ev.assistenciaId ? assocMap.get(ev.assistenciaId)?.apelido : undefined;
+      const tag =
+        ev.tipo === 'gol_contra' ? ' (GC)' : ev.tipo === 'penalti_marcado' ? ' (P)' : '';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(
+        `⚽ ${ev.minuto}' — ${player?.apelido || player?.nome || 'Atleta'}${tag} (${time})${assist ? ` · Assist: ${assist}` : ''}`,
+        72,
+        y
+      );
+      y += 42;
+    });
+  }
+
+  y += 24;
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '700 24px "Outfit", sans-serif';
+  ctx.fillText('CARTÕES DISCIPLINARES', 72, y);
+  y += 44;
+
+  ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
+  if (cartoesEv.length === 0) {
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText('Jogo limpo · nenhum cartão aplicado.', 72, y);
+    y += 38;
+  } else {
+    cartoesEv.slice(0, 6).forEach((ev) => {
+      const player = assocMap.get(ev.associadoId);
+      const badge = ev.tipo === 'vermelho' ? '🟥' : '🟨';
+      ctx.fillStyle = '#E2E8F0';
+      ctx.fillText(
+        `${badge} ${ev.minuto}' — ${player?.apelido || player?.nome || 'Atleta'}`,
+        72,
+        y
+      );
+      y += 38;
+    });
+  }
+
+  // Craque do Jogo highlight box
+  if (sumula?.craqueVencedorId && assocMap.get(sumula.craqueVencedorId)) {
+    const craque = assocMap.get(sumula.craqueVencedorId)!;
+    ctx.fillStyle = 'rgba(163, 230, 53, 0.14)';
+    ctx.strokeStyle = '#A3E635';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(72, 1110, 936, 110, 24);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#A3E635';
+    ctx.font = '700 20px "JetBrains Mono", monospace';
+    ctx.fillText('★ CRAQUE DO JOGO (ELEITO PELA TURMA)', 106, 1152);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 34px "Outfit", sans-serif';
+    ctx.fillText(craque.nome, 106, 1196);
+  }
+
+  // Footer
+  ctx.fillStyle = '#94A3B8';
+  ctx.font = '500 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(
+    `Baba da Chácara · ${jogo.rotuloData} · Árbitro: ${sumula?.arbitro || 'Direção'}`,
+    72,
+    1290
+  );
+
+  const blob: Blob | null = await new Promise((resolve) =>
+    canvas.toBlob((b) => resolve(b), 'image/png')
+  );
+  if (!blob) return { shared: false, downloaded: false };
+
+  const filename = `sumula_jogo_${jogo.numeroJogo ?? jogo.id}.png`;
+  const file = new File([blob], filename, { type: 'image/png' });
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.canShare === 'function' &&
+    navigator.canShare({ files: [file] })
+  ) {
+    try {
+      await navigator.share({
+        title: `${mandante.nomeTime} ${placarMandante} × ${placarVisitante} ${visitante.nomeTime}`,
+        text: `Súmula Oficial — Baba da Chácara (${campeonato.rotuloEdicao})`,
+        files: [file],
+      });
+      return { shared: true, downloaded: false };
+    } catch {
+      // Fallback para download direto
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+  return { shared: false, downloaded: true };
+}

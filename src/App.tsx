@@ -1,0 +1,1529 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Award,
+  Calendar,
+  Download,
+  Home,
+  Moon,
+  MoreHorizontal,
+  Shield,
+  Sun,
+  Trophy,
+  Unlock,
+  UserRound,
+  Users,
+  Wallet,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { AssociadosTab } from './components/AssociadosTab';
+import { AssociadoPerfilModal } from './components/AssociadoPerfilModal';
+import { AuthDirecaoModal } from './components/AuthDirecaoModal';
+import { AccessSession, AuthGate } from './components/AuthGate';
+import { CalendarioTab } from './components/CalendarioTab';
+import { CampeonatoAtual } from './components/CampeonatoAtual';
+import { CampeoesHistoria } from './components/CampeoesHistoria';
+import { HubInicio } from './components/HubInicio';
+import { MaisMenuModal } from './components/MaisMenuModal';
+import { PagamentosTab } from './components/PagamentosTab';
+import { SqlSchemaModal } from './components/SqlSchemaModal';
+import { SumulaModal } from './components/SumulaModal';
+import { gerarTabelaTurnoReturno, INITIAL_STATE } from './data/initialData';
+import { auth, testFirestoreConnection } from './firebase';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import {
+  flushOfflineQueue,
+  getOfflineQueueCount,
+  mergeAssociadosContacts,
+  pushParticipacaoToFirestore,
+  pushPrivateFinanceToFirestore,
+  pushPublicStateToFirestore,
+  pushVotoCraqueToFirestore,
+  subscribeRealtimeClubData,
+  verifyIsFirebaseAdmin,
+} from './services/firestoreSync';
+import {
+  ADMIN_CELULAR,
+  isAssociadoAprovado,
+  isDiretoriaId,
+  isYuriDirecao,
+  normalizarCelular,
+} from './utils/phoneAuth';
+import {
+  Associado,
+  CalendarioEvento,
+  CalendarioPresencaRegistro,
+  CampeaoHistorico,
+  Campeonato,
+  CampeonatoSubTab,
+  ClubStoreState,
+  ClubeSubTab,
+  CompetenciaMensal,
+  ConfiguracoesAssociacao,
+  DisciplinaConfig,
+  Jogo,
+  JogoEvento,
+  NivelAcesso,
+  Pagamento,
+  ParticipacaoMensal,
+  RecopaEdicao,
+  RespostaPresenca,
+  SumulaJogo,
+  SyncStatus,
+  TabId,
+  TimeCampeonato,
+  VotoCraque,
+} from './types/club';
+import {
+  calcularClassificacaoCompleta,
+  calcularDisciplina,
+  calcularEstatisticasJogadores,
+} from './utils/tournamentEngine';
+
+const STORAGE_KEY_V2 = 'baba_chacara_store_v2';
+const STORAGE_KEY_V1 = 'baba_chacara_store_v1';
+const THEME_STORAGE_KEY = 'baba_chacara_theme';
+const SESSION_STORAGE_KEY = 'baba_chacara_access_session_v2';
+const BROADCAST_CHANNEL_NAME = 'baba_chacara_sync_v1';
+
+const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
+  { id: 'inicio', label: 'Início' },
+  { id: 'campeonato', label: 'Campeonato' },
+  { id: 'calendario', label: 'Calendário' },
+  { id: 'pagamentos', label: 'Pagamentos' },
+  { id: 'clube', label: 'Clube' },
+];
+
+function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
+  if (!parsed || typeof parsed !== 'object') return INITIAL_STATE;
+
+  // Garante os 6 integrantes oficiais da Diretoria / Súmula (Yuri, Quequeu, Matheus Araújo, Lismar, Marcos, Lucas Matos)
+  let baseAssociados: Associado[] =
+    Array.isArray(parsed.associados) && parsed.associados.length >= 45
+      ? parsed.associados.map((a) => {
+          const isDir = isDiretoriaId(a.id);
+          const seedMatch = INITIAL_STATE.associados.find(
+            (seed) => seed.id === a.id || seed.nome.toLowerCase() === a.nome.toLowerCase()
+          );
+          return {
+            ...a,
+            nome: a.id === 'assoc-of-23' ? 'Lismar' : a.nome,
+            apelido: a.id === 'assoc-of-23' && a.apelido === 'Linsmar' ? 'Lismar' : a.apelido,
+            telefone:
+              a.id === 'assoc-of-01'
+                ? normalizarCelular(a.telefone) || ADMIN_CELULAR
+                : a.telefone || '',
+            perfil: (isDir ? 'direcao' : 'associado') as Associado['perfil'],
+            cargoDirecao: isDir
+              ? seedMatch?.cargoDirecao || a.cargoDirecao || 'Diretoria / Súmula'
+              : a.cargoDirecao === 'Goleiro / Direção'
+              ? 'Goleiro'
+              : a.cargoDirecao,
+            status: isDir ? 'ativo' : a.status,
+            statusClinico:
+              a.id === 'assoc-of-29'
+                ? 'afastado_machucado'
+                : a.statusClinico || seedMatch?.statusClinico || 'ativo',
+            aprovado: isDir
+              ? true
+              : typeof a.aprovado === 'boolean'
+              ? a.aprovado
+              : a.status === 'ativo',
+            ehAssociadoOficial:
+              typeof a.ehAssociadoOficial === 'boolean'
+                ? a.ehAssociadoOficial
+                : seedMatch?.ehAssociadoOficial ?? true,
+            observacoes:
+              a.id === 'assoc-of-23' || a.id === 'assoc-of-29'
+                ? seedMatch?.observacoes || a.observacoes
+                : a.observacoes,
+          };
+        })
+      : INITIAL_STATE.associados;
+
+  // Garante Lucas Matos (assoc-of-29) em stores migrados anteriores
+  const lucasSeed = INITIAL_STATE.associados.find((a) => a.id === 'assoc-of-29');
+  if (lucasSeed && !baseAssociados.some((a) => a.id === 'assoc-of-29')) {
+    baseAssociados = [...baseAssociados, lucasSeed];
+  }
+
+  return {
+    ...INITIAL_STATE,
+    ...parsed,
+    configuracoes: {
+      ...INITIAL_STATE.configuracoes,
+      ...(parsed.configuracoes ?? {}),
+    },
+    campeonatoAtual: {
+      ...INITIAL_STATE.campeonatoAtual,
+      ...(parsed.campeonatoAtual ?? {}),
+    },
+    times:
+      Array.isArray(parsed.times) && parsed.times.length > 0
+        ? parsed.times
+            .filter((t) => t.slotNumero >= 1 && t.slotNumero <= 5)
+            .slice(0, 5)
+            .map((t) => ({
+              ...t,
+              sigla:
+                t.sigla ||
+                INITIAL_STATE.times.find((seed) => seed.id === t.id)?.sigla,
+            }))
+        : INITIAL_STATE.times,
+    elencoJogadores: Array.isArray(parsed.elencoJogadores)
+      ? parsed.elencoJogadores
+      : INITIAL_STATE.elencoJogadores,
+    jogos:
+      Array.isArray(parsed.jogos) && parsed.jogos.length > 0
+        ? parsed.jogos
+        : INITIAL_STATE.jogos,
+    associados: baseAssociados,
+    pagamentos: Array.isArray(parsed.pagamentos)
+      ? parsed.pagamentos
+      : INITIAL_STATE.pagamentos,
+    competencias:
+      Array.isArray(parsed.competencias) && parsed.competencias.length > 0
+        ? parsed.competencias
+        : INITIAL_STATE.competencias,
+    participacoesMensais: Array.isArray(parsed.participacoesMensais)
+      ? parsed.participacoesMensais
+      : INITIAL_STATE.participacoesMensais,
+    calendario:
+      Array.isArray(parsed.calendario) && parsed.calendario.length > 0
+        ? parsed.calendario
+        : INITIAL_STATE.calendario,
+    campeoesHistoricos:
+      Array.isArray(parsed.campeoesHistoricos) && parsed.campeoesHistoricos.length >= 12
+        ? parsed.campeoesHistoricos
+        : INITIAL_STATE.campeoesHistoricos,
+    gols: Array.isArray(parsed.gols) ? parsed.gols : [],
+    escalacoes: Array.isArray(parsed.escalacoes) ? parsed.escalacoes : [],
+    eventos: Array.isArray(parsed.eventos) ? parsed.eventos : [],
+    sumulas: Array.isArray(parsed.sumulas) ? parsed.sumulas : [],
+    presencas: Array.isArray(parsed.presencas) ? parsed.presencas : [],
+    calendarioPresencas: Array.isArray(parsed.calendarioPresencas)
+      ? parsed.calendarioPresencas
+      : [],
+    votosCraque: Array.isArray(parsed.votosCraque) ? parsed.votosCraque : [],
+    recopas:
+      Array.isArray(parsed.recopas) && parsed.recopas.length > 0
+        ? parsed.recopas
+        : INITIAL_STATE.recopas,
+    disciplinaConfig: {
+      ...INITIAL_STATE.disciplinaConfig,
+      ...(parsed.disciplinaConfig ?? {}),
+    },
+  };
+}
+
+function loadInitialStore(): ClubStoreState {
+  try {
+    const rawV2 = localStorage.getItem(STORAGE_KEY_V2);
+    if (rawV2) return hydrateStore(JSON.parse(rawV2));
+    const rawV1 = localStorage.getItem(STORAGE_KEY_V1);
+    if (rawV1) return hydrateStore(JSON.parse(rawV1));
+    return INITIAL_STATE;
+  } catch {
+    return INITIAL_STATE;
+  }
+}
+
+export default function App() {
+  const [store, setStore] = useState<ClubStoreState>(loadInitialStore);
+  const [session, setSession] = useState<AccessSession | null>(() => {
+    try {
+      const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as AccessSession;
+      if (parsed && (parsed.tipo === 'convidado' || parsed.tipo === 'associado' || parsed.tipo === 'direcao')) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+
+  const initialProfileHint = useMemo<NivelAcesso | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const p = new URLSearchParams(window.location.search).get('perfil')?.toLowerCase();
+    if (p === 'convidado') return 'convidado';
+    if (p === 'associado') return 'associado';
+    if (p === 'diretoria' || p === 'direcao') return 'direcao';
+    return null;
+  }, []);
+
+  const [activeTab, setActiveTab] = useState<TabId>('inicio');
+  const [campSubTab, setCampSubTab] = useState<CampeonatoSubTab>('classificacao');
+  const [clubeSubTab, setClubeSubTab] = useState<ClubeSubTab>('associados');
+
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isFirebaseAdmin, setIsFirebaseAdmin] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('live');
+  const [lastUpdatedLabel, setLastUpdatedLabel] = useState('agora');
+  const [pendingQueueCount, setPendingQueueCount] = useState(() => getOfflineQueueCount());
+
+  const [activeSumulaJogoId, setActiveSumulaJogoId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const param = new URLSearchParams(window.location.search).get('aoVivo');
+    return param || null;
+  });
+
+  const [selectedAssociado, setSelectedAssociado] = useState<Associado | null>(null);
+  const [sqlModalOpen, setSqlModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [maisModalOpen, setMaisModalOpen] = useState(false);
+  const [iosGuideToast, setIosGuideToast] = useState(false);
+
+  const isOnline = useOnlineStatus();
+  const { isInstalled: pwaInstalled, triggerInstall } = usePWAInstall();
+  const applyingRemoteRef = useRef(false);
+
+  const loggedAssociado = useMemo(
+    () =>
+      session?.tipo === 'direcao' && session.associadoId
+        ? store.associados.find((a) => a.id === session.associadoId) ?? null
+        : null,
+    [store.associados, session]
+  );
+
+  // Perfis de Diretoria / Súmula (6 integrantes autorizados)
+  const isDiretoriaAtiva = useMemo(
+    () => session?.tipo === 'direcao' && isYuriDirecao(loggedAssociado),
+    [session, loggedAssociado]
+  );
+
+  const nivelAcesso: NivelAcesso = isDiretoriaAtiva
+    ? 'direcao'
+    : session?.tipo === 'convidado'
+    ? 'convidado'
+    : 'associado';
+
+  const visibleNavItems = useMemo(() => {
+    if (nivelAcesso === 'convidado') {
+      return NAV_ITEMS.filter((i) => i.id === 'campeonato' || i.id === 'calendario');
+    }
+    if (nivelAcesso === 'associado') {
+      return NAV_ITEMS.filter((i) => i.id !== 'pagamentos');
+    }
+    return NAV_ITEMS;
+  }, [nivelAcesso]);
+
+  useEffect(() => {
+    if (nivelAcesso === 'convidado' && activeTab !== 'campeonato' && activeTab !== 'calendario') {
+      setActiveTab('campeonato');
+    } else if (nivelAcesso === 'associado' && activeTab === 'pagamentos') {
+      setActiveTab('inicio');
+    }
+  }, [nivelAcesso, activeTab]);
+
+  // Persiste sessão do perfil conectado
+  useEffect(() => {
+    try {
+      if (session) {
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+      } else {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, [session]);
+
+  // Sincroniza classe dark no <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  // Persiste store localmente e notifica outras abas em tempo real
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(store));
+      if (!applyingRemoteRef.current && typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+        bc.postMessage({ type: 'store_update', store });
+        bc.close();
+      }
+    } catch {
+      // Ignora cota
+    }
+  }, [store]);
+
+  // Escuta atualizações em tempo real de outras abas (ex: Yuri liberando cadastro)
+  useEffect(() => {
+    const handleStorage = (ev: StorageEvent) => {
+      if (ev.key === STORAGE_KEY_V2 && ev.newValue) {
+        try {
+          applyingRemoteRef.current = true;
+          setStore(hydrateStore(JSON.parse(ev.newValue)));
+          setTimeout(() => {
+            applyingRemoteRef.current = false;
+          }, 50);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+      bc.onmessage = (event) => {
+        if (event.data?.type === 'store_update' && event.data.store) {
+          applyingRemoteRef.current = true;
+          setStore(hydrateStore(event.data.store));
+          setTimeout(() => {
+            applyingRemoteRef.current = false;
+          }, 50);
+        }
+      };
+    }
+
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      bc?.close();
+    };
+  }, []);
+
+  // Startup testConnection + Firebase Auth listener
+  useEffect(() => {
+    testFirestoreConnection().then((res) => {
+      if (!res.ok && res.offline) {
+        setSyncStatus('offline');
+      }
+    });
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        const isAdm = await verifyIsFirebaseAdmin(user.uid, user.email);
+        setIsFirebaseAdmin(isAdm);
+        if (isAdm) {
+          await flushOfflineQueue();
+          setPendingQueueCount(getOfflineQueueCount());
+        }
+      } else {
+        setIsFirebaseAdmin(false);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
+
+  // Subscrições em tempo real do Firestore
+  useEffect(() => {
+    const unsub = subscribeRealtimeClubData(isFirebaseAdmin, {
+      onPublicPayload: (payload, updatedAt) => {
+        applyingRemoteRef.current = true;
+        setStore((prev) => {
+          const remoteAssocs = Array.isArray(payload.associados) ? payload.associados : null;
+          let mergedAssocs = prev.associados;
+          if (remoteAssocs) {
+            const prevMap = new Map(prev.associados.map((a) => [a.id, a]));
+            mergedAssocs = remoteAssocs.map((ra) => {
+              const local = prevMap.get(ra.id);
+              return {
+                ...ra,
+                telefone: ra.telefone || local?.telefone || '',
+                email: ra.email || local?.email || '',
+                senhaHash: ra.senhaHash || local?.senhaHash,
+              };
+            });
+            // Preserva cadastros pendentes locais ainda não enviados ao Firestore
+            for (const local of prev.associados) {
+              if (!remoteAssocs.some((ra) => ra.id === local.id)) {
+                mergedAssocs.push(local);
+              }
+            }
+          }
+          return hydrateStore({
+            ...prev,
+            ...payload,
+            associados: mergedAssocs,
+          });
+        });
+        setLastUpdatedLabel(
+          new Date(updatedAt).toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        );
+        setSyncStatus(navigator.onLine ? 'live' : 'offline');
+        setTimeout(() => {
+          applyingRemoteRef.current = false;
+        }, 50);
+      },
+      onPrivateFinance: (priv) => {
+        applyingRemoteRef.current = true;
+        setStore((prev) => ({
+          ...prev,
+          pagamentos: Array.isArray(priv.pagamentos) ? priv.pagamentos : prev.pagamentos,
+          associados: mergeAssociadosContacts(prev.associados, priv.contatos),
+        }));
+        setTimeout(() => {
+          applyingRemoteRef.current = false;
+        }, 50);
+      },
+      onPresencas: (presencas) => {
+        setStore((prev) => ({ ...prev, presencas }));
+      },
+      onVotos: (votosCraque) => {
+        setStore((prev) => ({ ...prev, votosCraque }));
+      },
+      onParticipacoes: (participacoesMensais) => {
+        setStore((prev) => ({ ...prev, participacoesMensais }));
+      },
+      onError: () => {
+        if (!navigator.onLine) setSyncStatus('offline');
+      },
+    });
+    return () => unsub();
+  }, [isFirebaseAdmin]);
+
+  // Flush automático da fila offline ao voltar a conexão
+  useEffect(() => {
+    if (!isOnline) {
+      setSyncStatus('offline');
+      return;
+    }
+    setSyncStatus('syncing');
+    flushOfflineQueue().then(({ remaining }) => {
+      setPendingQueueCount(remaining);
+      setSyncStatus(remaining > 0 ? 'syncing' : 'live');
+    });
+  }, [isOnline]);
+
+  // Push automático para Firestore quando a Direção autenticada altera o store
+  const syncStoreToCloud = useCallback(
+    async (nextStore: ClubStoreState, includeFinance = false) => {
+      if (!isFirebaseAdmin || applyingRemoteRef.current) return;
+      setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
+      const okPublic = await pushPublicStateToFirestore(nextStore);
+      let okPriv = true;
+      if (includeFinance) {
+        okPriv = await pushPrivateFinanceToFirestore(nextStore);
+      }
+      setPendingQueueCount(getOfflineQueueCount());
+      if (!navigator.onLine) setSyncStatus('offline');
+      else if (okPublic && okPriv) {
+        setSyncStatus('live');
+        setLastUpdatedLabel('agora');
+      } else {
+        setSyncStatus('offline');
+      }
+    },
+    [isFirebaseAdmin]
+  );
+
+  const commitStore = useCallback(
+    (updater: (prev: ClubStoreState) => ClubStoreState, includeFinance = false) => {
+      setStore((prev) => {
+        const next = updater(prev);
+        void syncStoreToCloud(next, includeFinance);
+        return next;
+      });
+    },
+    [syncStoreToCloud]
+  );
+
+  // Sincroniza URL ?aoVivo=<jogoId> ao abrir/fechar súmula
+  const openSumula = (jogoId: string) => {
+    const jogo = store.jogos.find((j) => j.id === jogoId);
+    if (jogo && !store.sumulas.some((s) => s.jogoId === jogoId)) {
+      const presVouM = store.presencas
+        .filter((p) => p.rodada === jogo.rodada && p.timeId === jogo.timeMandanteId && p.resposta === 'vou')
+        .map((p) => p.associadoId);
+      const presVouV = store.presencas
+        .filter((p) => p.rodada === jogo.rodada && p.timeId === jogo.timeVisitanteId && p.resposta === 'vou')
+        .map((p) => p.associadoId);
+
+      const defaultM = store.associados
+        .filter((a) => a.timeId === jogo.timeMandanteId)
+        .map((a) => a.id);
+      const defaultV = store.associados
+        .filter((a) => a.timeId === jogo.timeVisitanteId)
+        .map((a) => a.id);
+
+      const novaSumula: SumulaJogo = {
+        jogoId,
+        arbitro: store.configuracoes.presidente,
+        local: jogo.local || store.campeonatoAtual.localPadrao,
+        dataHora: jogo.rotuloData,
+        duracaoTempoMin: 20,
+        periodoAtual: 'nao_iniciado',
+        cronometroIniciadoEm: null,
+        segundosAcumulados: 0,
+        escalacaoMandanteIds: presVouM.length > 0 ? presVouM : defaultM,
+        escalacaoVisitanteIds: presVouV.length > 0 ? presVouV : defaultV,
+        observacoesArbitro: '',
+        encerrada: jogo.status === 'finalizado',
+        penaltis: [],
+      };
+      commitStore((prev) => ({
+        ...prev,
+        sumulas: [...prev.sumulas, novaSumula],
+      }));
+    }
+
+    setActiveSumulaJogoId(jogoId);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('aoVivo', jogoId);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
+  };
+
+  const closeSumula = () => {
+    setActiveSumulaJogoId(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('aoVivo');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
+  };
+
+  // Cálculos reativos do Campeonato
+  const { linhas: classificacao, explicacoesDesempate } = useMemo(
+    () =>
+      calcularClassificacaoCompleta(
+        store.times,
+        store.jogos,
+        store.eventos,
+        store.sumulas
+      ),
+    [store.times, store.jogos, store.eventos, store.sumulas]
+  );
+
+  const disciplina = useMemo(
+    () =>
+      calcularDisciplina(
+        store.associados,
+        store.jogos,
+        store.eventos,
+        store.disciplinaConfig
+      ),
+    [store.associados, store.jogos, store.eventos, store.disciplinaConfig]
+  );
+
+  const suspensosIds = useMemo(
+    () => new Set(disciplina.suspensos.map((s) => s.associado.id)),
+    [disciplina.suspensos]
+  );
+
+  const statsMap = useMemo(
+    () =>
+      calcularEstatisticasJogadores(
+        store.associados,
+        store.jogos,
+        store.eventos,
+        store.sumulas,
+        store.gols
+      ),
+    [store.associados, store.jogos, store.eventos, store.sumulas, store.gols]
+  );
+
+  const competenciaAtiva = useMemo(
+    () => store.competencias.find((c) => c.ativa) || store.competencias[0],
+    [store.competencias]
+  );
+
+  // Handlers de domínio
+  const handleNavigate = (tab: TabId, subTab?: CampeonatoSubTab) => {
+    setActiveTab(tab);
+    if (subTab) setCampSubTab(subTab);
+  };
+
+  const handleSaveSumula = (sumulaAtualizada: SumulaJogo) => {
+    commitStore((prev) => {
+      const exists = prev.sumulas.some((s) => s.jogoId === sumulaAtualizada.jogoId);
+      const nextSumulas = exists
+        ? prev.sumulas.map((s) => (s.jogoId === sumulaAtualizada.jogoId ? sumulaAtualizada : s))
+        : [...prev.sumulas, sumulaAtualizada];
+
+      const nextJogos = prev.jogos.map((j) => {
+        if (j.id !== sumulaAtualizada.jogoId) return j;
+        if (
+          sumulaAtualizada.periodoAtual !== 'nao_iniciado' &&
+          sumulaAtualizada.periodoAtual !== 'encerrado' &&
+          !sumulaAtualizada.encerrada
+        ) {
+          return { ...j, status: 'em_andamento' as const };
+        }
+        return j;
+      });
+
+      return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
+    });
+  };
+
+  const handleAddEvento = (novo: Omit<JogoEvento, 'id' | 'criadoEm'>) => {
+    const evento: JogoEvento = {
+      ...novo,
+      id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      criadoEm: new Date().toISOString(),
+    };
+    commitStore((prev) => ({
+      ...prev,
+      eventos: [...prev.eventos, evento],
+    }));
+  };
+
+  const handleDeleteEvento = (eventoId: string) => {
+    commitStore((prev) => ({
+      ...prev,
+      eventos: prev.eventos.filter((e) => e.id !== eventoId),
+    }));
+  };
+
+  const handleUndoLastEvento = (jogoId: string) => {
+    commitStore((prev) => {
+      const idx = [...prev.eventos].reverse().findIndex((e) => e.jogoId === jogoId);
+      if (idx === -1) return prev;
+      const realIdx = prev.eventos.length - 1 - idx;
+      return {
+        ...prev,
+        eventos: prev.eventos.filter((_, i) => i !== realIdx),
+      };
+    });
+  };
+
+  const handleEncerrarSumula = (
+    jogoId: string,
+    placarMandante: number,
+    placarVisitante: number,
+    sumulaFinal: SumulaJogo
+  ) => {
+    commitStore((prev) => ({
+      ...prev,
+      jogos: prev.jogos.map((j) =>
+        j.id === jogoId
+          ? {
+              ...j,
+              placarMandante,
+              placarVisitante,
+              status: 'finalizado',
+            }
+          : j
+      ),
+      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaFinal : s))
+        : [...prev.sumulas, sumulaFinal],
+    }));
+  };
+
+  const handleReabrirSumula = (jogoId: string) => {
+    commitStore((prev) => ({
+      ...prev,
+      jogos: prev.jogos.map((j) =>
+        j.id === jogoId ? { ...j, status: 'em_andamento' } : j
+      ),
+      sumulas: prev.sumulas.map((s) =>
+        s.jogoId === jogoId
+          ? { ...s, encerrada: false, periodoAtual: '2T' }
+          : s
+      ),
+    }));
+  };
+
+  const handleUpsertCalendarEvento = (dataIso: string, payload: Omit<CalendarioEvento, 'id'>) => {
+    commitStore((prev) => {
+      const existing = prev.calendario.find((ev) => ev.dataIso === dataIso);
+      if (existing) {
+        return {
+          ...prev,
+          calendario: prev.calendario.map((ev) =>
+            ev.dataIso === dataIso ? { ...ev, ...payload } : ev
+          ),
+        };
+      }
+      return {
+        ...prev,
+        calendario: [...prev.calendario, { ...payload, id: `cal-${dataIso}` }],
+      };
+    });
+  };
+
+  const handleRegistrarCalendarioPresenca = (
+    dataIso: string,
+    associadoId: string,
+    resposta: RespostaPresenca
+  ) => {
+    const registro: CalendarioPresencaRegistro = {
+      id: `${dataIso}_${associadoId}`,
+      dataIso,
+      associadoId,
+      resposta,
+      atualizadoEm: new Date().toISOString(),
+    };
+    commitStore((prev) => {
+      const list = prev.calendarioPresencas || [];
+      const exists = list.some((p) => p.id === registro.id);
+      const nextList = exists
+        ? list.map((p) => (p.id === registro.id ? registro : p))
+        : [...list, registro];
+      return { ...prev, calendarioPresencas: nextList };
+    });
+  };
+
+  const handleRegistrarVotoCraque = (
+    jogoId: string,
+    eleitorAssociadoId: string,
+    candidatoAssociadoId: string
+  ) => {
+    const voto: VotoCraque = {
+      id: `${jogoId}_${eleitorAssociadoId}`,
+      jogoId,
+      eleitorAssociadoId,
+      candidatoAssociadoId,
+      criadoEm: new Date().toISOString(),
+    };
+    setStore((prev) => ({
+      ...prev,
+      votosCraque: [...prev.votosCraque.filter((v) => v.id !== voto.id), voto],
+    }));
+    void pushVotoCraqueToFirestore(voto).then(() =>
+      setPendingQueueCount(getOfflineQueueCount())
+    );
+  };
+
+  const handleUpdateParticipacao = (
+    competenciaId: string,
+    associadoId: string,
+    patch: Partial<ParticipacaoMensal>
+  ) => {
+    let targetRecord: ParticipacaoMensal | null = null;
+    commitStore((prev) => {
+      const exists = prev.participacoesMensais.find(
+        (p) => p.competenciaId === competenciaId && p.associadoId === associadoId
+      );
+      if (exists) {
+        targetRecord = { ...exists, ...patch };
+        return {
+          ...prev,
+          participacoesMensais: prev.participacoesMensais.map((p) =>
+            p.id === exists.id ? targetRecord! : p
+          ),
+        };
+      }
+      targetRecord = {
+        id: `part_${competenciaId}_${associadoId}`,
+        competenciaId,
+        associadoId,
+        status: patch.status || 'pendente',
+        ...patch,
+      };
+      return {
+        ...prev,
+        participacoesMensais: [...prev.participacoesMensais, targetRecord],
+      };
+    }, true);
+
+    if (targetRecord) {
+      void pushParticipacaoToFirestore(targetRecord);
+    }
+  };
+
+  const handleTriggerPWA = async () => {
+    const res = await triggerInstall();
+    if (res === 'ios-guide' || res === 'unavailable') {
+      setIosGuideToast(true);
+      setTimeout(() => setIosGuideToast(false), 6000);
+    }
+  };
+
+  const activeSumulaJogo = useMemo(
+    () => (activeSumulaJogoId ? store.jogos.find((j) => j.id === activeSumulaJogoId) : null),
+    [activeSumulaJogoId, store.jogos]
+  );
+
+  const renderNavIcon = (id: TabId, active: boolean) => {
+    const cls = `w-5 h-5 ${
+      active
+        ? 'text-[#65A30D] dark:text-[#A3E635]'
+        : 'text-slate-500 dark:text-slate-400'
+    }`;
+    if (id === 'inicio') return <Home className={cls} />;
+    if (id === 'campeonato') return <Trophy className={cls} />;
+    if (id === 'calendario') return <Calendar className={cls} />;
+    if (id === 'pagamentos') return <Wallet className={cls} />;
+    return <Shield className={cls} />;
+  };
+
+  // Bloqueio da tela inicial até selecionar o perfil e confirmar a senha padrão 987654321
+  const sessaoValida =
+    session &&
+    (session.tipo !== 'direcao' || (loggedAssociado && isYuriDirecao(loggedAssociado)));
+
+  if (!sessaoValida) {
+    return (
+      <AuthGate
+        associados={store.associados}
+        initialProfileHint={initialProfileHint}
+        onLoginSuccess={(nextSession) => {
+          setSession(nextSession);
+          setActiveTab(nextSession.tipo === 'convidado' ? 'campeonato' : 'inicio');
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex bg-[#F6F8F7] dark:bg-[#071716] text-slate-900 dark:text-slate-100">
+      {/* Desktop Lean Sidebar */}
+      <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white dark:bg-[#0C2422] border-r border-slate-200 dark:border-emerald-900/60 z-30">
+        <div className="h-16 px-5 flex items-center gap-3 border-b border-slate-200 dark:border-emerald-900/60">
+          <img src="/icon.svg" alt="" className="w-8 h-8 rounded-lg shrink-0" />
+          <div className="min-w-0">
+            <span className="font-display text-base font-extrabold tracking-tight text-slate-900 dark:text-white block truncate">
+              Baba da Chácara
+            </span>
+            <span className="text-[10px] font-semibold text-[#65A30D] dark:text-[#A3E635] block">
+              {store.campeonatoAtual.rotuloEdicao} · 2026
+            </span>
+          </div>
+        </div>
+
+        <nav aria-label="Navegação lateral" className="flex-1 px-3 py-4 space-y-1">
+          {visibleNavItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#A3E635]/15 text-[#65A30D] dark:text-[#A3E635] border border-[#A3E635]/40'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#112E2B]'
+                }`}
+              >
+                {renderNavIcon(item.id, active)}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 dark:border-emerald-900/60 space-y-2">
+          <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 text-[11px]">
+            <p className="font-bold text-slate-800 dark:text-white truncate">
+              {loggedAssociado
+                ? loggedAssociado.apelido || loggedAssociado.nome
+                : nivelAcesso === 'convidado'
+                ? 'Acesso Convidado'
+                : 'Acesso Associado'}
+            </p>
+            <p className="text-slate-500 dark:text-slate-400">
+              {nivelAcesso === 'direcao'
+                ? 'Diretoria / Súmula'
+                : nivelAcesso === 'convidado'
+                ? 'Campeonato e Calendário'
+                : 'Associado (Consulta)'}
+            </p>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 md:pl-64 flex flex-col min-w-0">
+        {/* Compact Top Header Bar */}
+        <header className="sticky top-0 z-20 bg-white/90 dark:bg-[#071716]/90 backdrop-blur-md border-b border-slate-200 dark:border-emerald-900/60">
+          <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img src="/icon.svg" alt="" className="w-7 h-7 rounded-lg md:hidden shrink-0" />
+              <span className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white md:hidden truncate">
+                Baba da Chácara
+              </span>
+
+              {/* Indicador de Sincronização em Tempo Real */}
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                  syncStatus === 'live'
+                    ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635]'
+                    : syncStatus === 'syncing'
+                    ? 'bg-amber-400/15 border-amber-400/40 text-amber-600 dark:text-amber-300'
+                    : 'bg-slate-200 dark:bg-[#112E2B] border-slate-300 dark:border-emerald-900 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {syncStatus === 'offline' ? (
+                  <WifiOff className="w-3 h-3 shrink-0" />
+                ) : (
+                  <Wifi className="w-3 h-3 shrink-0" />
+                )}
+                <span className="hidden sm:inline">
+                  {syncStatus === 'live'
+                    ? `Ao vivo • atualizado ${lastUpdatedLabel}`
+                    : syncStatus === 'syncing'
+                    ? 'Sincronizando…'
+                    : `Offline${pendingQueueCount > 0 ? ` (${pendingQueueCount} na fila)` : ''}`}
+                </span>
+                <span className="sm:hidden">
+                  {syncStatus === 'live' ? 'Ao vivo' : syncStatus === 'syncing' ? 'Sincr.' : 'Offline'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!pwaInstalled && (
+                <button
+                  type="button"
+                  onClick={handleTriggerPWA}
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Instalar app</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                aria-label="Alternar tema claro e escuro"
+                className="min-h-[36px] min-w-[36px] rounded-xl bg-slate-100 dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4 text-[#A3E635]" /> : <Moon className="w-4 h-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                aria-label="Perfil de Acesso"
+                title={
+                  loggedAssociado
+                    ? loggedAssociado.nome
+                    : nivelAcesso === 'convidado'
+                    ? 'Convidado'
+                    : 'Associado'
+                }
+                className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                  nivelAcesso === 'direcao'
+                    ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-[#65A30D] dark:text-[#A3E635]'
+                    : 'bg-slate-100 dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {nivelAcesso === 'direcao' ? (
+                  <Unlock className="w-3.5 h-3.5" />
+                ) : (
+                  <UserRound className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline max-w-[120px] truncate">
+                  {nivelAcesso === 'direcao'
+                    ? loggedAssociado?.apelido || 'Diretoria'
+                    : nivelAcesso === 'convidado'
+                    ? 'Convidado'
+                    : 'Associado'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMaisModalOpen(true)}
+                aria-label="Mais opções"
+                className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span className="hidden sm:inline">Mais</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {iosGuideToast && (
+          <div className="max-w-6xl mx-auto w-full px-4 pt-3">
+            <div className="p-3 rounded-xl bg-[#0C2422] border border-[#A3E635]/50 text-white text-xs flex items-center justify-between gap-2">
+              <span>
+                Para instalar no iPhone/iPad: toque em <strong>Compartilhar</strong> no Safari e depois em <strong>&quot;Adicionar à Tela de Início&quot;</strong>.
+              </span>
+              <button
+                type="button"
+                onClick={() => setIosGuideToast(false)}
+                className="text-[#A3E635] font-bold cursor-pointer"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 pb-24 md:pb-10">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16 }}
+            >
+              {activeTab === 'inicio' && nivelAcesso !== 'convidado' && (
+                <HubInicio
+                  nivelAcesso={nivelAcesso}
+                  currentUser={loggedAssociado}
+                  configuracoes={store.configuracoes}
+                  campeonato={store.campeonatoAtual}
+                  times={store.times}
+                  jogos={store.jogos}
+                  sumulas={store.sumulas}
+                  eventos={store.eventos}
+                  classificacao={classificacao}
+                  associados={store.associados}
+                  competenciaAtiva={competenciaAtiva}
+                  participacoesMensais={store.participacoesMensais}
+                  onNavigate={handleNavigate}
+                  onNavigateClubeAssociados={() => {
+                    setClubeSubTab('associados');
+                    setActiveTab('clube');
+                  }}
+                  onApproveAssociado={(id: string) =>
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        associados: prev.associados.map((a) =>
+                          a.id === id
+                            ? { ...a, status: 'ativo', aprovado: true, perfil: 'associado' }
+                            : a
+                        ),
+                      }),
+                      true
+                    )
+                  }
+                  onUpdateParticipacao={handleUpdateParticipacao}
+                  onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      configuracoes: { ...prev.configuracoes, ...patch },
+                    }))
+                  }
+                  onOpenSumula={openSumula}
+                  onSelectAssociado={setSelectedAssociado}
+                />
+              )}
+
+              {activeTab === 'campeonato' && (
+                <CampeonatoAtual
+                  subTab={campSubTab}
+                  onChangeSubTab={setCampSubTab}
+                  nivelAcesso={nivelAcesso}
+                  campeonato={store.campeonatoAtual}
+                  times={store.times}
+                  jogos={store.jogos}
+                  associados={store.associados}
+                  elencoJogadores={store.elencoJogadores}
+                  sumulas={store.sumulas}
+                  eventos={store.eventos}
+                  golsLegacy={store.gols}
+                  votosCraque={store.votosCraque}
+                  disciplinaConfig={store.disciplinaConfig}
+                  classificacao={classificacao}
+                  explicacoesDesempate={explicacoesDesempate}
+                  onUpdateCampeonato={(patch: Partial<Campeonato>) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      campeonatoAtual: { ...prev.campeonatoAtual, ...patch },
+                    }))
+                  }
+                  onUpdateTime={(timeId: string, patch: Partial<TimeCampeonato>) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      times: prev.times.map((t) => (t.id === timeId ? { ...t, ...patch } : t)),
+                    }))
+                  }
+                  onUpdateJogo={(jogoId: string, patch: Partial<Jogo>) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      jogos: prev.jogos.map((j) => (j.id === jogoId ? { ...j, ...patch } : j)),
+                    }))
+                  }
+                  onRegenerarTabela={() =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      jogos: gerarTabelaTurnoReturno(prev.times, prev.campeonatoAtual.id),
+                    }))
+                  }
+                  onOpenSumula={openSumula}
+                  onUpdateDisciplinaConfig={(patch: Partial<DisciplinaConfig>) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      disciplinaConfig: { ...prev.disciplinaConfig, ...patch },
+                    }))
+                  }
+                  onSelectAssociado={setSelectedAssociado}
+                />
+              )}
+
+              {activeTab === 'calendario' && (
+                <CalendarioTab
+                  nivelAcesso={nivelAcesso}
+                  eventos={store.calendario}
+                  associados={store.associados}
+                  calendarioPresencas={store.calendarioPresencas || []}
+                  onUpsertEvento={handleUpsertCalendarEvento}
+                  onDeleteEvento={(id: string) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      calendario: prev.calendario.filter((ev) => ev.id !== id),
+                    }))
+                  }
+                  onRegistrarPresencaData={handleRegistrarCalendarioPresenca}
+                />
+              )}
+
+              {activeTab === 'pagamentos' && nivelAcesso === 'direcao' && (
+                <PagamentosTab
+                  nivelAcesso={nivelAcesso}
+                  configuracoes={store.configuracoes}
+                  associados={store.associados}
+                  pagamentos={store.pagamentos}
+                  competencias={store.competencias}
+                  participacoesMensais={store.participacoesMensais}
+                  onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      configuracoes: { ...prev.configuracoes, ...patch },
+                    }))
+                  }
+                  onUpdateCompetencia={(id: string, patch: Partial<CompetenciaMensal>) =>
+                    commitStore((prev) => ({
+                      ...prev,
+                      competencias: prev.competencias.map((c) =>
+                        c.id === id ? { ...c, ...patch } : c
+                      ),
+                    }))
+                  }
+                  onUpdateParticipacao={handleUpdateParticipacao}
+                  onAddPagamento={(novo: Omit<Pagamento, 'id'>) =>
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        pagamentos: [{ ...novo, id: `pag-${Date.now()}` }, ...prev.pagamentos],
+                      }),
+                      true
+                    )
+                  }
+                  onUpdatePagamento={(id: string, patch: Partial<Pagamento>) =>
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        pagamentos: prev.pagamentos.map((p) =>
+                          p.id === id ? { ...p, ...patch } : p
+                        ),
+                      }),
+                      true
+                    )
+                  }
+                  onSelectAssociado={setSelectedAssociado}
+                />
+              )}
+
+              {activeTab === 'clube' && nivelAcesso !== 'convidado' && (
+                <div className="space-y-5">
+                  {/* Sub-abas da aba Clube */}
+                  <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-2 flex items-center gap-1.5 overflow-x-auto">
+                    {(
+                      [
+                        {
+                          id: 'associados',
+                          label: `Associados (${
+                            nivelAcesso === 'direcao'
+                              ? store.associados.length
+                              : store.associados.filter(isAssociadoAprovado).length
+                          })`,
+                          icon: Users,
+                        },
+                        { id: 'campeoes', label: 'Campeões & RECOPA', icon: Trophy },
+                        { id: 'historia', label: 'História & Config', icon: Award },
+                      ] as const
+                    ).map((sub) => {
+                      const active = clubeSubTab === sub.id;
+                      const Icon = sub.icon;
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => setClubeSubTab(sub.id)}
+                          className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'bg-[#A3E635] text-[#071716]'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#112E2B]'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                          <span>{sub.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {clubeSubTab === 'associados' && (
+                    <AssociadosTab
+                      nivelAcesso={nivelAcesso}
+                      associados={store.associados}
+                      times={store.times}
+                      onAddAssociado={(novo: Omit<Associado, 'id'>) =>
+                        commitStore(
+                          (prev) => ({
+                            ...prev,
+                            associados: [
+                              { ...novo, id: `assoc-${Date.now()}` },
+                              ...prev.associados,
+                            ],
+                          }),
+                          true
+                        )
+                      }
+                      onUpdateAssociado={(id: string, patch: Partial<Associado>) =>
+                        commitStore(
+                          (prev) => ({
+                            ...prev,
+                            associados: prev.associados.map((a) =>
+                              a.id === id ? { ...a, ...patch } : a
+                            ),
+                          }),
+                          true
+                        )
+                      }
+                      onSelectAssociado={setSelectedAssociado}
+                    />
+                  )}
+
+                  {(clubeSubTab === 'campeoes' || clubeSubTab === 'historia') && (
+                    <CampeoesHistoria
+                      nivelAcesso={nivelAcesso}
+                      configuracoes={store.configuracoes}
+                      campeoes={store.campeoesHistoricos}
+                      recopas={store.recopas}
+                      onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
+                        commitStore((prev) => ({
+                          ...prev,
+                          configuracoes: { ...prev.configuracoes, ...patch },
+                        }))
+                      }
+                      onAddCampeao={(novo: Omit<CampeaoHistorico, 'id'>) =>
+                        commitStore((prev) => ({
+                          ...prev,
+                          campeoesHistoricos: [
+                            { ...novo, id: `hist-${Date.now()}` },
+                            ...prev.campeoesHistoricos,
+                          ],
+                        }))
+                      }
+                      onUpdateCampeao={(id: string, patch: Partial<CampeaoHistorico>) =>
+                        commitStore((prev) => ({
+                          ...prev,
+                          campeoesHistoricos: prev.campeoesHistoricos.map((c) =>
+                            c.id === id ? { ...c, ...patch } : c
+                          ),
+                        }))
+                      }
+                      onDeleteCampeao={(id: string) =>
+                        commitStore((prev) => ({
+                          ...prev,
+                          campeoesHistoricos: prev.campeoesHistoricos.filter((c) => c.id !== id),
+                        }))
+                      }
+                      onAddRecopa={(nova: Omit<RecopaEdicao, 'id'>) =>
+                        commitStore((prev) => ({
+                          ...prev,
+                          recopas: [{ ...nova, id: `recopa-${Date.now()}` }, ...prev.recopas],
+                        }))
+                      }
+                      onUpdateRecopa={(id: string, patch: Partial<RecopaEdicao>) =>
+                        commitStore((prev) => ({
+                          ...prev,
+                          recopas: prev.recopas.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+                        }))
+                      }
+                    />
+                  )}
+                </div>
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Bar */}
+      <nav
+        aria-label="Navegação mobile"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-[#0C2422]/95 backdrop-blur-md border-t border-slate-200 dark:border-emerald-900/70"
+      >
+        <div
+          className={`grid h-[62px] ${
+            visibleNavItems.length === 5
+              ? 'grid-cols-5'
+              : visibleNavItems.length === 4
+              ? 'grid-cols-4'
+              : 'grid-cols-2'
+          }`}
+        >
+          {visibleNavItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className="flex flex-col items-center justify-center min-h-[44px] px-1 cursor-pointer"
+              >
+                {renderNavIcon(item.id, active)}
+                <span
+                  className={`text-[10px] tracking-tight mt-1 ${
+                    active
+                      ? 'font-bold text-[#65A30D] dark:text-[#A3E635]'
+                      : 'font-medium text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Modais Globais */}
+      {activeSumulaJogo && (
+        <SumulaModal
+          open={Boolean(activeSumulaJogo)}
+          onClose={closeSumula}
+          nivelAcesso={nivelAcesso}
+          campeonato={store.campeonatoAtual}
+          jogo={activeSumulaJogo}
+          mandante={
+            store.times.find((t) => t.id === activeSumulaJogo.timeMandanteId) || store.times[0]
+          }
+          visitante={
+            store.times.find((t) => t.id === activeSumulaJogo.timeVisitanteId) || store.times[1]
+          }
+          sumula={
+            store.sumulas.find((s) => s.jogoId === activeSumulaJogo.id) || {
+              jogoId: activeSumulaJogo.id,
+              arbitro: store.configuracoes.presidente,
+              local: activeSumulaJogo.local || store.campeonatoAtual.localPadrao,
+              dataHora: activeSumulaJogo.rotuloData,
+              duracaoTempoMin: 20,
+              periodoAtual: 'nao_iniciado',
+              cronometroIniciadoEm: null,
+              segundosAcumulados: 0,
+              escalacaoMandanteIds: [],
+              escalacaoVisitanteIds: [],
+              observacoesArbitro: '',
+              encerrada: activeSumulaJogo.status === 'finalizado',
+            }
+          }
+          eventosJogo={store.eventos.filter((e) => e.jogoId === activeSumulaJogo.id)}
+          associados={store.associados}
+          suspensosIds={suspensosIds}
+          votosJogo={store.votosCraque.filter((v) => v.jogoId === activeSumulaJogo.id)}
+          onSaveSumula={handleSaveSumula}
+          onAddEvento={handleAddEvento}
+          onDeleteEvento={handleDeleteEvento}
+          onUndoLastEvento={handleUndoLastEvento}
+          onEncerrarSumula={handleEncerrarSumula}
+          onReabrirSumula={handleReabrirSumula}
+          onRegistrarVotoCraque={handleRegistrarVotoCraque}
+          onSelectAssociado={setSelectedAssociado}
+        />
+      )}
+
+      <AssociadoPerfilModal
+        key={selectedAssociado?.id || 'closed'}
+        associado={
+          selectedAssociado
+            ? store.associados.find((a) => a.id === selectedAssociado.id) || selectedAssociado
+            : null
+        }
+        onClose={() => setSelectedAssociado(null)}
+        stats={selectedAssociado ? statsMap[selectedAssociado.id] : undefined}
+        time={
+          selectedAssociado?.timeId
+            ? store.times.find((t) => t.id === selectedAssociado.timeId)
+            : undefined
+        }
+        nivelAcesso={nivelAcesso}
+        currentUserId={loggedAssociado?.id}
+        campeonatoAtualRotulo={`${store.campeonatoAtual.rotuloEdicao} (${store.campeonatoAtual.tema})`}
+        onUpdateAssociado={(id, patch) =>
+          commitStore(
+            (prev) => ({
+              ...prev,
+              associados: prev.associados.map((a) => (a.id === id ? { ...a, ...patch } : a)),
+            }),
+            true
+          )
+        }
+      />
+
+      <AuthDirecaoModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        nivelAcesso={nivelAcesso}
+        currentUser={loggedAssociado}
+        firebaseUser={firebaseUser}
+        isFirebaseAdmin={isFirebaseAdmin}
+        onLogoutAccount={() => {
+          setSession(null);
+          setActiveTab('inicio');
+        }}
+        onUpdatePasswordHash={(associadoId, senhaHash) =>
+          commitStore(
+            (prev) => ({
+              ...prev,
+              associados: prev.associados.map((a) =>
+                a.id === associadoId ? { ...a, senhaHash } : a
+              ),
+            }),
+            true
+          )
+        }
+      />
+
+      <MaisMenuModal
+        open={maisModalOpen}
+        onClose={() => setMaisModalOpen(false)}
+        nivelAcesso={nivelAcesso}
+        store={store}
+        onImportBackup={(next) => {
+          const hydrated = hydrateStore(next);
+          commitStore(() => hydrated, true);
+        }}
+        onResetDemo={() => {
+          localStorage.removeItem(STORAGE_KEY_V2);
+          localStorage.removeItem(STORAGE_KEY_V1);
+          commitStore(() => INITIAL_STATE, true);
+        }}
+        onOpenSql={() => setSqlModalOpen(true)}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onTriggerPWAInstall={handleTriggerPWA}
+        pwaInstalled={pwaInstalled}
+      />
+
+      <SqlSchemaModal open={sqlModalOpen} onClose={() => setSqlModalOpen(false)} />
+    </div>
+  );
+}

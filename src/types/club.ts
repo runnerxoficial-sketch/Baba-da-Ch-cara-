@@ -1,0 +1,346 @@
+export type NivelAcesso = 'convidado' | 'associado' | 'direcao';
+
+export type TabId = 'inicio' | 'campeonato' | 'calendario' | 'pagamentos' | 'clube';
+
+export type CampeonatoSubTab =
+  | 'classificacao'
+  | 'tabela'
+  | 'elencos'
+  | 'disciplina'
+  | 'selecao';
+
+export type ClubeSubTab = 'associados' | 'campeoes' | 'historia';
+
+export type SyncStatus = 'live' | 'syncing' | 'offline';
+
+export interface GolRegistro {
+  id: string;
+  jogoId: string;
+  associadoId: string;
+  timeId: string;
+  quantidade: number;
+}
+
+export interface EscalacaoTime {
+  timeId: string;
+  associadoIds: string[];
+}
+
+export type PeriodoEvento = '1T' | '2T' | 'prorrogacao' | 'penaltis';
+
+export type TipoEventoJogo =
+  | 'gol'
+  | 'gol_contra'
+  | 'penalti_marcado'
+  | 'penalti_perdido'
+  | 'amarelo'
+  | 'vermelho'
+  | 'substituicao';
+
+export interface JogoEvento {
+  id: string;
+  jogoId: string;
+  minuto: number;
+  periodo: PeriodoEvento;
+  tipo: TipoEventoJogo;
+  timeId: string;
+  associadoId: string;
+  assistenciaId?: string;
+  jogadorSaiId?: string;
+  observacao?: string;
+  criadoEm: string;
+}
+
+export interface PenaltiCobranca {
+  id: string;
+  timeId: string;
+  associadoId?: string;
+  ordem: number;
+  convertido: boolean;
+}
+
+export type PeriodoSumula = 'nao_iniciado' | '1T' | 'intervalo' | '2T' | 'encerrado';
+
+export interface SumulaJogo {
+  jogoId: string;
+  arbitro: string;
+  local: string;
+  dataHora: string;
+  duracaoTempoMin: number;
+  periodoAtual: PeriodoSumula;
+  cronometroIniciadoEm: number | null;
+  segundosAcumulados: number;
+  escalacaoMandanteIds: string[];
+  escalacaoVisitanteIds: string[];
+  observacoesArbitro: string;
+  encerrada: boolean;
+  votacaoCraqueEncerrada?: boolean;
+  craqueVencedorId?: string;
+  penaltis?: PenaltiCobranca[];
+}
+
+export interface DisciplinaConfig {
+  amarelosParaSuspensao: number;
+  jogosSuspensaoVermelho: number;
+  zeradoParaMataMata: boolean;
+  zeradoEm?: string | null;
+  suspensoesExtrasPorJogador: Record<string, number>;
+}
+
+export type RespostaPresenca = 'vou' | 'talvez' | 'nao_vou';
+
+export interface PresencaRegistro {
+  id: string;
+  rodada: number;
+  timeId: string;
+  associadoId: string;
+  resposta: RespostaPresenca;
+  atualizadoEm: string;
+}
+
+export interface VotoCraque {
+  id: string;
+  jogoId: string;
+  eleitorAssociadoId: string;
+  candidatoAssociadoId: string;
+  criadoEm: string;
+}
+
+export interface RecopaEdicao {
+  id: string;
+  ano: number;
+  titulo: string;
+  campeao1Semestre: string;
+  tema1Semestre: string;
+  campeao2Semestre: string;
+  tema2Semestre: string;
+  placar1Semestre: number | null;
+  placar2Semestre: number | null;
+  penaltisInfo?: string;
+  vencedorRecopa: string;
+  dataJogo?: string;
+  local?: string;
+  observacoes?: string;
+}
+
+export interface ConfiguracoesAssociacao {
+  id: number;
+  nomeAssociacao: string;
+  presidente: string;
+  chavePix: string;
+  tipoChavePix: string;
+  anoCriacao: number | null;
+  rotuloCriacao: string;
+  historiaResumo: string;
+  marcosHistoricos: string[];
+  frequenciaCampeonatos: string;
+  redeSocialNome: string;
+  redeSocialUrl: string;
+  whatsappGrupoLink: string;
+  linkCopaFacil: string;
+  avisoDirecao: string;
+  prazoPresencaHoras?: number;
+}
+
+export interface Associado {
+  id: string;
+  nome: string;
+  apelido: string;
+  telefone: string;
+  email: string;
+  posicao: 'Goleiro' | 'Zagueiro' | 'Lateral' | 'Meio-campo' | 'Atacante' | 'Linha';
+  perfil: NivelAcesso;
+  ehAssociadoOficial: boolean;
+  cargoDirecao?: string;
+  timeId?: string;
+  numeroCamisa?: number;
+  ehGoleiro?: boolean;
+  ehCapitao?: boolean;
+  status: 'ativo' | 'pendente' | 'inativo';
+  statusClinico?: 'ativo' | 'afastado_machucado';
+  aprovado?: boolean;
+  senhaHash?: string;
+  dataCadastro?: string;
+  dataEntrada: string;
+  observacoes?: string;
+  fotoDataUrl?: string;
+}
+
+export interface ElencoJogador {
+  id: string;
+  campeonatoId: string;
+  timeId: string;
+  associadoId: string;
+  numeroCamisa: number;
+  ehGoleiro: boolean;
+  ehCapitao: boolean;
+}
+
+export interface CompetenciaMensal {
+  id: string;
+  mesAno: string;
+  qtdSabados: number;
+  campoLocal: string;
+  valorMensal: number;
+  observacoes: string;
+  ativa: boolean;
+}
+
+export type StatusParticipacaoMensal =
+  | 'participando'
+  | 'pago'
+  | 'pendente'
+  | 'desistiu_mes'
+  | 'cancelado';
+
+export interface ParticipacaoMensal {
+  id: string;
+  competenciaId: string;
+  associadoId: string;
+  status: StatusParticipacaoMensal;
+  motivoDesistencia?: string;
+  dataAviso?: string | null;
+  dataPagamento?: string | null;
+  formaPagamento?: string;
+}
+
+export interface CalendarioEvento {
+  id: string;
+  dataIso: string;
+  rotuloData: string;
+  horario: string;
+  titulo: string;
+  tipo: 'rodada' | 'baba_normal' | 'final' | 'evento';
+  campoLocal: string;
+  descricao: string;
+}
+
+export interface CalendarioPresencaRegistro {
+  id: string;
+  dataIso: string;
+  associadoId: string;
+  resposta: RespostaPresenca;
+  atualizadoEm: string;
+}
+
+export interface Pagamento {
+  id: string;
+  associadoId: string;
+  campeonatoId?: string;
+  competenciaId?: string;
+  tipo: 'mensalidade' | 'inscricao_campeonato' | 'taxa_extra';
+  referencia: string;
+  valor: number;
+  status: 'pago' | 'pendente' | 'atrasado' | 'isento';
+  dataVencimento: string;
+  dataPagamento: string | null;
+  formaPagamento?: string;
+  observacoes?: string;
+}
+
+export interface Campeonato {
+  id: string;
+  numeroEdicao: number | null;
+  rotuloEdicao: string;
+  tema: string;
+  localPadrao: string;
+  linkCopaFacil: string;
+  semestre: 1 | 2;
+  ano: number;
+  dataInicio: string;
+  descricaoInicio: string;
+  regulamento: string;
+  layoutTabelaUrl: string;
+  layoutImagemDataUrl?: string;
+  layoutObservacoes: string;
+  status: 'planejado' | 'em_andamento' | 'finalizado';
+}
+
+export interface TimeCampeonato {
+  id: string;
+  campeonatoId: string;
+  slotNumero: number;
+  nomeTime: string;
+  sigla?: string;
+  definido: boolean;
+  corPrimaria: string;
+  corSecundaria: string;
+}
+
+export type ResultadoCurto = 'V' | 'E' | 'D';
+export type StatusClassificacao = 'classificado' | 'na_briga' | 'eliminado';
+
+export interface ClassificacaoLinha {
+  time: TimeCampeonato;
+  pontos: number;
+  jogos: number;
+  vitorias: number;
+  empates: number;
+  derrotas: number;
+  golsPro: number;
+  golsContra: number;
+  saldoGols: number;
+  cartoesVermelhos: number;
+  cartoesAmarelos: number;
+  ultimos5: ResultadoCurto[];
+  statusVaga: StatusClassificacao;
+  criterioDesempateUsado?: string;
+}
+
+export interface Jogo {
+  id: string;
+  campeonatoId: string;
+  numeroJogo?: number;
+  fase: 'turno' | 'returno' | 'final';
+  rodada: number;
+  timeMandanteId: string;
+  timeVisitanteId: string;
+  placarMandante: number | null;
+  placarVisitante: number | null;
+  horario?: string;
+  dataIso?: string;
+  local?: string;
+  rotuloData: string;
+  rotuloConfronto?: string;
+  status: 'agendado' | 'em_andamento' | 'finalizado' | 'adiado';
+  observacoes?: string;
+}
+
+export interface CampeaoHistorico {
+  id: string;
+  numeroEdicao: number | null;
+  rotuloEdicao: string;
+  semestre: 1 | 2;
+  ano: number | null;
+  temaCampeonato: string;
+  nomeTimeCampeao: string;
+  nomeVice: string;
+  artilheiro: string;
+  observacoes: string;
+  timesParticipantes?: string[];
+  jogadoresCampeoes?: string[];
+  placarFinal?: string;
+}
+
+export interface ClubStoreState {
+  configuracoes: ConfiguracoesAssociacao;
+  campeonatoAtual: Campeonato;
+  times: TimeCampeonato[];
+  elencoJogadores: ElencoJogador[];
+  jogos: Jogo[];
+  associados: Associado[];
+  pagamentos: Pagamento[];
+  competencias: CompetenciaMensal[];
+  participacoesMensais: ParticipacaoMensal[];
+  calendario: CalendarioEvento[];
+  campeoesHistoricos: CampeaoHistorico[];
+  gols: GolRegistro[];
+  escalacoes: EscalacaoTime[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  presencas: PresencaRegistro[];
+  calendarioPresencas?: CalendarioPresencaRegistro[];
+  votosCraque: VotoCraque[];
+  recopas: RecopaEdicao[];
+  disciplinaConfig: DisciplinaConfig;
+}

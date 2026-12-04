@@ -1,0 +1,239 @@
+import { ChangeEvent, useState } from 'react';
+import {
+  Database,
+  Download,
+  FileUp,
+  Flame,
+  RotateCcw,
+  Smartphone,
+  UserRound,
+  X,
+} from 'lucide-react';
+import { FIREBASE_CONSOLE_GUIDE } from '../firebase';
+import { ClubStoreState, NivelAcesso } from '../types/club';
+
+interface MaisMenuModalProps {
+  open: boolean;
+  onClose: () => void;
+  nivelAcesso: NivelAcesso;
+  store: ClubStoreState;
+  onImportBackup: (next: ClubStoreState) => void;
+  onResetDemo: () => void;
+  onOpenSql: () => void;
+  onOpenAuth: () => void;
+  onTriggerPWAInstall: () => Promise<void>;
+  pwaInstalled: boolean;
+}
+
+export function MaisMenuModal({
+  open,
+  onClose,
+  nivelAcesso,
+  store,
+  onImportBackup,
+  onResetDemo,
+  onOpenSql,
+  onOpenAuth,
+  onTriggerPWAInstall,
+  pwaInstalled,
+}: MaisMenuModalProps) {
+  const [feedback, setFeedback] = useState('');
+  const [showFirebaseGuide, setShowFirebaseGuide] = useState(false);
+
+  if (!open) return null;
+
+  const isDirecao = nivelAcesso === 'direcao';
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(store, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `baba_da_chacara_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setFeedback('Backup JSON exportado!');
+  };
+
+  const handleRestoreJson = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as ClubStoreState;
+      if (!parsed || !parsed.configuracoes || !Array.isArray(parsed.associados)) {
+        setFeedback('Arquivo inválido: selecione um backup JSON do Baba da Chácara.');
+        return;
+      }
+      onImportBackup(parsed);
+      setFeedback('Backup restaurado com sucesso!');
+    } catch {
+      setFeedback('Erro ao ler o arquivo JSON.');
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/70 rounded-t-3xl sm:rounded-2xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-emerald-900/60 flex items-center justify-between">
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              {isDirecao ? 'Mais Opções e Sistema' : 'Opções da Conta'}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {isDirecao ? 'Backup, banco de dados, Firebase e aplicativo' : 'Aplicativo e configurações pessoais'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[38px] min-w-[38px] rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#112E2B] flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-2.5">
+          {feedback && (
+            <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-800 dark:text-[#A3E635]">
+              {feedback}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenAuth();
+            }}
+            className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 hover:bg-slate-100 dark:hover:bg-[#112E2B] border border-slate-200 dark:border-emerald-900/60 flex items-center gap-3 text-left cursor-pointer"
+          >
+            <UserRound className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+            <div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Minha Conta e Senha
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Alterar senha ou sair da conta
+              </div>
+            </div>
+          </button>
+
+          {!pwaInstalled && (
+            <button
+              type="button"
+              onClick={onTriggerPWAInstall}
+              className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-[#A3E635]/15 hover:bg-[#A3E635]/25 border border-[#A3E635]/50 flex items-center gap-3 text-left cursor-pointer"
+            >
+              <Smartphone className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  Instalar App no Celular (PWA)
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Funciona offline na beira do campo
+                </div>
+              </div>
+            </button>
+          )}
+
+          {isDirecao && (
+            <>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleExportJson}
+                  className="min-h-[48px] px-3 py-2.5 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 hover:bg-slate-100 dark:hover:bg-[#112E2B] border border-slate-200 dark:border-emerald-900/60 flex items-center justify-center gap-2 text-xs font-bold text-slate-800 dark:text-white cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                  <span>Backup JSON</span>
+                </button>
+
+                <label className="min-h-[48px] px-3 py-2.5 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 hover:bg-slate-100 dark:hover:bg-[#112E2B] border border-slate-200 dark:border-emerald-900/60 flex items-center justify-center gap-2 text-xs font-bold text-slate-800 dark:text-white cursor-pointer">
+                  <FileUp className="w-4 h-4 text-sky-500" />
+                  <span>Restaurar JSON</span>
+                  <input
+                    type="file"
+                    accept="application/json"
+                    onChange={handleRestoreJson}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenSql();
+                }}
+                className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 hover:bg-slate-100 dark:hover:bg-[#112E2B] border border-slate-200 dark:border-emerald-900/60 flex items-center gap-3 text-left cursor-pointer"
+              >
+                <Database className="w-5 h-5 text-sky-500 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    Esquema SQL (PostgreSQL / Supabase)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    DDL completo com súmulas, disciplina, presença e Recopa
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowFirebaseGuide(!showFirebaseGuide)}
+                className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 hover:bg-slate-100 dark:hover:bg-[#112E2B] border border-slate-200 dark:border-emerald-900/60 flex items-center gap-3 text-left cursor-pointer"
+              >
+                <Flame className="w-5 h-5 text-amber-500 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    Guia Firebase &amp; Regras de Segurança
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Passo a passo do Console, Auth e Firestore Rules
+                  </div>
+                </div>
+              </button>
+
+              {showFirebaseGuide && (
+                <div className="p-3.5 rounded-2xl bg-slate-950 text-slate-200 text-[11px] space-y-2 border border-emerald-900/60">
+                  <p className="font-bold text-[#A3E635]">Configuração Firebase em Produção</p>
+                  <ol className="list-decimal list-inside space-y-1 text-slate-300 leading-relaxed">
+                    <li>
+                      Projeto: <code>{FIREBASE_CONSOLE_GUIDE.projectId}</code>
+                    </li>
+                    <li>
+                      Database ID: <code>{FIREBASE_CONSOLE_GUIDE.databaseId}</code>
+                    </li>
+                    <li>
+                      Regras em <code>firestore.rules</code> com isolamento de PII.
+                    </li>
+                  </ol>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  onResetDemo();
+                  setFeedback('Dados restaurados para a 12ª Edição oficial.');
+                }}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 flex items-center justify-center gap-2 text-xs font-bold text-amber-700 dark:text-amber-300 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Carregar dados padrão (12ª Edição)</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

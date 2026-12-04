@@ -1,0 +1,172 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isDirecao() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'runnerxoficial@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints
+    // =========================================================================
+    function isValidClubDocument(data) {
+      return data.keys().hasAll(['schemaVersion', 'updatedAt', 'payload']) &&
+        data.keys().hasOnly(['schemaVersion', 'updatedAt', 'updatedByUid', 'payload']) &&
+        data.schemaVersion is number &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128)) &&
+        data.payload is map;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'nome']) &&
+        data.keys().hasOnly(['uid', 'email', 'nome', 'cargo', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 160 &&
+        data.nome is string && data.nome.size() <= 120 &&
+        (!('cargo' in data) || (data.cargo is string && data.cargo.size() <= 80)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+    }
+
+    function isValidPrivateFinance(data) {
+      return data.keys().hasAll(['updatedAt']) &&
+        data.keys().hasOnly(['updatedAt', 'pagamentos', 'contatos']) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64 &&
+        (!('pagamentos' in data) || data.pagamentos is list) &&
+        (!('contatos' in data) || data.contatos is map);
+    }
+
+    function isValidPresenca(data) {
+      return data.keys().hasAll(['id', 'rodada', 'timeId', 'associadoId', 'resposta', 'atualizadoEm']) &&
+        data.keys().hasOnly(['id', 'rodada', 'timeId', 'associadoId', 'resposta', 'atualizadoEm']) &&
+        isValidId(data.id) &&
+        data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
+        isValidId(data.timeId) &&
+        isValidId(data.associadoId) &&
+        data.resposta in ['vou', 'talvez', 'nao_vou'] &&
+        data.atualizadoEm is string && data.atualizadoEm.size() <= 64;
+    }
+
+    function isValidVotoCraque(data) {
+      return data.keys().hasAll(['id', 'jogoId', 'eleitorAssociadoId', 'candidatoAssociadoId', 'criadoEm']) &&
+        data.keys().hasOnly(['id', 'jogoId', 'eleitorAssociadoId', 'candidatoAssociadoId', 'criadoEm']) &&
+        isValidId(data.id) &&
+        isValidId(data.jogoId) &&
+        isValidId(data.eleitorAssociadoId) &&
+        isValidId(data.candidatoAssociadoId) &&
+        data.criadoEm is string && data.criadoEm.size() <= 64;
+    }
+
+    function isValidParticipacaoMensal(data) {
+      return data.keys().hasAll(['id', 'competenciaId', 'associadoId', 'status', 'atualizadoEm']) &&
+        data.keys().hasOnly(['id', 'competenciaId', 'associadoId', 'status', 'motivoDesistencia', 'atualizadoEm']) &&
+        isValidId(data.id) &&
+        isValidId(data.competenciaId) &&
+        isValidId(data.associadoId) &&
+        data.status in ['participando', 'pago', 'pendente', 'desistiu_mes', 'cancelado'] &&
+        (!('motivoDesistencia' in data) || (data.motivoDesistencia is string && data.motivoDesistencia.size() <= 240)) &&
+        data.atualizadoEm is string && data.atualizadoEm.size() <= 64;
+    }
+
+    // =========================================================================
+    // Match Rules
+    // =========================================================================
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Public sports state (live matches, sumulas, standings, teams, calendar, champions)
+    match /clube_publico/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create: if isValidId(docId) && isValidClubDocument(incoming()) && isDirecao();
+      allow update: if isValidId(docId) && isValidClubDocument(incoming()) && isDirecao();
+      allow delete: if isValidId(docId) && isDirecao();
+    }
+
+    // Private PII & detailed financial ledger (Direção only)
+    match /clube_privado/{docId} {
+      allow get: if isValidId(docId) && isDirecao();
+      allow list: if isDirecao();
+      allow create: if isValidId(docId) && isValidPrivateFinance(incoming()) && isDirecao();
+      allow update: if isValidId(docId) && isValidPrivateFinance(incoming()) && isDirecao();
+      allow delete: if isValidId(docId) && isDirecao();
+    }
+
+    // Direção administrators registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isDirecao();
+      allow list: if isDirecao();
+      allow create: if isValidId(uid) && isValidAdminRecord(incoming()) && isDirecao() && incoming().uid == uid;
+      allow update: if isValidId(uid) && isValidAdminRecord(incoming()) && isDirecao() && incoming().uid == existing().uid;
+      allow delete: if isValidId(uid) && isDirecao();
+    }
+
+    // Pre-round attendance confirmations
+    match /presencas/{presencaId} {
+      allow get: if isValidId(presencaId);
+      allow list: if true;
+      allow create: if isValidId(presencaId) && isValidPresenca(incoming()) && isVerifiedUser();
+      allow update: if isValidId(presencaId) && isValidPresenca(incoming()) && isVerifiedUser() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['resposta', 'atualizadoEm']);
+      allow delete: if isValidId(presencaId) && isDirecao();
+    }
+
+    // Man of the Match voting
+    match /votos_craque/{votoId} {
+      allow get: if isValidId(votoId);
+      allow list: if true;
+      allow create: if isValidId(votoId) && isValidVotoCraque(incoming()) && isVerifiedUser();
+      allow update: if isValidId(votoId) && isValidVotoCraque(incoming()) && isDirecao();
+      allow delete: if isValidId(votoId) && isDirecao();
+    }
+
+    // Monthly participation & opt-out records
+    match /participacoes_mensais/{partId} {
+      allow get: if isValidId(partId);
+      allow list: if true;
+      allow create: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && (
+        isDirecao() || (isVerifiedUser() && incoming().status != 'pago')
+      );
+      allow update: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && (
+        isDirecao() || (
+          isVerifiedUser() &&
+          incoming().status != 'pago' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'motivoDesistencia', 'atualizadoEm'])
+        )
+      );
+      allow delete: if isValidId(partId) && isDirecao();
+    }
+  }
+}

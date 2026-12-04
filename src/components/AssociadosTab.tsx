@@ -1,0 +1,471 @@
+import { useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Phone,
+  Plus,
+  Search,
+  Shield,
+  UserCheck,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import { Associado, NivelAcesso, TimeCampeonato } from '../types/club';
+import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
+
+interface AssociadosTabProps {
+  nivelAcesso: NivelAcesso;
+  associados: Associado[];
+  times: TimeCampeonato[];
+  onAddAssociado: (novo: Omit<Associado, 'id'>) => void;
+  onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
+  onSelectAssociado: (associado: Associado) => void;
+}
+
+export function AssociadosTab({
+  nivelAcesso,
+  associados,
+  times,
+  onAddAssociado,
+  onUpdateAssociado,
+  onSelectAssociado,
+}: AssociadosTabProps) {
+  const [busca, setBusca] = useState('');
+  const [filtroTipo, setFiltroTipo] = useState<'todos' | 'oficiais' | 'convidados' | 'pendentes'>(
+    'oficiais'
+  );
+  const [showAdd, setShowAdd] = useState(false);
+
+  const [nome, setNome] = useState('');
+  const [apelido, setApelido] = useState('');
+  const [telefone, setTelefone] = useState('');
+  const [ehAssociadoOficial, setEhAssociadoOficial] = useState(true);
+  const [posicao, setPosicao] = useState<Associado['posicao']>('Linha');
+  const [timeId, setTimeId] = useState('');
+
+  const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
+  const isDirecao = nivelAcesso === 'direcao';
+
+  const pendentes = useMemo(
+    () =>
+      associados.filter((a) => a.status === 'pendente' || a.aprovado === false),
+    [associados]
+  );
+
+  const visiveisBase = useMemo(() => {
+    if (isDirecao) return associados;
+    return associados.filter((a) => a.status === 'ativo' && a.aprovado !== false);
+  }, [associados, isDirecao]);
+
+  const counts = useMemo(() => {
+    const aprovados = visiveisBase.filter((a) => a.status === 'ativo' && a.aprovado !== false);
+    const oficiais = aprovados.filter((a) => a.ehAssociadoOficial).length;
+    const convidados = aprovados.filter((a) => !a.ehAssociadoOficial).length;
+    return {
+      total: visiveisBase.length,
+      oficiais,
+      convidados,
+      pendentes: pendentes.length,
+    };
+  }, [visiveisBase, pendentes.length]);
+
+  const filtrados = useMemo(() => {
+    const q = busca.trim().toLowerCase();
+    return visiveisBase
+      .filter((a) => {
+        const isPend = a.status === 'pendente' || a.aprovado === false;
+        if (filtroTipo === 'pendentes') {
+          if (!isPend) return false;
+        } else {
+          if (isPend && !isDirecao) return false;
+          if (filtroTipo === 'oficiais' && (!a.ehAssociadoOficial || isPend)) return false;
+          if (filtroTipo === 'convidados' && (a.ehAssociadoOficial || isPend)) return false;
+        }
+        if (!q) return true;
+        return (
+          a.nome.toLowerCase().includes(q) ||
+          a.apelido.toLowerCase().includes(q) ||
+          (isDirecao && a.telefone.includes(q)) ||
+          (teamMap.get(a.timeId || '')?.nomeTime || '').toLowerCase().includes(q)
+        );
+      })
+      .sort(
+        (a, b) =>
+          Number(b.ehAssociadoOficial) - Number(a.ehAssociadoOficial) ||
+          a.nome.localeCompare(b.nome)
+      );
+  }, [visiveisBase, busca, filtroTipo, teamMap, isDirecao]);
+
+  const handleAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nome.trim()) return;
+    const cel = normalizarCelular(telefone);
+    onAddAssociado({
+      nome: nome.trim(),
+      apelido: apelido.trim() || nome.trim(),
+      telefone: cel,
+      email: '',
+      posicao,
+      perfil: 'associado',
+      ehAssociadoOficial,
+      cargoDirecao: ehAssociadoOficial ? undefined : 'Convidado Campeonato',
+      timeId: timeId || undefined,
+      ehGoleiro: posicao === 'Goleiro',
+      ehCapitao: false,
+      status: 'ativo',
+      aprovado: true,
+      dataEntrada: new Date().toISOString().slice(0, 10),
+    });
+    setNome('');
+    setApelido('');
+    setTelefone('');
+    setShowAdd(false);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Painel Exclusivo de Yuri Nogueira: Aprovação / Liberação de Novos Cadastros */}
+      {isDirecao && pendentes.length > 0 && (
+        <div className="bg-amber-500/10 border-2 border-amber-400/50 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="w-5 h-5 text-amber-500 shrink-0" />
+              <div>
+                <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                  Cadastros Aguardando Sua Liberação ({pendentes.length})
+                </h3>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Aprove para liberar o acesso imediato do associado em tempo real.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {pendentes.map((p) => (
+              <div
+                key={p.id}
+                className="p-3.5 rounded-xl bg-white dark:bg-[#0C2422] border border-amber-400/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                      {p.nome}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[10px] font-bold">
+                      {p.status === 'inativo' ? 'Inativo / Bloqueado' : 'Pendente de aprovação'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 font-mono text-[#65A30D] dark:text-[#A3E635]">
+                      <Phone className="w-3 h-3" />
+                      {formatarCelular(p.telefone) || p.telefone || 'Sem celular'}
+                    </span>
+                    <span>· {p.posicao}</span>
+                    {p.apelido && <span>· Apelido: {p.apelido}</span>}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateAssociado(p.id, {
+                        status: 'ativo',
+                        aprovado: true,
+                        perfil: 'associado',
+                        ehAssociadoOficial: true,
+                      })
+                    }
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Liberar Oficial</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateAssociado(p.id, {
+                        status: 'ativo',
+                        aprovado: true,
+                        perfil: 'associado',
+                        ehAssociadoOficial: false,
+                        cargoDirecao: 'Convidado Campeonato',
+                      })
+                    }
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    Liberar Convidado
+                  </button>
+                  {p.status !== 'inativo' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAssociado(p.id, {
+                          status: 'inativo',
+                          aprovado: false,
+                          perfil: 'associado',
+                        })
+                      }
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-500 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Recusar</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Users className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635]" />
+              <span>Quadro de Associados &amp; Convidados</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {counts.oficiais} Associados Oficiais (mensalidade fixa) · {counts.convidados} Convidados do Campeonato. Toque em um nome para abrir o perfil completo.
+            </p>
+          </div>
+
+          {isDirecao && (
+            <button
+              type="button"
+              onClick={() => setShowAdd(!showAdd)}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{showAdd ? 'Cancelar' : 'Novo Associado / Convidado'}</span>
+            </button>
+          )}
+        </div>
+
+        {showAdd && isDirecao && (
+          <form
+            onSubmit={handleAdd}
+            className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 space-y-3"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="text"
+                required
+                value={nome}
+                onChange={(e) => setNome(e.target.value)}
+                placeholder="Nome completo"
+                className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="text"
+                value={apelido}
+                onChange={(e) => setApelido(e.target.value)}
+                placeholder="Apelido em campo"
+                className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="tel"
+                inputMode="numeric"
+                value={telefone}
+                onChange={(e) => setTelefone(e.target.value)}
+                placeholder="Celular (login e senha inicial)"
+                className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <select
+                value={ehAssociadoOficial ? 'oficial' : 'convidado'}
+                onChange={(e) => setEhAssociadoOficial(e.target.value === 'oficial')}
+                className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              >
+                <option value="oficial">Associado Oficial (Mensalidade)</option>
+                <option value="convidado">Convidado Campeonato</option>
+              </select>
+
+              <select
+                value={posicao}
+                onChange={(e) => setPosicao(e.target.value as Associado['posicao'])}
+                className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              >
+                <option value="Linha">Linha</option>
+                <option value="Goleiro">Goleiro</option>
+                <option value="Zagueiro">Zagueiro</option>
+                <option value="Lateral">Lateral</option>
+                <option value="Meio-campo">Meio-campo</option>
+                <option value="Atacante">Atacante</option>
+              </select>
+
+              <select
+                value={timeId}
+                onChange={(e) => setTimeId(e.target.value)}
+                className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              >
+                <option value="">Sem clube no 12º Camp.</option>
+                {times.slice(0, 5).map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.nomeTime}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="submit"
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer"
+            >
+              Cadastrar e Liberar Integrante
+            </button>
+          </form>
+        )}
+
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+            <input
+              type="text"
+              value={busca}
+              onChange={(e) => setBusca(e.target.value)}
+              placeholder="Buscar por nome, apelido ou time..."
+              className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'oficiais', label: `Oficiais (${counts.oficiais})` },
+                { id: 'convidados', label: `Convidados (${counts.convidados})` },
+                ...(isDirecao && counts.pendentes > 0
+                  ? [{ id: 'pendentes' as const, label: `Pendentes (${counts.pendentes})` }]
+                  : []),
+                { id: 'todos', label: `Todos (${counts.total})` },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFiltroTipo(f.id)}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                  filtroTipo === f.id
+                    ? 'bg-[#A3E635] text-[#071716]'
+                    : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {filtrados.map((a) => {
+          const team = teamMap.get(a.timeId || '');
+          const isPendente = a.status === 'pendente' || a.aprovado === false;
+          return (
+            <div
+              key={a.id}
+              className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 flex flex-col justify-between gap-3"
+            >
+              <button
+                type="button"
+                onClick={() => onSelectAssociado(a)}
+                className="text-left space-y-1.5 cursor-pointer"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      isPendente
+                        ? 'bg-amber-400/20 text-amber-600 dark:text-amber-300'
+                        : a.ehAssociadoOficial
+                        ? 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
+                        : 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                    }`}
+                  >
+                    {isPendente
+                      ? a.status === 'inativo'
+                        ? 'Inativo'
+                        : 'Aguardando liberação'
+                      : a.ehAssociadoOficial
+                      ? 'Associado Oficial (A)'
+                      : 'Convidado Campeonato'}
+                  </span>
+                  {isDiretoriaId(a.id) && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-[#A3E635] text-[10px] font-bold">
+                      Diretoria / Súmula
+                    </span>
+                  )}
+                  {a.statusClinico === 'afastado_machucado' && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      Afastado / Machucado
+                    </span>
+                  )}
+                </div>
+
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white hover:text-[#A3E635]">
+                  {a.nome}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {a.ehGoleiro ? 'Goleiro' : a.posicao}
+                  {team ? ` · ${team.nomeTime} (#${a.numeroCamisa ?? '-'})` : ' · Baba Semanal'}
+                </p>
+                {isDirecao && a.telefone && (
+                  <p className="text-[11px] font-mono text-[#65A30D] dark:text-[#A3E635] flex items-center gap-1">
+                    <Phone className="w-3 h-3" />
+                    <span>{formatarCelular(a.telefone) || a.telefone}</span>
+                  </p>
+                )}
+              </button>
+
+              {isDirecao && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-emerald-900/40 text-[11px]">
+                  {isPendente ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAssociado(a.id, {
+                          status: 'ativo',
+                          aprovado: true,
+                          perfil: 'associado',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 font-bold text-[#65A30D] dark:text-[#A3E635] cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Aprovar Acesso</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAssociado(a.id, {
+                          ehAssociadoOficial: !a.ehAssociadoOficial,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-[#A3E635] cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {a.ehAssociadoOficial ? 'Mudar p/ Convidado' : 'Tornar Associado Oficial'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelectAssociado(a)}
+                    className="font-bold text-[#65A30D] dark:text-[#A3E635] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Shield className="w-3 h-3" />
+                    <span>Perfil</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

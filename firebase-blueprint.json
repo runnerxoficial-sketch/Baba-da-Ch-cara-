@@ -1,0 +1,207 @@
+{
+  "entities": {
+    "ClubDocument": {
+      "title": "ClubDocument",
+      "description": "Public sports state document for Baba da Chácara (championships, matches, sumulas, events, teams, calendar, public member directory, discipline, presence, votes).",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "description": "Schema version number."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last update."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the Direção user who updated the document."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured non-PII club sports state."
+        }
+      },
+      "required": ["schemaVersion", "updatedAt", "payload"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Direção administrator registry entry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "nome": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "cargo": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["uid", "email", "nome"]
+    },
+    "PrivateFinanceDocument": {
+      "title": "PrivateFinanceDocument",
+      "description": "Private club financial ledger and member contact PII restricted to authenticated Direção.",
+      "type": "object",
+      "properties": {
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "pagamentos": {
+          "type": "array",
+          "description": "Detailed payment records."
+        },
+        "contatos": {
+          "type": "object",
+          "description": "Member phone/email contacts keyed by associadoId."
+        }
+      },
+      "required": ["updatedAt"]
+    },
+    "PresencaRegistro": {
+      "title": "PresencaRegistro",
+      "description": "Pre-round attendance confirmation submitted by an associate.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rodada": {
+          "type": "number"
+        },
+        "timeId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "associadoId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "resposta": {
+          "type": "string",
+          "enum": ["vou", "talvez", "nao_vou"],
+          "maxLength": 16
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "rodada", "timeId", "associadoId", "resposta", "atualizadoEm"]
+    },
+    "VotoCraque": {
+      "title": "VotoCraque",
+      "description": "Man of the match vote for a finished match.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jogoId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eleitorAssociadoId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "candidatoAssociadoId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "criadoEm": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "jogoId", "eleitorAssociadoId", "candidatoAssociadoId", "criadoEm"]
+    },
+    "DesistenciaMensal": {
+      "title": "DesistenciaMensal",
+      "description": "Monthly participation / opt-out status submitted for an associate.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "competenciaId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "associadoId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["participando", "pago", "pendente", "desistiu_mes", "cancelado"],
+          "maxLength": 24
+        },
+        "motivoDesistencia": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "competenciaId", "associadoId", "status", "atualizadoEm"]
+    }
+  },
+  "firestore": {
+    "/clube_publico/{docId}": {
+      "schema": { "$ref": "#/entities/ClubDocument" },
+      "description": "Public real-time sports state (jogos, sumulas, eventos, times, elenco, calendario, campeoes, recopas)."
+    },
+    "/clube_privado/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateFinanceDocument" },
+      "description": "Admin-only financial records and member contact PII."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Direção administrator registry."
+    },
+    "/presencas/{presencaId}": {
+      "schema": { "$ref": "#/entities/PresencaRegistro" },
+      "description": "Pre-round associate attendance confirmations."
+    },
+    "/votos_craque/{votoId}": {
+      "schema": { "$ref": "#/entities/VotoCraque" },
+      "description": "Man of the match associate votes."
+    },
+    "/participacoes_mensais/{partId}": {
+      "schema": { "$ref": "#/entities/DesistenciaMensal" },
+      "description": "Monthly participation and opt-out records."
+    }
+  }
+}
