@@ -6,6 +6,7 @@ export type CampeonatoSubTab =
   | 'classificacao'
   | 'tabela'
   | 'elencos'
+  | 'votacao'
   | 'disciplina'
   | 'selecao';
 
@@ -104,6 +105,27 @@ export interface VotoCraque {
   eleitorAssociadoId: string;
   candidatoAssociadoId: string;
   criadoEm: string;
+}
+
+export interface VotoCapitaoRodada {
+  id: string;
+  rodada: number;
+  capitaoAssociadoId: string;
+  timeId: string;
+  melhorJogadorId: string;
+  goleiroId: string;
+  linhaIds: string[];
+  enviadoEm: string;
+}
+
+export interface RevelacaoRodada {
+  rodada: number;
+  revelada: boolean;
+  reveladaEm: string;
+  melhorJogadorId: string;
+  goleiroId: string;
+  linhaIds: string[];
+  observacao?: string;
 }
 
 export interface RecopaEdicao {
@@ -341,6 +363,9 @@ export interface ClubStoreState {
   presencas: PresencaRegistro[];
   calendarioPresencas?: CalendarioPresencaRegistro[];
   votosCraque: VotoCraque[];
+  votosCapitaes?: VotoCapitaoRodada[];
+  revelacoesRodada?: RevelacaoRodada[];
+  votacaoRodadasLiberadas?: number[];
   recopas: RecopaEdicao[];
   disciplinaConfig: DisciplinaConfig;
 }

@@ -27,8 +27,10 @@ import {
   Jogo,
   JogoEvento,
   NivelAcesso,
+  RevelacaoRodada,
   SumulaJogo,
   TimeCampeonato,
+  VotoCapitaoRodada,
   VotoCraque,
 } from '../types/club';
 import {
@@ -38,11 +40,14 @@ import {
   obterPlacarEfetivoJogo,
 } from '../utils/tournamentEngine';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
+import { VotacaoCapitaesTab } from './VotacaoCapitaesTab';
 
 interface CampeonatoAtualProps {
   subTab: CampeonatoSubTab;
   onChangeSubTab: (sub: CampeonatoSubTab) => void;
   nivelAcesso: NivelAcesso;
+  loggedAssociado: Associado | null;
+  isYuri: boolean;
   campeonato: Campeonato;
   times: TimeCampeonato[];
   jogos: Jogo[];
@@ -52,6 +57,9 @@ interface CampeonatoAtualProps {
   eventos: JogoEvento[];
   golsLegacy: GolRegistro[];
   votosCraque: VotoCraque[];
+  votosCapitaes: VotoCapitaoRodada[];
+  revelacoesRodada: RevelacaoRodada[];
+  rodadasLiberadas: number[];
   disciplinaConfig: DisciplinaConfig;
   classificacao: ClassificacaoLinha[];
   explicacoesDesempate: string[];
@@ -61,6 +69,10 @@ interface CampeonatoAtualProps {
   onRegenerarTabela: () => void;
   onOpenSumula: (jogoId: string) => void;
   onUpdateDisciplinaConfig: (patch: Partial<DisciplinaConfig>) => void;
+  onSubmitVotoCapitao: (voto: VotoCapitaoRodada) => void;
+  onRevealRodada: (revelacao: RevelacaoRodada) => void;
+  onHideRevealRodada: (rodada: number) => void;
+  onToggleRodadaLiberada: (rodada: number) => void;
   onSelectAssociado: (associado: Associado) => void;
 }
 
@@ -68,14 +80,17 @@ const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
   { id: 'classificacao', label: 'Classificação' },
   { id: 'tabela', label: 'Tabela de Jogos' },
   { id: 'elencos', label: 'Elencos' },
+  { id: 'votacao', label: 'Votação da Rodada' },
   { id: 'disciplina', label: 'Disciplina' },
-  { id: 'selecao', label: 'Seleção da Rodada' },
+  { id: 'selecao', label: 'Vencedores / Time Ideal' },
 ];
 
 export function CampeonatoAtual({
   subTab,
   onChangeSubTab,
   nivelAcesso,
+  loggedAssociado,
+  isYuri,
   campeonato,
   times,
   jogos,
@@ -84,6 +99,9 @@ export function CampeonatoAtual({
   eventos,
   golsLegacy,
   votosCraque,
+  votosCapitaes,
+  revelacoesRodada,
+  rodadasLiberadas,
   disciplinaConfig,
   classificacao,
   explicacoesDesempate,
@@ -93,8 +111,16 @@ export function CampeonatoAtual({
   onRegenerarTabela,
   onOpenSumula,
   onUpdateDisciplinaConfig,
+  onSubmitVotoCapitao,
+  onRevealRodada,
+  onHideRevealRodada,
+  onToggleRodadaLiberada,
   onSelectAssociado,
 }: CampeonatoAtualProps) {
+  const hasRevealedRound = revelacoesRodada.some((r) => r.revelada);
+  const effectiveSubTab: CampeonatoSubTab =
+    subTab === 'selecao' && !isYuri && !hasRevealedRound ? 'classificacao' : subTab;
+
   const [rodadaFiltro, setRodadaFiltro] = useState<'todas' | 1 | 2 | 3 | 4>('todas');
   const [rodadaSelecao, setRodadaSelecao] = useState<number>(1);
   const [selectedTimeElenco, setSelectedTimeElenco] = useState<string>('todos');
@@ -563,8 +589,13 @@ export function CampeonatoAtual({
 
         {/* Sub-abas horizontais roláveis no mobile */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-          {SUB_TABS.map((t) => {
-            const active = subTab === t.id;
+          {SUB_TABS.filter((t) => {
+            if (t.id === 'selecao') {
+              return isYuri || revelacoesRodada.some((r) => r.revelada);
+            }
+            return true;
+          }).map((t) => {
+            const active = effectiveSubTab === t.id;
             return (
               <button
                 key={t.id}
@@ -584,7 +615,7 @@ export function CampeonatoAtual({
       </div>
 
       {/* SUB-ABA 1: CLASSIFICAÇÃO (8 Critérios + Últimos 5 + Status Final) */}
-      {subTab === 'classificacao' && (
+      {effectiveSubTab === 'classificacao' && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
@@ -776,7 +807,7 @@ export function CampeonatoAtual({
       )}
 
       {/* SUB-ABA 2: TABELA DE JOGOS (21 Jogos agrupados por rodada + Abrir Súmula) */}
-      {subTab === 'tabela' && (
+      {effectiveSubTab === 'tabela' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center gap-2">
             {(
@@ -927,7 +958,7 @@ export function CampeonatoAtual({
       )}
 
       {/* SUB-ABA 3: ELENCOS + TOP 5 GOLS + TOP 5 ASSISTÊNCIAS */}
-      {subTab === 'elencos' && (
+      {effectiveSubTab === 'elencos' && (
         <div className="space-y-5">
           {/* Rankings Lado a Lado */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1117,7 +1148,7 @@ export function CampeonatoAtual({
       )}
 
       {/* SUB-ABA 4: DISCIPLINA (Suspensos, Pendurados e Reset) */}
-      {subTab === 'disciplina' && (
+      {effectiveSubTab === 'disciplina' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white dark:bg-[#0C2422] border border-red-500/40 rounded-2xl p-4 sm:p-5 space-y-3">
@@ -1256,32 +1287,72 @@ export function CampeonatoAtual({
         </div>
       )}
 
-      {/* SUB-ABA 6: SELEÇÃO DA RODADA (SVG) */}
-      {subTab === 'selecao' && (
-        <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            {[1, 2, 3].map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setRodadaSelecao(r)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                  rodadaSelecao === r
-                    ? 'bg-[#A3E635] text-[#071716]'
-                    : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {r}ª Rodada
-              </button>
-            ))}
-          </div>
-          <SelecaoRodadaSvg
-            rodada={rodadaSelecao}
-            jogadores={selecaoRodada}
-            onSelectAssociado={onSelectAssociado}
-          />
-        </div>
+      {/* SUB-ABA 4: VOTAÇÃO DOS 5 CAPITÃES */}
+      {effectiveSubTab === 'votacao' && (
+        <VotacaoCapitaesTab
+          nivelAcesso={nivelAcesso}
+          loggedAssociado={loggedAssociado}
+          isYuri={isYuri}
+          times={times}
+          jogos={jogos}
+          associados={associados}
+          sumulas={sumulas}
+          eventos={eventos}
+          votosCapitaes={votosCapitaes}
+          revelacoesRodada={revelacoesRodada}
+          rodadasLiberadas={rodadasLiberadas}
+          onSubmitVotoCapitao={onSubmitVotoCapitao}
+          onRevealRodada={onRevealRodada}
+          onHideRevealRodada={onHideRevealRodada}
+          onToggleRodadaLiberada={onToggleRodadaLiberada}
+          onSelectAssociado={onSelectAssociado}
+          onOpenSelecaoOficial={(rod) => {
+            setRodadaSelecao(rod);
+            onChangeSubTab('selecao');
+          }}
+        />
       )}
+
+      {/* SUB-ABA 6: VENCEDORES / TIME IDEAL (Exclusivo de Yuri antes da revelação oficial) */}
+      {effectiveSubTab === 'selecao' && (isYuri || hasRevealedRound) && (() => {
+        const availableRounds = [1, 2, 3].filter(
+          (r) => isYuri || revelacoesRodada.some((rev) => rev.rodada === r && rev.revelada)
+        );
+        const activeRodada = availableRounds.includes(rodadaSelecao)
+          ? rodadaSelecao
+          : availableRounds[0] ?? 1;
+        const rev = revelacoesRodada.find((item) => item.rodada === activeRodada) ?? null;
+        const revelada = Boolean(rev?.revelada);
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              {availableRounds.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRodadaSelecao(r)}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    activeRodada === r
+                      ? 'bg-[#A3E635] text-[#071716]'
+                      : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {r}ª Rodada
+                </button>
+              ))}
+            </div>
+            <SelecaoRodadaSvg
+              rodada={activeRodada}
+              jogadores={isYuri ? selecaoRodada : []}
+              revelacao={revelada ? rev : null}
+              associados={associados}
+              times={times}
+              isYuri={isYuri}
+              onSelectAssociado={onSelectAssociado}
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 }

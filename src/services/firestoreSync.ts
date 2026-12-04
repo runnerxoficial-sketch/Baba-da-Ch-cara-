@@ -96,6 +96,9 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     recopas: state.recopas,
     disciplinaConfig: state.disciplinaConfig,
     calendarioPresencas: state.calendarioPresencas || [],
+    votosCapitaes: state.votosCapitaes || [],
+    revelacoesRodada: state.revelacoesRodada || [],
+    votacaoRodadasLiberadas: state.votacaoRodadasLiberadas || [],
   };
 }
 

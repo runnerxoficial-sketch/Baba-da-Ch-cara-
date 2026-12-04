@@ -75,6 +75,56 @@ export function isYuriDirecao(associado: Associado | null | undefined): boolean 
   );
 }
 
+export interface CapitaoOficial {
+  associadoId: string;
+  nomeExibicao: string;
+  timeId: string;
+  timeNome: string;
+}
+
+export const CAPITAES_OFICIAIS: readonly CapitaoOficial[] = [
+  {
+    associadoId: 'assoc-of-13',
+    nomeExibicao: 'Denilson',
+    timeId: 'time-penarol',
+    timeNome: 'Peñarol',
+  },
+  {
+    associadoId: 'assoc-of-28',
+    nomeExibicao: 'Quequeu',
+    timeId: 'time-river',
+    timeNome: 'River Plate',
+  },
+  {
+    associadoId: 'assoc-of-05',
+    nomeExibicao: 'Marcos',
+    timeId: 'time-boca',
+    timeNome: 'Boca Juniors',
+  },
+  {
+    associadoId: 'assoc-of-07',
+    nomeExibicao: 'Tauã (Tauan)',
+    timeId: 'time-idv',
+    timeNome: 'Independiente del Valle',
+  },
+  {
+    associadoId: 'assoc-of-01',
+    nomeExibicao: 'Yuri Nogueira',
+    timeId: 'time-cruzeiro',
+    timeNome: 'Cruzeiro',
+  },
+] as const;
+
+export function isCapitaoAutorizado(associadoId?: string | null): boolean {
+  if (!associadoId) return false;
+  return CAPITAES_OFICIAIS.some((c) => c.associadoId === associadoId);
+}
+
+export function isYuriPrincipal(associado: Associado | null | undefined): boolean {
+  if (!associado) return false;
+  return associado.id === 'assoc-of-01' && isYuriDirecao(associado);
+}
+
 export function isAssociadoAprovado(associado: Associado | null | undefined): boolean {
   if (!associado) return false;
   return associado.status === 'ativo' && associado.aprovado !== false;

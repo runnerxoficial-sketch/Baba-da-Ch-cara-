@@ -48,8 +48,10 @@ import {
 import {
   ADMIN_CELULAR,
   isAssociadoAprovado,
+  isCapitaoAutorizado,
   isDiretoriaId,
   isYuriDirecao,
+  isYuriPrincipal,
   normalizarCelular,
 } from './utils/phoneAuth';
 import {
@@ -71,10 +73,12 @@ import {
   ParticipacaoMensal,
   RecopaEdicao,
   RespostaPresenca,
+  RevelacaoRodada,
   SumulaJogo,
   SyncStatus,
   TabId,
   TimeCampeonato,
+  VotoCapitaoRodada,
   VotoCraque,
 } from './types/club';
 import {
@@ -208,6 +212,11 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
       ? parsed.calendarioPresencas
       : [],
     votosCraque: Array.isArray(parsed.votosCraque) ? parsed.votosCraque : [],
+    votosCapitaes: Array.isArray(parsed.votosCapitaes) ? parsed.votosCapitaes : [],
+    revelacoesRodada: Array.isArray(parsed.revelacoesRodada) ? parsed.revelacoesRodada : [],
+    votacaoRodadasLiberadas: Array.isArray(parsed.votacaoRodadasLiberadas)
+      ? parsed.votacaoRodadasLiberadas
+      : [],
     recopas:
       Array.isArray(parsed.recopas) && parsed.recopas.length > 0
         ? parsed.recopas
@@ -302,6 +311,11 @@ export default function App() {
   // Perfis de Diretoria / Súmula (6 integrantes autorizados)
   const isDiretoriaAtiva = useMemo(
     () => session?.tipo === 'direcao' && isYuriDirecao(loggedAssociado),
+    [session, loggedAssociado]
+  );
+
+  const isYuri = useMemo(
+    () => session?.tipo === 'direcao' && isYuriPrincipal(loggedAssociado),
     [session, loggedAssociado]
   );
 
@@ -812,6 +826,65 @@ export default function App() {
     );
   };
 
+  const handleSubmitVotoCapitao = (voto: VotoCapitaoRodada) => {
+    if (nivelAcesso === 'convidado') return;
+    if (!isCapitaoAutorizado(voto.capitaoAssociadoId)) return;
+    const uniquePlayers = new Set([voto.goleiroId, ...voto.linhaIds]);
+    if (
+      !voto.goleiroId ||
+      voto.linhaIds.length !== 6 ||
+      uniquePlayers.size !== 7 ||
+      !voto.melhorJogadorId
+    ) {
+      return;
+    }
+    commitStore((prev) => {
+      const list = prev.votosCapitaes || [];
+      const filtered = list.filter(
+        (v) =>
+          !(v.rodada === voto.rodada && v.capitaoAssociadoId === voto.capitaoAssociadoId)
+      );
+      return {
+        ...prev,
+        votosCapitaes: [...filtered, voto],
+      };
+    });
+  };
+
+  const handleRevealRodada = (revelacao: RevelacaoRodada) => {
+    if (!isYuri) return;
+    commitStore((prev) => {
+      const list = prev.revelacoesRodada || [];
+      const filtered = list.filter((r) => r.rodada !== revelacao.rodada);
+      return {
+        ...prev,
+        revelacoesRodada: [...filtered, revelacao],
+      };
+    });
+  };
+
+  const handleHideRevealRodada = (rodada: number) => {
+    if (!isYuri) return;
+    commitStore((prev) => ({
+      ...prev,
+      revelacoesRodada: (prev.revelacoesRodada || []).filter((r) => r.rodada !== rodada),
+    }));
+  };
+
+  const handleToggleRodadaLiberada = (rodada: number) => {
+    if (!isYuri) return;
+    commitStore((prev) => {
+      const current = prev.votacaoRodadasLiberadas || [];
+      const exists = current.includes(rodada);
+      return {
+        ...prev,
+        votacaoRodadasLiberadas: exists
+          ? current.filter((r) => r !== rodada)
+          : [...current, rodada],
+      };
+    });
+  };
+
   const handleUpdateParticipacao = (
     competenciaId: string,
     associadoId: string,
@@ -1129,6 +1202,8 @@ export default function App() {
                   subTab={campSubTab}
                   onChangeSubTab={setCampSubTab}
                   nivelAcesso={nivelAcesso}
+                  loggedAssociado={loggedAssociado}
+                  isYuri={isYuri}
                   campeonato={store.campeonatoAtual}
                   times={store.times}
                   jogos={store.jogos}
@@ -1138,6 +1213,9 @@ export default function App() {
                   eventos={store.eventos}
                   golsLegacy={store.gols}
                   votosCraque={store.votosCraque}
+                  votosCapitaes={store.votosCapitaes || []}
+                  revelacoesRodada={store.revelacoesRodada || []}
+                  rodadasLiberadas={store.votacaoRodadasLiberadas || []}
                   disciplinaConfig={store.disciplinaConfig}
                   classificacao={classificacao}
                   explicacoesDesempate={explicacoesDesempate}
@@ -1172,6 +1250,10 @@ export default function App() {
                       disciplinaConfig: { ...prev.disciplinaConfig, ...patch },
                     }))
                   }
+                  onSubmitVotoCapitao={handleSubmitVotoCapitao}
+                  onRevealRodada={handleRevealRodada}
+                  onHideRevealRodada={handleHideRevealRodada}
+                  onToggleRodadaLiberada={handleToggleRodadaLiberada}
                   onSelectAssociado={setSelectedAssociado}
                 />
               )}

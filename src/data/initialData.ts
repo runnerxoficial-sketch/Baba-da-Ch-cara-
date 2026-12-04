@@ -839,6 +839,9 @@ export const INITIAL_STATE: ClubStoreState = {
   presencas: [],
   calendarioPresencas: [],
   votosCraque: [],
+  votosCapitaes: [],
+  revelacoesRodada: [],
+  votacaoRodadasLiberadas: [],
   recopas: INITIAL_RECOPAS,
   disciplinaConfig: {
     amarelosParaSuspensao: 3,
