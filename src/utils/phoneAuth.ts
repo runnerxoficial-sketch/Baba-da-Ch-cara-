@@ -1,4 +1,4 @@
-import { Associado } from '../types/club';
+import { Associado, TimeCampeonato } from '../types/club';
 
 export const ADMIN_CELULAR = '75991997866';
 export const ADMIN_NOME = 'Yuri Nogueira';
@@ -104,7 +104,7 @@ export const CAPITAES_OFICIAIS: readonly CapitaoOficial[] = [
   {
     associadoId: 'assoc-of-07',
     nomeExibicao: 'Tauã (Tauan)',
-    timeId: 'time-idv',
+    timeId: 'time-del-valle',
     timeNome: 'Independiente del Valle',
   },
   {
@@ -115,8 +115,44 @@ export const CAPITAES_OFICIAIS: readonly CapitaoOficial[] = [
   },
 ] as const;
 
-export function isCapitaoAutorizado(associadoId?: string | null): boolean {
+export function getCapitaesObrigatoriosDosTimes(
+  times: TimeCampeonato[],
+  associados: Associado[]
+): Array<{
+  associado: Associado;
+  time: TimeCampeonato;
+}> {
+  const assocMap = new Map(associados.map((a) => [a.id, a]));
+  const result: Array<{ associado: Associado; time: TimeCampeonato }> = [];
+  const seen = new Set<string>();
+
+  for (const time of times.slice(0, 5)) {
+    let cap: Associado | undefined;
+    if (time.capitaoAssociadoId) {
+      cap = assocMap.get(time.capitaoAssociadoId);
+    }
+    if (!cap) {
+      cap = associados.find((a) => a.timeId === time.id && a.ehCapitao);
+    }
+    if (cap && !seen.has(cap.id)) {
+      seen.add(cap.id);
+      result.push({ associado: cap, time });
+    }
+  }
+  return result;
+}
+
+export function isCapitaoAutorizado(
+  associadoId?: string | null,
+  times?: TimeCampeonato[],
+  associados?: Associado[]
+): boolean {
   if (!associadoId) return false;
+  if (times && times.length > 0 && associados && associados.length > 0) {
+    return getCapitaesObrigatoriosDosTimes(times, associados).some(
+      (item) => item.associado.id === associadoId
+    );
+  }
   return CAPITAES_OFICIAIS.some((c) => c.associadoId === associadoId);
 }
 

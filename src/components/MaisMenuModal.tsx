@@ -4,6 +4,7 @@ import {
   Download,
   FileUp,
   Flame,
+  RefreshCw,
   RotateCcw,
   Smartphone,
   UserRound,
@@ -21,6 +22,7 @@ interface MaisMenuModalProps {
   onResetDemo: () => void;
   onOpenSql: () => void;
   onOpenAuth: () => void;
+  onOpenCopaFacil?: () => void;
   onTriggerPWAInstall: () => Promise<void>;
   pwaInstalled: boolean;
 }
@@ -34,6 +36,7 @@ export function MaisMenuModal({
   onResetDemo,
   onOpenSql,
   onOpenAuth,
+  onOpenCopaFacil,
   onTriggerPWAInstall,
   pwaInstalled,
 }: MaisMenuModalProps) {
@@ -87,7 +90,7 @@ export function MaisMenuModal({
               {isDirecao ? 'Mais Opções e Sistema' : 'Opções da Conta'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isDirecao ? 'Backup, banco de dados, Firebase e aplicativo' : 'Aplicativo e configurações pessoais'}
+              {isDirecao ? 'Copa Fácil, backup, banco de dados e aplicativo' : 'Aplicativo e configurações pessoais'}
             </p>
           </div>
           <button
@@ -104,6 +107,27 @@ export function MaisMenuModal({
             <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-800 dark:text-[#A3E635]">
               {feedback}
             </div>
+          )}
+
+          {isDirecao && onOpenCopaFacil && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenCopaFacil();
+              }}
+              className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-[#A3E635]/15 hover:bg-[#A3E635]/25 border border-[#A3E635]/50 flex items-center gap-3 text-left cursor-pointer"
+            >
+              <RefreshCw className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+              <div>
+                <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  Importar do Copa Fácil
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Jogos, rodadas, classificação, artilharia, cartões e penalidades
+                </div>
+              </div>
+            </button>
           )}
 
           <button

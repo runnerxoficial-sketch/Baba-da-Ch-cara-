@@ -76,6 +76,7 @@ export interface SumulaJogo {
   observacoesArbitro: string;
   encerrada: boolean;
   votacaoCraqueEncerrada?: boolean;
+  craqueEncerraEm?: string | null;
   craqueVencedorId?: string;
   penaltis?: PenaltiCobranca[];
 }
@@ -107,14 +108,46 @@ export interface VotoCraque {
   criadoEm: string;
 }
 
+export interface VotacaoPrazoConfig {
+  encerraEm: string | null;
+  encerrada: boolean;
+}
+
+export type ZonaCampo = 'GOL' | 'ZAG' | 'MEI' | 'ATA';
+
+export interface LinhaEscalacaoItem {
+  associadoId: string;
+  zona: 'ZAG' | 'MEI' | 'ATA';
+}
+
+export interface EleitorExtraRodada {
+  id: string;
+  rodada: number;
+  tipo: 'associado' | 'convidado';
+  associadoId?: string;
+  nome: string;
+  telefone?: string;
+  token: string;
+  criadoEm: string;
+}
+
+export interface CopaFacilImportMeta {
+  link: string;
+  ultimaImportacaoEm: string | null;
+}
+
 export interface VotoCapitaoRodada {
   id: string;
   rodada: number;
   capitaoAssociadoId: string;
+  eleitorId?: string;
+  eleitorNome?: string;
+  eleitorTipo?: 'capitao' | 'presidente' | 'associado' | 'convidado';
   timeId: string;
   melhorJogadorId: string;
   goleiroId: string;
   linhaIds: string[];
+  linhaEscalacao?: LinhaEscalacaoItem[];
   enviadoEm: string;
 }
 
@@ -125,6 +158,9 @@ export interface RevelacaoRodada {
   melhorJogadorId: string;
   goleiroId: string;
   linhaIds: string[];
+  linhaEscalacao?: LinhaEscalacaoItem[];
+  melhorJogadorVotos?: number;
+  votosPorJogador?: Record<string, number>;
   observacao?: string;
 }
 
@@ -287,6 +323,7 @@ export interface TimeCampeonato {
   definido: boolean;
   corPrimaria: string;
   corSecundaria: string;
+  capitaoAssociadoId?: string;
 }
 
 export type ResultadoCurto = 'V' | 'E' | 'D';
@@ -344,6 +381,17 @@ export interface CampeaoHistorico {
   placarFinal?: string;
 }
 
+export interface ClassificacaoImportadaItem {
+  timeId: string;
+  pontos: number;
+  jogos: number;
+  vitorias: number;
+  empates: number;
+  derrotas: number;
+  golsPro: number;
+  golsContra: number;
+}
+
 export interface ClubStoreState {
   configuracoes: ConfiguracoesAssociacao;
   campeonatoAtual: Campeonato;
@@ -366,6 +414,13 @@ export interface ClubStoreState {
   votosCapitaes?: VotoCapitaoRodada[];
   revelacoesRodada?: RevelacaoRodada[];
   votacaoRodadasLiberadas?: number[];
+  eleitoresExtras?: EleitorExtraRodada[];
+  eleitoresTokens?: Record<string, string>;
+  selecaoPrazos?: Record<number, VotacaoPrazoConfig>;
+  presencaPrazos?: Record<string, VotacaoPrazoConfig>;
+  mostrarVotosIndividuaisPorRodada?: Record<number, boolean>;
+  copaFacilMeta?: CopaFacilImportMeta;
+  classificacaoImportada?: ClassificacaoImportadaItem[] | null;
   recopas: RecopaEdicao[];
   disciplinaConfig: DisciplinaConfig;
 }

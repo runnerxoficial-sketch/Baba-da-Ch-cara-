@@ -29,6 +29,7 @@ import {
 } from '../types/club';
 import { calcularPlacarPorEventos, gerarImagemSumulaPNG } from '../utils/tournamentEngine';
 import { CraqueVotacaoModal } from './CraqueVotacaoModal';
+import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 
 interface SumulaModalProps {
   open: boolean;
@@ -754,32 +755,42 @@ export function SumulaModal({
           )}
 
           {/* Votação Craque do Jogo (Disponível ao encerrar súmula) */}
-          {(sumula.encerrada || votosJogo.length > 0) && (
-            <section className="bg-[#0C2422] border border-[#A3E635]/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#A3E635]/20 text-[#A3E635] flex items-center justify-center shrink-0">
-                  <Star className="w-5 h-5" />
+          {(sumula.encerrada || votosJogo.length > 0) && (() => {
+            const craqueStatus = getStatusPrazoVotacao(
+              {
+                encerraEm: sumula.craqueEncerraEm ?? null,
+                encerrada: Boolean(sumula.votacaoCraqueEncerrada),
+              },
+              nowMs
+            );
+            return (
+              <section className="bg-[#0C2422] border border-[#A3E635]/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#A3E635]/20 text-[#A3E635] flex items-center justify-center shrink-0">
+                    <Star className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="font-display text-sm font-bold text-white">
+                      Votação: Craque do Jogo
+                    </h4>
+                    <p className="text-xs text-slate-300">
+                      {!craqueStatus.aberta && sumula.craqueVencedorId
+                        ? `Eleito: ${assocMap.get(sumula.craqueVencedorId)?.nome}`
+                        : craqueStatus.texto}
+                      {nivelAcesso === 'direcao' ? ` · ${votosJogo.length} voto(s)` : ''}
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h4 className="font-display text-sm font-bold text-white">
-                    Votação: Craque do Jogo
-                  </h4>
-                  <p className="text-xs text-slate-300">
-                    {sumula.craqueVencedorId
-                      ? `Eleito: ${assocMap.get(sumula.craqueVencedorId)?.nome}`
-                      : `${votosJogo.length} voto(s) registrado(s) pela turma`}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCraqueOpen(true)}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold cursor-pointer"
-              >
-                {sumula.votacaoCraqueEncerrada ? 'Ver Resultado' : 'Votar no Craque'}
-              </button>
-            </section>
-          )}
+                <button
+                  type="button"
+                  onClick={() => setCraqueOpen(true)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold cursor-pointer"
+                >
+                  {!craqueStatus.aberta ? 'Ver Resultado' : 'Votar no Craque'}
+                </button>
+              </section>
+            );
+          })()}
 
           {/* Timeline de Eventos */}
           <section className="bg-[#0C2422] border border-emerald-900/60 rounded-2xl p-4 space-y-3">
@@ -1249,6 +1260,16 @@ export function SumulaModal({
             craqueVencedorId: vencedorId,
           });
           setCraqueOpen(false);
+        }}
+        onUpdatePrazo={(next, vencedorSugeridoId) => {
+          onSaveSumula({
+            ...sumula,
+            craqueEncerraEm: next.encerraEm,
+            votacaoCraqueEncerrada: next.encerrada,
+            craqueVencedorId: next.encerrada
+              ? vencedorSugeridoId || sumula.craqueVencedorId
+              : undefined,
+          });
         }}
       />
     </div>

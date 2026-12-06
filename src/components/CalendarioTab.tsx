@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -19,13 +19,17 @@ import {
   CalendarioPresencaRegistro,
   NivelAcesso,
   RespostaPresenca,
+  VotacaoPrazoConfig,
 } from '../types/club';
+import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoControls';
 
 interface CalendarioTabProps {
   nivelAcesso: NivelAcesso;
   eventos: CalendarioEvento[];
   associados: Associado[];
   calendarioPresencas: CalendarioPresencaRegistro[];
+  presencaPrazos?: Record<string, VotacaoPrazoConfig>;
+  onUpdatePresencaPrazo?: (dataIso: string, next: VotacaoPrazoConfig) => void;
   onUpsertEvento: (dataIso: string, payload: Omit<CalendarioEvento, 'id'>) => void;
   onDeleteEvento: (id: string) => void;
   onRegistrarPresencaData: (
@@ -96,6 +100,8 @@ export function CalendarioTab({
   eventos,
   associados,
   calendarioPresencas,
+  presencaPrazos = {},
+  onUpdatePresencaPrazo,
   onUpsertEvento,
   onDeleteEvento,
   onRegistrarPresencaData,
@@ -106,6 +112,18 @@ export function CalendarioTab({
   const [ano, setAno] = useState<number>(2026);
   const [mesIndex, setMesIndex] = useState<number>(11); // 0..11 (11 = Dezembro)
   const [selectedIso, setSelectedIso] = useState<string>('2026-12-05');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const prazoPresencaAtual: VotacaoPrazoConfig = presencaPrazos[selectedIso] ?? {
+    encerraEm: null,
+    encerrada: false,
+  };
+  const statusPrazoPresenca = getStatusPrazoVotacao(prazoPresencaAtual, nowMs);
 
   // Edição da data selecionada pela Diretoria
   const [editingSelected, setEditingSelected] = useState(false);
@@ -782,46 +800,63 @@ export function CalendarioTab({
               </div>
             </div>
 
+            <VotacaoPrazoControls
+              titulo={`Prazo de Confirmação — ${selectedDayInfo.br}`}
+              prazo={prazoPresencaAtual}
+              canEdit={isDirecao && Boolean(onUpdatePresencaPrazo)}
+              canSeeVoteCount={isDirecao}
+              voteCount={presencaResumo.vou + presencaResumo.talvez + presencaResumo.naoVou}
+              onChangePrazo={(next) => onUpdatePresencaPrazo?.(selectedIso, next)}
+            />
+
             {/* Marcação rápida para Associado/Diretoria ou gestão completa para Diretoria */}
             {nivelAcesso !== 'convidado' && !isDirecao && (
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2">
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                  Marcar sua presença neste dia:
-                </label>
-                <select
-                  value={quickPlayerId}
-                  onChange={(e) => setQuickPlayerId(e.target.value)}
-                  className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
-                >
-                  <option value="">Selecione seu nome...</option>
-                  {associados
-                    .filter((a) => a.status === 'ativo' && a.aprovado !== false)
-                    .sort((a, b) => a.nome.localeCompare(b.nome))
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.nome} {a.ehGoleiro ? '(G)' : ''}
-                      </option>
-                    ))}
-                </select>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'vou', label: 'Vou ✓', cls: 'bg-[#A3E635] text-[#071716]' },
-                      { id: 'talvez', label: 'Talvez ?', cls: 'bg-amber-400 text-slate-950' },
-                      { id: 'nao_vou', label: 'Não vou ✗', cls: 'bg-red-500 text-white' },
-                    ] as const
-                  ).map((btn) => (
-                    <button
-                      key={btn.id}
-                      type="button"
-                      disabled={!quickPlayerId}
-                      onClick={() => onRegistrarPresencaData(selectedIso, quickPlayerId, btn.id)}
-                      className={`min-h-[36px] rounded-xl text-[11px] font-bold disabled:opacity-40 cursor-pointer ${btn.cls}`}
+                {!statusPrazoPresenca.aberta ? (
+                  <p className="text-xs font-semibold text-amber-600 dark:text-amber-300">
+                    Confirmação de presença encerrada para esta data ({statusPrazoPresenca.texto}).
+                  </p>
+                ) : (
+                  <>
+                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      Marcar sua presença neste dia:
+                    </label>
+                    <select
+                      value={quickPlayerId}
+                      onChange={(e) => setQuickPlayerId(e.target.value)}
+                      className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
                     >
-                      {btn.label}
-                    </button>
-                  ))}
-                </div>
+                      <option value="">Selecione seu nome...</option>
+                      {associados
+                        .filter((a) => a.status === 'ativo' && a.aprovado !== false)
+                        .sort((a, b) => a.nome.localeCompare(b.nome))
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.nome} {a.ehGoleiro ? '(G)' : ''}
+                          </option>
+                        ))}
+                    </select>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'vou', label: 'Vou ✓', cls: 'bg-[#A3E635] text-[#071716]' },
+                          { id: 'talvez', label: 'Talvez ?', cls: 'bg-amber-400 text-slate-950' },
+                          { id: 'nao_vou', label: 'Não vou ✗', cls: 'bg-red-500 text-white' },
+                        ] as const
+                      ).map((btn) => (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          disabled={!quickPlayerId}
+                          onClick={() => onRegistrarPresencaData(selectedIso, quickPlayerId, btn.id)}
+                          className={`min-h-[36px] rounded-xl text-[11px] font-bold disabled:opacity-40 cursor-pointer ${btn.cls}`}
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             )}
 

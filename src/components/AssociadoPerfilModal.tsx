@@ -230,21 +230,40 @@ export function AssociadoPerfilModal({
             </div>
           </div>
 
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#A3E635]/10 border border-[#A3E635]/35">
-            <div className="flex items-center gap-2.5">
-              <Star className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635]" />
-              <div>
-                <p className="text-xs font-bold text-slate-900 dark:text-white">
-                  Prêmios Craque do Jogo
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Eleito pela associação após partidas encerradas
-                </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="flex items-center justify-between p-3.5 rounded-xl bg-[#A3E635]/10 border border-[#A3E635]/35">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Star className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    Craque do Jogo
+                  </p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                    Eleito após partidas
+                  </p>
+                </div>
               </div>
+              <span className="font-display text-xl font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                {stats?.craquesDoJogo ?? 0}
+              </span>
             </div>
-            <span className="font-display text-xl font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
-              {stats?.craquesDoJogo ?? 0}
-            </span>
+
+            <div className="flex items-center justify-between p-3.5 rounded-xl bg-amber-400/10 border border-amber-400/35">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Award className="w-5 h-5 text-amber-500 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    Melhor da Rodada
+                  </p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                    Seleção dos capitães
+                  </p>
+                </div>
+              </div>
+              <span className="font-display text-xl font-extrabold text-amber-500 tabular-nums">
+                {stats?.melhoresDaRodada ?? 0}
+              </span>
+            </div>
           </div>
 
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 flex items-center gap-2.5 text-xs">

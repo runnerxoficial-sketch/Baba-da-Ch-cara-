@@ -20,6 +20,7 @@ export const INITIAL_TIMES: TimeCampeonato[] = [
     definido: true,
     corPrimaria: '#1E3A8A',
     corSecundaria: '#FACC15',
+    capitaoAssociadoId: 'assoc-of-05',
   },
   {
     id: 'time-cruzeiro',
@@ -30,6 +31,7 @@ export const INITIAL_TIMES: TimeCampeonato[] = [
     definido: true,
     corPrimaria: '#1D4ED8',
     corSecundaria: '#FFFFFF',
+    capitaoAssociadoId: 'assoc-of-01',
   },
   {
     id: 'time-del-valle',
@@ -40,6 +42,7 @@ export const INITIAL_TIMES: TimeCampeonato[] = [
     definido: true,
     corPrimaria: '#0F172A',
     corSecundaria: '#38BDF8',
+    capitaoAssociadoId: 'assoc-of-07',
   },
   {
     id: 'time-penarol',
@@ -50,6 +53,7 @@ export const INITIAL_TIMES: TimeCampeonato[] = [
     definido: true,
     corPrimaria: '#111827',
     corSecundaria: '#F59E0B',
+    capitaoAssociadoId: 'assoc-of-13',
   },
   {
     id: 'time-river',
@@ -60,6 +64,7 @@ export const INITIAL_TIMES: TimeCampeonato[] = [
     definido: true,
     corPrimaria: '#DC2626',
     corSecundaria: '#FFFFFF',
+    capitaoAssociadoId: 'assoc-of-28',
   },
 ];
 
@@ -842,6 +847,15 @@ export const INITIAL_STATE: ClubStoreState = {
   votosCapitaes: [],
   revelacoesRodada: [],
   votacaoRodadasLiberadas: [],
+  eleitoresExtras: [],
+  eleitoresTokens: {},
+  selecaoPrazos: {},
+  presencaPrazos: {},
+  mostrarVotosIndividuaisPorRodada: {},
+  copaFacilMeta: {
+    link: 'https://copafacil.com/12campeonatobabadachacara',
+    ultimaImportacaoEm: null,
+  },
   recopas: INITIAL_RECOPAS,
   disciplinaConfig: {
     amarelosParaSuspensao: 3,

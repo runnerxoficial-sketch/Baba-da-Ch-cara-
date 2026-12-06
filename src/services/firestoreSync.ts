@@ -99,6 +99,16 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     votosCapitaes: state.votosCapitaes || [],
     revelacoesRodada: state.revelacoesRodada || [],
     votacaoRodadasLiberadas: state.votacaoRodadasLiberadas || [],
+    eleitoresExtras: state.eleitoresExtras || [],
+    eleitoresTokens: state.eleitoresTokens || {},
+    selecaoPrazos: state.selecaoPrazos || {},
+    presencaPrazos: state.presencaPrazos || {},
+    mostrarVotosIndividuaisPorRodada: state.mostrarVotosIndividuaisPorRodada || {},
+    copaFacilMeta: state.copaFacilMeta || {
+      link: state.campeonatoAtual.linkCopaFacil,
+      ultimaImportacaoEm: null,
+    },
+    classificacaoImportada: state.classificacaoImportada ?? null,
   };
 }
 

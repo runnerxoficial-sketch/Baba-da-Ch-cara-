@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Award, CheckCircle2, Lock, Star, X } from 'lucide-react';
 import {
   Associado,
@@ -6,8 +6,10 @@ import {
   NivelAcesso,
   SumulaJogo,
   TimeCampeonato,
+  VotacaoPrazoConfig,
   VotoCraque,
 } from '../types/club';
+import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoControls';
 
 interface CraqueVotacaoModalProps {
   open: boolean;
@@ -21,6 +23,7 @@ interface CraqueVotacaoModalProps {
   nivelAcesso: NivelAcesso;
   onRegistrarVoto: (eleitorId: string, candidatoId: string) => void;
   onEncerrarVotacao: (vencedorId?: string) => void;
+  onUpdatePrazo?: (next: VotacaoPrazoConfig, vencedorSugeridoId?: string) => void;
 }
 
 export function CraqueVotacaoModal({
@@ -35,10 +38,18 @@ export function CraqueVotacaoModal({
   nivelAcesso,
   onRegistrarVoto,
   onEncerrarVotacao,
+  onUpdatePrazo,
 }: CraqueVotacaoModalProps) {
   const [eleitorId, setEleitorId] = useState<string>('');
   const [candidatoId, setCandidatoId] = useState<string>('');
   const [feedback, setFeedback] = useState<string>('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!open) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(id);
+  }, [open]);
 
   const candidatos = useMemo(() => {
     const escalados = new Set([
@@ -62,11 +73,22 @@ export function CraqueVotacaoModal({
   }, [candidatos, votosJogo]);
 
   const lider = contagem[0];
-  const encerrada = Boolean(sumula?.votacaoCraqueEncerrada);
+  const isDirecao = nivelAcesso === 'direcao';
+  const prazoConfig: VotacaoPrazoConfig = {
+    encerraEm: sumula?.craqueEncerraEm ?? null,
+    encerrada: Boolean(sumula?.votacaoCraqueEncerrada),
+  };
+  const statusPrazo = getStatusPrazoVotacao(prazoConfig, nowMs);
+  const votacaoAberta = statusPrazo.aberta;
+  const encerrada = !votacaoAberta;
 
   if (!open) return null;
 
   const handleVotar = () => {
+    if (!votacaoAberta) {
+      setFeedback('O prazo desta votação já encerrou.');
+      return;
+    }
     if (!eleitorId || !candidatoId) {
       setFeedback('Selecione quem está votando e o jogador escolhido.');
       return;
@@ -98,7 +120,8 @@ export function CraqueVotacaoModal({
                 Craque do Jogo — Jogo {String(jogo.numeroJogo ?? '').padStart(2, '0')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {mandante.nomeTime} × {visitante.nomeTime} · {votosJogo.length} voto(s)
+                {mandante.nomeTime} × {visitante.nomeTime}
+                {isDirecao ? ` · ${votosJogo.length} voto(s)` : ''}
               </p>
             </div>
           </div>
@@ -112,7 +135,24 @@ export function CraqueVotacaoModal({
         </div>
 
         <div className="overflow-y-auto p-5 space-y-5">
-          {encerrada && sumula?.craqueVencedorId && (
+          <VotacaoPrazoControls
+            titulo="Prazo da Votação — Craque do Jogo"
+            prazo={prazoConfig}
+            canEdit={isDirecao}
+            canSeeVoteCount={isDirecao}
+            voteCount={votosJogo.length}
+            onChangePrazo={(next) => {
+              const vencedorSugerido =
+                next.encerrada && lider && lider.votos > 0 ? lider.associado.id : undefined;
+              if (onUpdatePrazo) {
+                onUpdatePrazo(next, vencedorSugerido);
+              } else if (next.encerrada) {
+                onEncerrarVotacao(vencedorSugerido);
+              }
+            }}
+          />
+
+          {encerrada && (sumula?.craqueVencedorId || (lider && lider.votos > 0)) && (
             <div className="p-4 rounded-2xl bg-[#A3E635]/15 border border-[#A3E635]/50 flex items-center gap-3">
               <Award className="w-6 h-6 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
               <div>
@@ -120,13 +160,15 @@ export function CraqueVotacaoModal({
                   Craque Eleito
                 </p>
                 <p className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  {associados.find((a) => a.id === sumula.craqueVencedorId)?.nome || 'Atleta'}
+                  {associados.find(
+                    (a) => a.id === (sumula?.craqueVencedorId || lider?.associado.id)
+                  )?.nome || 'Atleta'}
                 </p>
               </div>
             </div>
           )}
 
-          {!encerrada && (
+          {votacaoAberta && (
             <div className="space-y-3 bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 rounded-2xl p-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -174,7 +216,11 @@ export function CraqueVotacaoModal({
                         }`}
                       >
                         <div className="truncate">{c.apelido || c.nome}</div>
-                        <div className={`text-[10px] ${active ? 'text-[#071716]/80' : 'text-slate-500 dark:text-slate-400'}`}>
+                        <div
+                          className={`text-[10px] ${
+                            active ? 'text-[#071716]/80' : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
                           {c.timeId === mandante.id ? mandante.nomeTime : visitante.nomeTime}
                         </div>
                       </button>
@@ -200,40 +246,44 @@ export function CraqueVotacaoModal({
             </div>
           )}
 
-          <div className="space-y-2">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Parcial da Votação
-            </h4>
-            <div className="space-y-1.5">
-              {contagem
-                .filter((c) => c.votos > 0)
-                .slice(0, 6)
-                .map((c, idx) => (
-                  <div
-                    key={c.associado.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#112E2B]/60 border border-slate-200 dark:border-emerald-900/40 text-xs"
-                  >
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {idx === 0 ? '★ ' : ''}
-                      {c.associado.nome}
-                    </span>
-                    <span className="font-mono font-bold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
-                      {c.votos} voto(s)
-                    </span>
-                  </div>
-                ))}
-              {votosJogo.length === 0 && (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Nenhum voto registrado ainda.
-                </p>
-              )}
+          {(isDirecao || encerrada) && (
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {encerrada ? 'Resultado da Votação' : 'Parcial da Votação (Direção)'}
+              </h4>
+              <div className="space-y-1.5">
+                {contagem
+                  .filter((c) => c.votos > 0)
+                  .slice(0, 6)
+                  .map((c, idx) => (
+                    <div
+                      key={c.associado.id}
+                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#112E2B]/60 border border-slate-200 dark:border-emerald-900/40 text-xs"
+                    >
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {idx === 0 ? '★ ' : ''}
+                        {c.associado.nome}
+                      </span>
+                      <span className="font-mono font-bold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                        {c.votos} voto(s)
+                      </span>
+                    </div>
+                  ))}
+                {votosJogo.length === 0 && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Nenhum voto registrado ainda.
+                  </p>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
-          {nivelAcesso === 'direcao' && !encerrada && (
+          {isDirecao && votacaoAberta && (
             <button
               type="button"
-              onClick={() => onEncerrarVotacao(lider && lider.votos > 0 ? lider.associado.id : undefined)}
+              onClick={() =>
+                onEncerrarVotacao(lider && lider.votos > 0 ? lider.associado.id : undefined)
+              }
               className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 dark:bg-emerald-950 text-white border border-slate-700 dark:border-emerald-700/60 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" />

@@ -406,6 +406,11 @@ export function AssociadosTab({
 
                 <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white hover:text-[#A3E635]">
                   {a.nome}
+                  {(a.ehCapitao || times.some((t) => t.capitaoAssociadoId === a.id)) && (
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-600 dark:text-amber-300 font-mono text-[10px] font-extrabold">
+                      (C)
+                    </span>
+                  )}
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {a.ehGoleiro ? 'Goleiro' : a.posicao}

@@ -22,6 +22,7 @@ import {
   CampeonatoSubTab,
   ClassificacaoLinha,
   DisciplinaConfig,
+  EleitorExtraRodada,
   ElencoJogador,
   GolRegistro,
   Jogo,
@@ -30,17 +31,20 @@ import {
   RevelacaoRodada,
   SumulaJogo,
   TimeCampeonato,
+  VotacaoPrazoConfig,
   VotoCapitaoRodada,
   VotoCraque,
 } from '../types/club';
 import {
   calcularDisciplina,
   calcularEstatisticasJogadores,
+  calcularResultadoSelecaoLivre,
   calcularSelecaoRodada,
   obterPlacarEfetivoJogo,
 } from '../utils/tournamentEngine';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
 import { VotacaoCapitaesTab } from './VotacaoCapitaesTab';
+import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 
 interface CampeonatoAtualProps {
   subTab: CampeonatoSubTab;
@@ -59,7 +63,11 @@ interface CampeonatoAtualProps {
   votosCraque: VotoCraque[];
   votosCapitaes: VotoCapitaoRodada[];
   revelacoesRodada: RevelacaoRodada[];
-  rodadasLiberadas: number[];
+  selecaoPrazos: Record<number, VotacaoPrazoConfig>;
+  eleitoresExtras: EleitorExtraRodada[];
+  eleitoresTokens: Record<string, string>;
+  mostrarVotosIndividuaisPorRodada: Record<number, boolean>;
+  melhoresPorJogador: Record<string, number>;
   disciplinaConfig: DisciplinaConfig;
   classificacao: ClassificacaoLinha[];
   explicacoesDesempate: string[];
@@ -70,10 +78,14 @@ interface CampeonatoAtualProps {
   onOpenSumula: (jogoId: string) => void;
   onUpdateDisciplinaConfig: (patch: Partial<DisciplinaConfig>) => void;
   onSubmitVotoCapitao: (voto: VotoCapitaoRodada) => void;
+  onUpdateSelecaoPrazo: (rodada: number, next: VotacaoPrazoConfig) => void;
+  onAddEleitorExtra: (extra: Omit<EleitorExtraRodada, 'id' | 'token' | 'criadoEm'>) => void;
+  onRemoveEleitorExtra: (extraId: string, deleteVote: boolean) => void;
+  onToggleMostrarVotosIndividuais: (rodada: number, show: boolean) => void;
   onRevealRodada: (revelacao: RevelacaoRodada) => void;
   onHideRevealRodada: (rodada: number) => void;
-  onToggleRodadaLiberada: (rodada: number) => void;
   onSelectAssociado: (associado: Associado) => void;
+  onOpenCopaFacil?: () => void;
 }
 
 const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
@@ -101,7 +113,11 @@ export function CampeonatoAtual({
   votosCraque,
   votosCapitaes,
   revelacoesRodada,
-  rodadasLiberadas,
+  selecaoPrazos,
+  eleitoresExtras,
+  eleitoresTokens,
+  mostrarVotosIndividuaisPorRodada,
+  melhoresPorJogador,
   disciplinaConfig,
   classificacao,
   explicacoesDesempate,
@@ -112,14 +128,25 @@ export function CampeonatoAtual({
   onOpenSumula,
   onUpdateDisciplinaConfig,
   onSubmitVotoCapitao,
+  onUpdateSelecaoPrazo,
+  onAddEleitorExtra,
+  onRemoveEleitorExtra,
+  onToggleMostrarVotosIndividuais,
   onRevealRodada,
   onHideRevealRodada,
-  onToggleRodadaLiberada,
   onSelectAssociado,
+  onOpenCopaFacil,
 }: CampeonatoAtualProps) {
-  const hasRevealedRound = revelacoesRodada.some((r) => r.revelada);
+  const isRoundVisiblePublicly = (rodada: number) => {
+    const rev = revelacoesRodada.some((r) => r.rodada === rodada && r.revelada);
+    if (rev) return true;
+    const status = getStatusPrazoVotacao(selecaoPrazos[rodada], Date.now());
+    const hasVotes = votosCapitaes.some((v) => v.rodada === rodada);
+    return !status.aberta && hasVotes;
+  };
+  const hasVisibleResultRound = [1, 2, 3].some((r) => isRoundVisiblePublicly(r));
   const effectiveSubTab: CampeonatoSubTab =
-    subTab === 'selecao' && !isYuri && !hasRevealedRound ? 'classificacao' : subTab;
+    subTab === 'selecao' && !isYuri && !hasVisibleResultRound ? 'classificacao' : subTab;
 
   const [rodadaFiltro, setRodadaFiltro] = useState<'todas' | 1 | 2 | 3 | 4>('todas');
   const [rodadaSelecao, setRodadaSelecao] = useState<number>(1);
@@ -141,8 +168,16 @@ export function CampeonatoAtual({
   const sumulaMap = useMemo(() => new Map(sumulas.map((s) => [s.jogoId, s])), [sumulas]);
 
   const statsMap = useMemo(
-    () => calcularEstatisticasJogadores(associados, jogos, eventos, sumulas, golsLegacy),
-    [associados, jogos, eventos, sumulas, golsLegacy]
+    () =>
+      calcularEstatisticasJogadores(
+        associados,
+        jogos,
+        eventos,
+        sumulas,
+        golsLegacy,
+        melhoresPorJogador
+      ),
+    [associados, jogos, eventos, sumulas, golsLegacy, melhoresPorJogador]
   );
 
   const disciplina = useMemo(
@@ -382,6 +417,16 @@ export function CampeonatoAtual({
                 <ExternalLink className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
               </a>
             )}
+            {nivelAcesso === 'direcao' && onOpenCopaFacil && (
+              <button
+                type="button"
+                onClick={onOpenCopaFacil}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Importar do Copa Fácil</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowCopaSync(!showCopaSync)}
@@ -591,7 +636,7 @@ export function CampeonatoAtual({
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {SUB_TABS.filter((t) => {
             if (t.id === 'selecao') {
-              return isYuri || revelacoesRodada.some((r) => r.revelada);
+              return isYuri || hasVisibleResultRound;
             }
             return true;
           }).map((t) => {
@@ -1088,28 +1133,65 @@ export function CampeonatoAtual({
                       </div>
 
                       {nivelAcesso === 'direcao' && (
-                        <input
-                          type="text"
-                          value={currentTeam.nomeTime}
-                          onChange={(e) =>
-                            onUpdateTime(currentTeam.id, { nomeTime: e.target.value })
-                          }
-                          className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
-                          aria-label="Editar nome do clube"
-                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              Capitão (C):
+                            </span>
+                            <select
+                              value={
+                                currentTeam.capitaoAssociadoId ||
+                                players.find((pl) => pl.ehCapitao)?.id ||
+                                ''
+                              }
+                              onChange={(e) =>
+                                onUpdateTime(currentTeam.id, {
+                                  capitaoAssociadoId: e.target.value || undefined,
+                                })
+                              }
+                              aria-label={`Capitão do ${currentTeam.nomeTime}`}
+                              className="min-h-[36px] px-2.5 rounded-xl border border-amber-400/50 bg-amber-400/10 text-xs font-bold text-slate-900 dark:text-white"
+                            >
+                              <option value="">Selecionar capitão...</option>
+                              {players.map((pl) => (
+                                <option key={pl.id} value={pl.id}>
+                                  #{String(pl.numeroCamisa ?? 0).padStart(2, '0')}{' '}
+                                  {pl.apelido || pl.nome}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={currentTeam.nomeTime}
+                            onChange={(e) =>
+                              onUpdateTime(currentTeam.id, { nomeTime: e.target.value })
+                            }
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+                            aria-label="Editar nome do clube"
+                          />
+                        </div>
                       )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {players.map((p) => {
                         const st = statsMap[p.id];
-                        const roleTags = `${p.ehGoleiro || p.ehCapitao ? ' ' : ''}${p.ehGoleiro ? '(G)' : ''}${p.ehCapitao ? '(C)' : ''}`;
+                        const isCap = currentTeam.capitaoAssociadoId
+                          ? currentTeam.capitaoAssociadoId === p.id
+                          : Boolean(p.ehCapitao);
+                        const roleTags = `${p.ehGoleiro || isCap ? ' ' : ''}${p.ehGoleiro ? '(G)' : ''}${isCap ? '(C)' : ''}`;
                         return (
                           <button
                             key={p.id}
                             type="button"
                             onClick={() => onSelectAssociado(p)}
-                            className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 hover:border-[#A3E635] flex items-center justify-between gap-2 text-left cursor-pointer"
+                            className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer ${
+                              isCap
+                                ? 'bg-amber-400/10 border-amber-400/50 hover:border-amber-400'
+                                : 'bg-slate-50 dark:bg-[#071716]/70 border-slate-200 dark:border-emerald-900/50 hover:border-[#A3E635]'
+                            }`}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="w-8 h-8 rounded-lg bg-[#112E2B] text-[#A3E635] font-mono text-xs font-bold flex items-center justify-center shrink-0">
@@ -1287,7 +1369,7 @@ export function CampeonatoAtual({
         </div>
       )}
 
-      {/* SUB-ABA 4: VOTAÇÃO DOS 5 CAPITÃES */}
+      {/* SUB-ABA 4: VOTAÇÃO DA RODADA */}
       {effectiveSubTab === 'votacao' && (
         <VotacaoCapitaesTab
           nivelAcesso={nivelAcesso}
@@ -1300,11 +1382,17 @@ export function CampeonatoAtual({
           eventos={eventos}
           votosCapitaes={votosCapitaes}
           revelacoesRodada={revelacoesRodada}
-          rodadasLiberadas={rodadasLiberadas}
+          selecaoPrazos={selecaoPrazos}
+          eleitoresExtras={eleitoresExtras}
+          eleitoresTokens={eleitoresTokens}
+          mostrarVotosIndividuaisPorRodada={mostrarVotosIndividuaisPorRodada}
           onSubmitVotoCapitao={onSubmitVotoCapitao}
+          onUpdateSelecaoPrazo={onUpdateSelecaoPrazo}
+          onAddEleitorExtra={onAddEleitorExtra}
+          onRemoveEleitorExtra={onRemoveEleitorExtra}
+          onToggleMostrarVotosIndividuais={onToggleMostrarVotosIndividuais}
           onRevealRodada={onRevealRodada}
           onHideRevealRodada={onHideRevealRodada}
-          onToggleRodadaLiberada={onToggleRodadaLiberada}
           onSelectAssociado={onSelectAssociado}
           onOpenSelecaoOficial={(rod) => {
             setRodadaSelecao(rod);
@@ -1313,16 +1401,47 @@ export function CampeonatoAtual({
         />
       )}
 
-      {/* SUB-ABA 6: VENCEDORES / TIME IDEAL (Exclusivo de Yuri antes da revelação oficial) */}
-      {effectiveSubTab === 'selecao' && (isYuri || hasRevealedRound) && (() => {
+      {/* SUB-ABA 6: VENCEDORES / TIME IDEAL */}
+      {effectiveSubTab === 'selecao' && (isYuri || hasVisibleResultRound) && (() => {
         const availableRounds = [1, 2, 3].filter(
-          (r) => isYuri || revelacoesRodada.some((rev) => rev.rodada === r && rev.revelada)
+          (r) => isYuri || isRoundVisiblePublicly(r)
         );
         const activeRodada = availableRounds.includes(rodadaSelecao)
           ? rodadaSelecao
           : availableRounds[0] ?? 1;
         const rev = revelacoesRodada.find((item) => item.rodada === activeRodada) ?? null;
-        const revelada = Boolean(rev?.revelada);
+        const roundVotesForActive = votosCapitaes.filter((v) => v.rodada === activeRodada);
+        const computed =
+          roundVotesForActive.length > 0
+            ? calcularResultadoSelecaoLivre({
+                rodada: activeRodada,
+                votos: roundVotesForActive,
+                associados,
+                jogos,
+                eventos,
+                sumulas,
+              })
+            : null;
+
+        const effectiveReveal: RevelacaoRodada | null = rev?.revelada
+          ? rev
+          : computed &&
+            computed.goleiroId &&
+            computed.linhaIds.length === 6 &&
+            computed.melhorJogadorId
+          ? {
+              rodada: activeRodada,
+              revelada: !getStatusPrazoVotacao(selecaoPrazos[activeRodada], Date.now()).aberta,
+              reveladaEm: new Date().toISOString(),
+              melhorJogadorId: computed.melhorJogadorId,
+              goleiroId: computed.goleiroId,
+              linhaIds: computed.linhaIds,
+              linhaEscalacao: computed.linhaEscalacao,
+              melhorJogadorVotos: computed.melhorJogadorVotos,
+              votosPorJogador: computed.votosPorJogador,
+            }
+          : null;
+
         return (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -1344,7 +1463,9 @@ export function CampeonatoAtual({
             <SelecaoRodadaSvg
               rodada={activeRodada}
               jogadores={isYuri ? selecaoRodada : []}
-              revelacao={revelada ? rev : null}
+              revelacao={
+                isYuri || isRoundVisiblePublicly(activeRodada) ? effectiveReveal : null
+              }
               associados={associados}
               times={times}
               isYuri={isYuri}

@@ -1,16 +1,20 @@
 import {
   Associado,
   Campeonato,
+  ClassificacaoImportadaItem,
   ClassificacaoLinha,
   DisciplinaConfig,
   GolRegistro,
   Jogo,
   JogoEvento,
+  LinhaEscalacaoItem,
   ResultadoCurto,
   StatusClassificacao,
   SumulaJogo,
   TimeCampeonato,
+  VotoCapitaoRodada,
   VotoCraque,
+  ZonaCampo,
 } from '../types/club';
 
 export interface PlacarCalculado {
@@ -309,6 +313,7 @@ export interface EstatisticaJogador {
   amarelos: number;
   vermelhos: number;
   craquesDoJogo: number;
+  melhoresDaRodada: number;
   mediaGols: number;
 }
 
@@ -317,7 +322,8 @@ export function calcularEstatisticasJogadores(
   jogos: Jogo[],
   eventos: JogoEvento[],
   sumulas: SumulaJogo[],
-  golsLegacy: GolRegistro[] = []
+  golsLegacy: GolRegistro[] = [],
+  melhoresPorJogador: Record<string, number> = {}
 ): Record<string, EstatisticaJogador> {
   const map: Record<string, EstatisticaJogador> = {};
   const jogosCountedPerPlayer: Record<string, Set<string>> = {};
@@ -332,6 +338,7 @@ export function calcularEstatisticasJogadores(
       amarelos: 0,
       vermelhos: 0,
       craquesDoJogo: 0,
+      melhoresDaRodada: melhoresPorJogador[a.id] ?? 0,
       mediaGols: 0,
     };
     jogosCountedPerPlayer[a.id] = new Set();
@@ -648,6 +655,223 @@ export function calcularSelecaoRodada(
   });
 
   return result;
+}
+
+export function calcularClassificacaoComImportada(
+  times: TimeCampeonato[],
+  jogos: Jogo[],
+  eventos: JogoEvento[] = [],
+  sumulas: SumulaJogo[] = [],
+  classificacaoImportada?: ClassificacaoImportadaItem[] | null
+): ClassificacaoResultado {
+  if (!classificacaoImportada || classificacaoImportada.length === 0) {
+    return calcularClassificacaoCompleta(times, jogos, eventos, sumulas);
+  }
+  const importMap = new Map(classificacaoImportada.map((c) => [c.timeId, c]));
+  const linhas: ClassificacaoLinha[] = times
+    .map((time) => {
+      const imp = importMap.get(time.id);
+      const pts = imp?.pontos ?? 0;
+      const gp = imp?.golsPro ?? 0;
+      const gc = imp?.golsContra ?? 0;
+      return {
+        time,
+        pontos: pts,
+        jogos: imp?.jogos ?? 0,
+        vitorias: imp?.vitorias ?? 0,
+        empates: imp?.empates ?? 0,
+        derrotas: imp?.derrotas ?? 0,
+        golsPro: gp,
+        golsContra: gc,
+        saldoGols: gp - gc,
+        cartoesVermelhos: 0,
+        cartoesAmarelos: 0,
+        ultimos5: [],
+        statusVaga: 'na_briga' as StatusClassificacao,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.pontos - a.pontos ||
+        b.vitorias - a.vitorias ||
+        b.saldoGols - a.saldoGols ||
+        b.golsPro - a.golsPro ||
+        a.time.slotNumero - b.time.slotNumero
+    )
+    .map((row, idx, arr) => {
+      const totalJogosPorTime = Math.max(0, (times.length - 1) * 2);
+      const todosEncerrados = arr.every((r) => r.jogos >= totalJogosPorTime && totalJogosPorTime > 0);
+      return {
+        ...row,
+        statusVaga: todosEncerrados ? (idx < 2 ? 'classificado' : 'eliminado') : idx < 2 ? 'na_briga' : 'na_briga',
+      };
+    });
+
+  return {
+    linhas,
+    explicacoesDesempate: ['Classificação atualizada via importação do Copa Fácil.'],
+  };
+}
+
+export type LinhaZona = LinhaEscalacaoItem['zona'];
+
+export interface RankingVotoItem {
+  associado: Associado;
+  votos: number;
+  golsAssistRodada: number;
+  selecaoVotos: number;
+  zonaPreferida: LinhaZona;
+}
+
+export interface ResultadoSelecaoLivre {
+  goleiroId: string;
+  linhaIds: string[];
+  linhaEscalacao: LinhaEscalacaoItem[];
+  melhorJogadorId: string;
+  melhorJogadorVotos: number;
+  votosPorJogador: Record<string, number>;
+  rankingMelhor: RankingVotoItem[];
+  rankingGoleiro: RankingVotoItem[];
+  rankingLinha: RankingVotoItem[];
+}
+
+export function calcularResultadoSelecaoLivre(params: {
+  rodada: number;
+  votos: VotoCapitaoRodada[];
+  associados: Associado[];
+  jogos: Jogo[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+}): ResultadoSelecaoLivre {
+  const { rodada, votos, associados, jogos, eventos, sumulas } = params;
+  const assocMap = new Map(associados.map((a) => [a.id, a]));
+  const roundGames = jogos.filter((j) => j.rodada === rodada);
+  const roundEvents = eventos.filter((e) => roundGames.some((g) => g.id === e.jogoId));
+  const roundStats = calcularEstatisticasJogadores(
+    associados,
+    roundGames,
+    roundEvents,
+    sumulas,
+    []
+  );
+
+  const melhorCounts = new Map<string, number>();
+  const goleiroCounts = new Map<string, number>();
+  const linhaCounts = new Map<string, number>();
+  const selecaoTotalCounts = new Map<string, number>();
+  const zoneCounts = new Map<string, Record<LinhaZona, number>>();
+
+  const addZoneVote = (playerId: string, zona: LinhaZona) => {
+    const cur = zoneCounts.get(playerId) || { ZAG: 0, MEI: 0, ATA: 0 };
+    cur[zona] = (cur[zona] || 0) + 1;
+    zoneCounts.set(playerId, cur);
+  };
+
+  for (const voto of votos) {
+    if (voto.melhorJogadorId) {
+      melhorCounts.set(voto.melhorJogadorId, (melhorCounts.get(voto.melhorJogadorId) || 0) + 1);
+    }
+    if (voto.goleiroId) {
+      goleiroCounts.set(voto.goleiroId, (goleiroCounts.get(voto.goleiroId) || 0) + 1);
+      selecaoTotalCounts.set(voto.goleiroId, (selecaoTotalCounts.get(voto.goleiroId) || 0) + 1);
+    }
+    const lineItems: LinhaEscalacaoItem[] =
+      voto.linhaEscalacao && voto.linhaEscalacao.length > 0
+        ? voto.linhaEscalacao
+        : voto.linhaIds.map((id, idx) => ({
+            associadoId: id,
+            zona: idx < 2 ? 'ZAG' : idx < 4 ? 'MEI' : 'ATA',
+          }));
+
+    const seenInVote = new Set<string>();
+    for (const item of lineItems) {
+      if (!item.associadoId || seenInVote.has(item.associadoId)) continue;
+      seenInVote.add(item.associadoId);
+      linhaCounts.set(item.associadoId, (linhaCounts.get(item.associadoId) || 0) + 1);
+      selecaoTotalCounts.set(
+        item.associadoId,
+        (selecaoTotalCounts.get(item.associadoId) || 0) + 1
+      );
+      addZoneVote(item.associadoId, item.zona);
+    }
+  }
+
+  const getPreferredZone = (playerId: string): LinhaZona => {
+    const counts = zoneCounts.get(playerId);
+    if (!counts) return 'MEI';
+    const order: LinhaZona[] = ['ATA', 'MEI', 'ZAG'];
+    return order.reduce((best, z) => (counts[z] > counts[best] ? z : best), 'MEI' as LinhaZona);
+  };
+
+  const buildRanked = (
+    map: Map<string, number>,
+    useSelecaoTiebreak = false
+  ): RankingVotoItem[] =>
+    Array.from(map.entries())
+      .map(([id, count]) => {
+        const assoc = assocMap.get(id);
+        if (!assoc) return null;
+        const st = roundStats[id];
+        return {
+          associado: assoc,
+          votos: count,
+          golsAssistRodada: (st?.gols || 0) + (st?.assistencias || 0),
+          selecaoVotos: selecaoTotalCounts.get(id) || 0,
+          zonaPreferida: getPreferredZone(id),
+        };
+      })
+      .filter((x): x is RankingVotoItem => x !== null)
+      .sort((a, b) => {
+        if (b.votos !== a.votos) return b.votos - a.votos;
+        if (useSelecaoTiebreak && b.selecaoVotos !== a.selecaoVotos) {
+          return b.selecaoVotos - a.selecaoVotos;
+        }
+        if (b.golsAssistRodada !== a.golsAssistRodada) {
+          return b.golsAssistRodada - a.golsAssistRodada;
+        }
+        return (a.associado.apelido || a.associado.nome).localeCompare(
+          b.associado.apelido || b.associado.nome
+        );
+      });
+
+  const rankingGoleiro = buildRanked(goleiroCounts);
+  const rankingLinha = buildRanked(linhaCounts);
+  const rankingMelhor = buildRanked(melhorCounts, true);
+
+  const goleiroId = rankingGoleiro[0]?.associado.id || '';
+  const selectedLinha = rankingLinha
+    .filter((item) => item.associado.id !== goleiroId)
+    .slice(0, 6);
+  const linhaIds = selectedLinha.map((item) => item.associado.id);
+  const linhaEscalacao: LinhaEscalacaoItem[] = selectedLinha.map((item) => ({
+    associadoId: item.associado.id,
+    zona: item.zonaPreferida,
+  }));
+
+  const melhorTop = rankingMelhor[0];
+  const melhorJogadorId =
+    melhorTop?.associado.id || linhaIds[0] || goleiroId || '';
+  const melhorJogadorVotos = melhorTop?.votos || 0;
+
+  const votosPorJogador: Record<string, number> = {};
+  if (goleiroId) {
+    votosPorJogador[goleiroId] = goleiroCounts.get(goleiroId) || 0;
+  }
+  for (const lid of linhaIds) {
+    votosPorJogador[lid] = linhaCounts.get(lid) || 0;
+  }
+
+  return {
+    goleiroId,
+    linhaIds,
+    linhaEscalacao,
+    melhorJogadorId,
+    melhorJogadorVotos,
+    votosPorJogador,
+    rankingMelhor,
+    rankingGoleiro,
+    rankingLinha,
+  };
 }
 
 export async function gerarImagemSumulaPNG(params: {
