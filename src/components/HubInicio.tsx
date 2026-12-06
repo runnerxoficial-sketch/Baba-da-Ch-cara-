@@ -120,15 +120,24 @@ export function HubInicio({
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
   const assocMap = useMemo(() => new Map(associados.map((a) => [a.id, a])), [associados]);
 
-  // Jogo ao vivo (prioriza súmula ativa com período iniciado e não encerrada)
+  // Jogo ao vivo (prioriza súmula ativa com período iniciado e não encerrada, excluindo adiados/cancelados)
   const liveMatchData = useMemo(() => {
+    const validLiveGameIds = new Set(
+      jogos
+        .filter((j) => j.status !== 'adiado' && j.status !== 'cancelado' && j.status !== 'finalizado')
+        .map((j) => j.id)
+    );
     const activeSumula = sumulas.find(
-      (s) => s.periodoAtual !== 'nao_iniciado' && s.periodoAtual !== 'encerrado' && !s.encerrada
+      (s) =>
+        validLiveGameIds.has(s.jogoId) &&
+        s.periodoAtual !== 'nao_iniciado' &&
+        s.periodoAtual !== 'encerrado' &&
+        !s.encerrada
     );
     const liveJogo = activeSumula
       ? jogos.find((j) => j.id === activeSumula.jogoId)
       : jogos.find((j) => j.status === 'em_andamento');
-    if (!liveJogo) return null;
+    if (!liveJogo || liveJogo.status === 'adiado' || liveJogo.status === 'cancelado') return null;
     const sumula = activeSumula || sumulas.find((s) => s.jogoId === liveJogo.id);
     const evs = eventos
       .filter((e) => e.jogoId === liveJogo.id)
@@ -282,10 +291,20 @@ export function HubInicio({
         <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#0B2B26] via-[#0F352E] to-[#071716] border-2 border-[#A3E635]/70 p-4 sm:p-6 shadow-xl text-white">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-500/20 border border-red-500/60 text-red-300 text-xs font-bold uppercase tracking-wider">
-                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                AO VIVO AGORA
-              </span>
+              {liveMatchData.sumula?.parada ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-500/20 border border-orange-400/60 text-orange-300 text-xs font-bold uppercase tracking-wider">
+                  PARTIDA PARADA
+                </span>
+              ) : liveMatchData.sumula?.periodoAtual === 'intervalo' ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-500/20 border border-sky-400/60 text-sky-300 text-xs font-bold uppercase tracking-wider">
+                  INTERVALO
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-500/20 border border-red-500/60 text-red-300 text-xs font-bold uppercase tracking-wider">
+                  <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                  AO VIVO AGORA
+                </span>
+              )}
               <span className="text-xs text-slate-300 font-medium">
                 {liveMatchData.jogo.fase === 'final'
                   ? 'GRANDE FINAL'

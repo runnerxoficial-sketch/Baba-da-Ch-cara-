@@ -62,6 +62,29 @@ export interface PenaltiCobranca {
 
 export type PeriodoSumula = 'nao_iniciado' | '1T' | 'intervalo' | '2T' | 'encerrado';
 
+export type AcaoHistoricoSumula =
+  | 'iniciou'
+  | 'pausou'
+  | 'parou'
+  | 'retomou'
+  | 'desfez_inicio'
+  | 'intervalo'
+  | 'segundo_tempo'
+  | 'gravou'
+  | 'finalizou'
+  | 'reabriu'
+  | 'cancelou_zerou'
+  | 'adiou';
+
+export interface SumulaHistoricoEntry {
+  id: string;
+  acao: AcaoHistoricoSumula;
+  descricao: string;
+  autorNome: string;
+  autorId?: string;
+  dataHora: string;
+}
+
 export interface SumulaJogo {
   jogoId: string;
   arbitro: string;
@@ -71,6 +94,11 @@ export interface SumulaJogo {
   periodoAtual: PeriodoSumula;
   cronometroIniciadoEm: number | null;
   segundosAcumulados: number;
+  parada?: boolean;
+  ultimoInicioEm?: number | null;
+  motivoAdiamento?: string;
+  novaDataAdiamento?: string;
+  historico?: SumulaHistoricoEntry[];
   escalacaoMandanteIds: string[];
   escalacaoVisitanteIds: string[];
   observacoesArbitro: string;
@@ -361,7 +389,9 @@ export interface Jogo {
   local?: string;
   rotuloData: string;
   rotuloConfronto?: string;
-  status: 'agendado' | 'em_andamento' | 'finalizado' | 'adiado';
+  status: 'agendado' | 'em_andamento' | 'finalizado' | 'adiado' | 'cancelado';
+  motivoAdiamento?: string;
+  novaDataAdiamento?: string;
   observacoes?: string;
 }
 

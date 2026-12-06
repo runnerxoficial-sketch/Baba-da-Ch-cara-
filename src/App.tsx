@@ -1102,7 +1102,9 @@ export default function App() {
         if (
           sumulaAtualizada.periodoAtual !== 'nao_iniciado' &&
           sumulaAtualizada.periodoAtual !== 'encerrado' &&
-          !sumulaAtualizada.encerrada
+          !sumulaAtualizada.encerrada &&
+          j.status !== 'adiado' &&
+          j.status !== 'cancelado'
         ) {
           return { ...j, status: 'em_andamento' as const };
         }
@@ -1111,6 +1113,118 @@ export default function App() {
 
       return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
     });
+  };
+
+  const handleGravarESairSumula = (sumulaParaSalvar: SumulaJogo) => {
+    commitStore((prev) => {
+      const exists = prev.sumulas.some((s) => s.jogoId === sumulaParaSalvar.jogoId);
+      const nextSumulas = exists
+        ? prev.sumulas.map((s) => (s.jogoId === sumulaParaSalvar.jogoId ? sumulaParaSalvar : s))
+        : [...prev.sumulas, sumulaParaSalvar];
+
+      const nextJogos = prev.jogos.map((j) =>
+        j.id === sumulaParaSalvar.jogoId && !sumulaParaSalvar.encerrada
+          ? { ...j, status: 'em_andamento' as const }
+          : j
+      );
+
+      return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
+    });
+    closeSumula();
+  };
+
+  const handleDesfazerInicioSumula = (jogoId: string, sumulaResetada: SumulaJogo) => {
+    commitStore((prev) => ({
+      ...prev,
+      jogos: prev.jogos.map((j) =>
+        j.id === jogoId
+          ? {
+              ...j,
+              status: 'agendado' as const,
+              placarMandante: null,
+              placarVisitante: null,
+            }
+          : j
+      ),
+      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaResetada : s))
+        : [...prev.sumulas, sumulaResetada],
+    }));
+  };
+
+  const handleCancelarPartidaZero = (jogoId: string, sumulaZerada: SumulaJogo) => {
+    commitStore((prev) => ({
+      ...prev,
+      classificacaoImportada: null,
+      eventos: prev.eventos.filter((e) => e.jogoId !== jogoId),
+      votosCraque: prev.votosCraque.filter((v) => v.jogoId !== jogoId),
+      jogos: prev.jogos.map((j) =>
+        j.id === jogoId
+          ? {
+              ...j,
+              status: 'agendado' as const,
+              placarMandante: null,
+              placarVisitante: null,
+              motivoAdiamento: undefined,
+              novaDataAdiamento: undefined,
+            }
+          : j
+      ),
+      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaZerada : s))
+        : [...prev.sumulas, sumulaZerada],
+    }));
+    closeSumula();
+  };
+
+  const handleAdiarJogo = (
+    jogoId: string,
+    motivo: string,
+    novaData: string,
+    sumulaAtualizada: SumulaJogo
+  ) => {
+    commitStore((prev) => ({
+      ...prev,
+      classificacaoImportada: null,
+      jogos: prev.jogos.map((j) =>
+        j.id === jogoId
+          ? {
+              ...j,
+              status: 'adiado' as const,
+              placarMandante: null,
+              placarVisitante: null,
+              motivoAdiamento: motivo.trim() || undefined,
+              novaDataAdiamento: novaData.trim() || undefined,
+            }
+          : j
+      ),
+      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaAtualizada : s))
+        : [...prev.sumulas, sumulaAtualizada],
+    }));
+    closeSumula();
+  };
+
+  const handleRestoreBaselineSumula = (
+    jogoId: string,
+    sumulaSnapshot: SumulaJogo,
+    eventosSnapshot: JogoEvento[],
+    jogoStatusSnapshot: Jogo['status']
+  ) => {
+    commitStore((prev) => ({
+      ...prev,
+      jogos: prev.jogos.map((j) =>
+        j.id === jogoId ? { ...j, status: jogoStatusSnapshot } : j
+      ),
+      eventos: [
+        ...prev.eventos.filter((e) => e.jogoId !== jogoId),
+        ...eventosSnapshot,
+      ],
+      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaSnapshot : s))
+        : [...prev.sumulas, sumulaSnapshot],
+    }));
+    closeSumula();
   };
 
   const handleAddEvento = (novo: Omit<JogoEvento, 'id' | 'criadoEm'>) => {
@@ -1170,14 +1284,34 @@ export default function App() {
   };
 
   const handleReabrirSumula = (jogoId: string) => {
+    const autorNome =
+      loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente;
     commitStore((prev) => ({
       ...prev,
+      classificacaoImportada: null,
       jogos: prev.jogos.map((j) =>
         j.id === jogoId ? { ...j, status: 'em_andamento' } : j
       ),
       sumulas: prev.sumulas.map((s) =>
         s.jogoId === jogoId
-          ? { ...s, encerrada: false, periodoAtual: '2T' }
+          ? {
+              ...s,
+              encerrada: false,
+              periodoAtual: s.periodoAtual === 'encerrado' ? '2T' : s.periodoAtual,
+              parada: true,
+              cronometroIniciadoEm: null,
+              historico: [
+                ...(s.historico ?? []),
+                {
+                  id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  acao: 'reabriu' as const,
+                  descricao: 'Súmula reaberta pela Direção',
+                  autorNome,
+                  autorId: loggedAssociado?.id,
+                  dataHora: new Date().toISOString(),
+                },
+              ].slice(-60),
+            }
           : s
       ),
     }));
@@ -2137,6 +2271,10 @@ export default function App() {
           open={Boolean(activeSumulaJogo)}
           onClose={closeSumula}
           nivelAcesso={nivelAcesso}
+          operadorNome={
+            loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente
+          }
+          operadorId={loggedAssociado?.id}
           campeonato={store.campeonatoAtual}
           jogo={activeSumulaJogo}
           mandante={
@@ -2166,6 +2304,11 @@ export default function App() {
           suspensosIds={suspensosIds}
           votosJogo={store.votosCraque.filter((v) => v.jogoId === activeSumulaJogo.id)}
           onSaveSumula={handleSaveSumula}
+          onGravarESair={handleGravarESairSumula}
+          onDesfazerInicio={handleDesfazerInicioSumula}
+          onCancelarPartidaZero={handleCancelarPartidaZero}
+          onAdiarJogo={handleAdiarJogo}
+          onRestoreBaseline={handleRestoreBaselineSumula}
           onAddEvento={handleAddEvento}
           onDeleteEvento={handleDeleteEvento}
           onUndoLastEvento={handleUndoLastEvento}

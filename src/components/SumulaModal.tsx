@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   CheckCircle2,
   Clock,
+  History,
   Pause,
   Play,
   RotateCcw,
+  Save,
   Share2,
   ShieldAlert,
+  Square,
   Star,
   Trash2,
   Undo2,
@@ -15,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AcaoHistoricoSumula,
   Associado,
   Campeonato,
   Jogo,
@@ -22,6 +27,7 @@ import {
   NivelAcesso,
   PenaltiCobranca,
   PeriodoEvento,
+  SumulaHistoricoEntry,
   SumulaJogo,
   TimeCampeonato,
   TipoEventoJogo,
@@ -35,6 +41,8 @@ interface SumulaModalProps {
   open: boolean;
   onClose: () => void;
   nivelAcesso: NivelAcesso;
+  operadorNome: string;
+  operadorId?: string;
   campeonato: Campeonato;
   jogo: Jogo;
   mandante: TimeCampeonato;
@@ -45,6 +53,21 @@ interface SumulaModalProps {
   suspensosIds: Set<string>;
   votosJogo: VotoCraque[];
   onSaveSumula: (sumula: SumulaJogo) => void;
+  onGravarESair: (sumula: SumulaJogo) => void;
+  onDesfazerInicio: (jogoId: string, sumulaResetada: SumulaJogo) => void;
+  onCancelarPartidaZero: (jogoId: string, sumulaZerada: SumulaJogo) => void;
+  onAdiarJogo: (
+    jogoId: string,
+    motivo: string,
+    novaData: string,
+    sumulaAtualizada: SumulaJogo
+  ) => void;
+  onRestoreBaseline: (
+    jogoId: string,
+    sumulaSnapshot: SumulaJogo,
+    eventosSnapshot: JogoEvento[],
+    jogoStatusSnapshot: Jogo['status']
+  ) => void;
   onAddEvento: (evento: Omit<JogoEvento, 'id' | 'criadoEm'>) => void;
   onDeleteEvento: (eventoId: string) => void;
   onUndoLastEvento: (jogoId: string) => void;
@@ -111,6 +134,8 @@ export function SumulaModal({
   open,
   onClose,
   nivelAcesso,
+  operadorNome,
+  operadorId,
   campeonato,
   jogo,
   mandante,
@@ -121,6 +146,11 @@ export function SumulaModal({
   suspensosIds,
   votosJogo,
   onSaveSumula,
+  onGravarESair,
+  onDesfazerInicio,
+  onCancelarPartidaZero,
+  onAdiarJogo,
+  onRestoreBaseline,
   onAddEvento,
   onDeleteEvento,
   onUndoLastEvento,
@@ -130,9 +160,19 @@ export function SumulaModal({
   onSelectAssociado,
 }: SumulaModalProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [activeSheet, setActiveSheet] = useState<'none' | 'evento' | 'escalacao' | 'encerrar'>('none');
+  const [activeSheet, setActiveSheet] = useState<
+    'none' | 'evento' | 'escalacao' | 'encerrar' | 'cancelar' | 'confirmar_saida'
+  >('none');
+  const [cancelStep, setCancelStep] = useState<'choose' | 'confirm_zero' | 'postpone_form'>(
+    'choose'
+  );
+  const [adiamentoMotivo, setAdiamentoMotivo] = useState(jogo.motivoAdiamento || '');
+  const [adiamentoNovaData, setAdiamentoNovaData] = useState(jogo.novaDataAdiamento || '');
+
   const [eventoTipoPicker, setEventoTipoPicker] = useState<TipoEventoJogo>('gol');
-  const [penaltiMode, setPenaltiMode] = useState<'penalti_marcado' | 'penalti_perdido'>('penalti_marcado');
+  const [penaltiMode, setPenaltiMode] = useState<'penalti_marcado' | 'penalti_perdido'>(
+    'penalti_marcado'
+  );
   const [selectedTeamId, setSelectedTeamId] = useState<string>(mandante.id);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
   const [assistenciaId, setAssistenciaId] = useState<string>('');
@@ -142,18 +182,86 @@ export function SumulaModal({
   const [craqueOpen, setCraqueOpen] = useState(false);
   const [shareMsg, setShareMsg] = useState<string>('');
 
-  const isReadOnly = nivelAcesso !== 'direcao' || sumula.encerrada;
-  const isRunning = sumula.cronometroIniciadoEm !== null && !sumula.encerrada;
-  const isAoVivo =
-    sumula.periodoAtual !== 'nao_iniciado' &&
-    sumula.periodoAtual !== 'encerrado' &&
-    !sumula.encerrada;
+  // Campos locais editáveis da súmula e snapshot inicial para "Sair sem gravar"
+  const [arbitroDraft, setArbitroDraft] = useState(sumula.arbitro);
+  const [localDraft, setLocalDraft] = useState(sumula.local);
+  const [duracaoDraft, setDuracaoDraft] = useState(sumula.duracaoTempoMin);
+  const [obsDraft, setObsDraft] = useState(sumula.observacoesArbitro);
+  const [isDirty, setIsDirty] = useState(false);
+
+  const baselineRef = useRef<{
+    jogoId: string;
+    sumula: SumulaJogo;
+    eventos: JogoEvento[];
+    jogoStatus: Jogo['status'];
+  } | null>(null);
 
   useEffect(() => {
-    if (!open || !isRunning) return;
+    if (!open) {
+      baselineRef.current = null;
+      return;
+    }
+    if (!baselineRef.current || baselineRef.current.jogoId !== jogo.id) {
+      baselineRef.current = {
+        jogoId: jogo.id,
+        sumula: {
+          ...sumula,
+          escalacaoMandanteIds: [...sumula.escalacaoMandanteIds],
+          escalacaoVisitanteIds: [...sumula.escalacaoVisitanteIds],
+          penaltis: sumula.penaltis ? [...sumula.penaltis] : undefined,
+          historico: sumula.historico ? [...sumula.historico] : undefined,
+        },
+        eventos: [...eventosJogo],
+        jogoStatus: jogo.status,
+      };
+      setArbitroDraft(sumula.arbitro);
+      setLocalDraft(sumula.local);
+      setDuracaoDraft(sumula.duracaoTempoMin);
+      setObsDraft(sumula.observacoesArbitro);
+      setAdiamentoMotivo(jogo.motivoAdiamento || '');
+      setAdiamentoNovaData(jogo.novaDataAdiamento || '');
+      setIsDirty(false);
+      setActiveSheet('none');
+      setCancelStep('choose');
+    }
+  }, [open, jogo.id]);
+
+  // Sincroniza campos caso súmula seja zerada ou atualizada remotamente quando não suja
+  useEffect(() => {
+    if (!isDirty) {
+      setArbitroDraft(sumula.arbitro);
+      setLocalDraft(sumula.local);
+      setDuracaoDraft(sumula.duracaoTempoMin);
+      setObsDraft(sumula.observacoesArbitro);
+    }
+  }, [
+    sumula.arbitro,
+    sumula.local,
+    sumula.duracaoTempoMin,
+    sumula.observacoesArbitro,
+    isDirty,
+  ]);
+
+  const isReadOnly = nivelAcesso !== 'direcao' || sumula.encerrada;
+  const isRunning = sumula.cronometroIniciadoEm !== null && !sumula.encerrada;
+  const undoStartRemainingSec = useMemo(() => {
+    if (
+      !sumula.ultimoInicioEm ||
+      sumula.encerrada ||
+      sumula.periodoAtual === 'nao_iniciado'
+    ) {
+      return 0;
+    }
+    const remainingMs = 120_000 - (nowMs - sumula.ultimoInicioEm);
+    return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
+  }, [sumula.ultimoInicioEm, sumula.encerrada, sumula.periodoAtual, nowMs]);
+  const isWithinUndoStartWindow = undoStartRemainingSec > 0;
+
+  useEffect(() => {
+    if (!open || (!isRunning && !isWithinUndoStartWindow)) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [open, isRunning]);
+  }, [open, isRunning, isWithinUndoStartWindow]);
 
   const elapsedSeconds = useMemo(() => {
     if (sumula.cronometroIniciadoEm === null) return sumula.segundosAcumulados;
@@ -219,49 +327,261 @@ export function SumulaModal({
 
   if (!open) return null;
 
+  const appendHistorico = (
+    base: SumulaHistoricoEntry[] | undefined,
+    acao: AcaoHistoricoSumula,
+    descricao: string
+  ): SumulaHistoricoEntry[] => {
+    const entry: SumulaHistoricoEntry = {
+      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      acao,
+      descricao,
+      autorNome: operadorNome,
+      autorId: operadorId,
+      dataHora: new Date().toISOString(),
+    };
+    return [...(base ?? []), entry].slice(-60);
+  };
+
+  const buildDraftSumula = (overrides?: Partial<SumulaJogo>): SumulaJogo => ({
+    ...sumula,
+    arbitro: arbitroDraft,
+    local: localDraft,
+    duracaoTempoMin: duracaoDraft,
+    observacoesArbitro: obsDraft,
+    ...overrides,
+  });
+
   const handleTimerStart = () => {
     if (isReadOnly) return;
-    onSaveSumula({
-      ...sumula,
-      periodoAtual: sumula.periodoAtual === 'nao_iniciado' ? '1T' : sumula.periodoAtual === 'intervalo' ? '2T' : sumula.periodoAtual,
-      cronometroIniciadoEm: Date.now(),
-    });
+    const now = Date.now();
+    const isFirstStart = sumula.periodoAtual === 'nao_iniciado';
+    setIsDirty(true);
+    onSaveSumula(
+      buildDraftSumula({
+        periodoAtual: isFirstStart
+          ? '1T'
+          : sumula.periodoAtual === 'intervalo'
+          ? '2T'
+          : sumula.periodoAtual,
+        cronometroIniciadoEm: now,
+        parada: false,
+        ultimoInicioEm: isFirstStart ? now : sumula.ultimoInicioEm ?? now,
+        historico: appendHistorico(
+          sumula.historico,
+          isFirstStart ? 'iniciou' : 'retomou',
+          isFirstStart
+            ? 'Iniciou a partida (1º tempo)'
+            : `Retomou o cronômetro (${formattedClock})`
+        ),
+      })
+    );
   };
 
   const handleTimerPause = () => {
     if (isReadOnly || sumula.cronometroIniciadoEm === null) return;
-    onSaveSumula({
-      ...sumula,
-      segundosAcumulados: elapsedSeconds,
+    setIsDirty(true);
+    onSaveSumula(
+      buildDraftSumula({
+        segundosAcumulados: elapsedSeconds,
+        cronometroIniciadoEm: null,
+        historico: appendHistorico(
+          sumula.historico,
+          'pausou',
+          `Pausou o cronômetro em ${formattedClock}`
+        ),
+      })
+    );
+  };
+
+  const handleTimerStop = () => {
+    if (isReadOnly || sumula.periodoAtual === 'nao_iniciado') return;
+    setIsDirty(true);
+    onSaveSumula(
+      buildDraftSumula({
+        segundosAcumulados: elapsedSeconds,
+        cronometroIniciadoEm: null,
+        parada: true,
+        historico: appendHistorico(
+          sumula.historico,
+          'parou',
+          `Parou a partida em ${formattedClock} (súmula mantida editável)`
+        ),
+      })
+    );
+  };
+
+  const handleTimerResume = () => {
+    if (isReadOnly) return;
+    const now = Date.now();
+    setIsDirty(true);
+    onSaveSumula(
+      buildDraftSumula({
+        periodoAtual:
+          sumula.periodoAtual === 'intervalo'
+            ? '2T'
+            : sumula.periodoAtual === 'nao_iniciado'
+            ? '1T'
+            : sumula.periodoAtual,
+        cronometroIniciadoEm: now,
+        parada: false,
+        historico: appendHistorico(
+          sumula.historico,
+          'retomou',
+          `Retomou a partida a partir de ${formattedClock}`
+        ),
+      })
+    );
+  };
+
+  const handleUndoStart = () => {
+    if (isReadOnly || !isWithinUndoStartWindow) return;
+    const resetSumula = buildDraftSumula({
+      periodoAtual: 'nao_iniciado',
       cronometroIniciadoEm: null,
+      segundosAcumulados: 0,
+      parada: false,
+      ultimoInicioEm: null,
+      historico: appendHistorico(
+        sumula.historico,
+        'desfez_inicio',
+        'Desfez o início da partida (eventos preservados)'
+      ),
     });
+    setIsDirty(false);
+    onDesfazerInicio(jogo.id, resetSumula);
+    if (baselineRef.current) {
+      baselineRef.current.sumula = resetSumula;
+      baselineRef.current.jogoStatus = 'agendado';
+    }
   };
 
   const handleSetPeriodo = (periodo: SumulaJogo['periodoAtual']) => {
     if (isReadOnly) return;
+    setIsDirty(true);
     if (periodo === 'intervalo') {
-      onSaveSumula({
-        ...sumula,
-        periodoAtual: 'intervalo',
-        segundosAcumulados: elapsedSeconds,
-        cronometroIniciadoEm: null,
-      });
+      onSaveSumula(
+        buildDraftSumula({
+          periodoAtual: 'intervalo',
+          segundosAcumulados: elapsedSeconds,
+          cronometroIniciadoEm: null,
+          parada: false,
+          historico: appendHistorico(
+            sumula.historico,
+            'intervalo',
+            `Marcou Intervalo em ${formattedClock}`
+          ),
+        })
+      );
     } else if (periodo === '2T') {
-      const targetStartSecs = Math.max(elapsedSeconds, sumula.duracaoTempoMin * 60);
-      onSaveSumula({
-        ...sumula,
-        periodoAtual: '2T',
-        segundosAcumulados: targetStartSecs,
-        cronometroIniciadoEm: Date.now(),
-      });
+      const targetStartSecs = Math.max(elapsedSeconds, duracaoDraft * 60);
+      onSaveSumula(
+        buildDraftSumula({
+          periodoAtual: '2T',
+          segundosAcumulados: targetStartSecs,
+          cronometroIniciadoEm: Date.now(),
+          parada: false,
+          historico: appendHistorico(
+            sumula.historico,
+            'segundo_tempo',
+            'Iniciou o 2º tempo'
+          ),
+        })
+      );
     } else if (periodo === '1T') {
-      onSaveSumula({
-        ...sumula,
-        periodoAtual: '1T',
-        cronometroIniciadoEm: Date.now(),
-      });
+      const now = Date.now();
+      onSaveSumula(
+        buildDraftSumula({
+          periodoAtual: '1T',
+          cronometroIniciadoEm: now,
+          parada: false,
+          ultimoInicioEm: sumula.ultimoInicioEm ?? now,
+        })
+      );
     }
   };
+
+  const handleGravarESairClick = () => {
+    const payload = buildDraftSumula({
+      segundosAcumulados: elapsedSeconds,
+      cronometroIniciadoEm: sumula.cronometroIniciadoEm,
+      historico: appendHistorico(
+        sumula.historico,
+        'gravou',
+        `Gravou e saiu (${placar.mandante} × ${placar.visitante} · ${formattedClock})`
+      ),
+    });
+    setIsDirty(false);
+    onGravarESair(payload);
+  };
+
+  const handleAttemptTopClose = () => {
+    if (nivelAcesso === 'direcao' && !sumula.encerrada && isDirty) {
+      setActiveSheet('confirmar_saida');
+      return;
+    }
+    onClose();
+  };
+
+  const matchStatusInfo = (() => {
+    if (jogo.status === 'cancelado') {
+      return {
+        label: 'Cancelada',
+        badgeClass: 'bg-red-500/20 border border-red-500/50 text-red-300',
+        dot: false,
+      };
+    }
+    if (jogo.status === 'adiado') {
+      return {
+        label: 'Adiada',
+        badgeClass: 'bg-amber-500/20 border border-amber-400/50 text-amber-300',
+        dot: false,
+      };
+    }
+    if (sumula.encerrada || jogo.status === 'finalizado') {
+      return {
+        label: 'Finalizada',
+        badgeClass: 'bg-[#A3E635]/20 border border-[#A3E635]/50 text-[#A3E635]',
+        dot: false,
+      };
+    }
+    if (sumula.periodoAtual === 'intervalo') {
+      return {
+        label: 'Intervalo',
+        badgeClass: 'bg-sky-500/20 border border-sky-400/50 text-sky-300',
+        dot: false,
+      };
+    }
+    if (
+      sumula.parada ||
+      (!isRunning && (sumula.periodoAtual === '1T' || sumula.periodoAtual === '2T'))
+    ) {
+      return {
+        label: 'Parada',
+        badgeClass: 'bg-orange-500/20 border border-orange-400/50 text-orange-300',
+        dot: false,
+      };
+    }
+    if (sumula.periodoAtual === '1T' && isRunning) {
+      return {
+        label: '1º tempo',
+        badgeClass: 'bg-red-500/20 border border-red-500/50 text-red-400',
+        dot: true,
+      };
+    }
+    if (sumula.periodoAtual === '2T' && isRunning) {
+      return {
+        label: '2º tempo',
+        badgeClass: 'bg-red-500/20 border border-red-500/50 text-red-400',
+        dot: true,
+      };
+    }
+    return {
+      label: 'Não iniciada',
+      badgeClass: 'bg-slate-800 border border-slate-700 text-slate-300',
+      dot: false,
+    };
+  })();
 
   const openEventSheet = (tipo: TipoEventoJogo) => {
     if (isReadOnly) return;
@@ -295,6 +615,7 @@ export function SumulaModal({
       sumula.periodoAtual === '2T' ? '2T' : '1T';
     const min = Math.max(0, Number(minutoCustom) || currentMinute);
 
+    setIsDirty(true);
     onAddEvento({
       jogoId: jogo.id,
       minuto: min,
@@ -327,6 +648,7 @@ export function SumulaModal({
 
   const handleAddPenalti = (timeId: string, convertido: boolean) => {
     if (isReadOnly) return;
+    setIsDirty(true);
     const current = sumula.penaltis ?? [];
     const teamCount = current.filter((p) => p.timeId === timeId).length;
     const next: PenaltiCobranca = {
@@ -335,22 +657,25 @@ export function SumulaModal({
       ordem: teamCount + 1,
       convertido,
     };
-    onSaveSumula({
-      ...sumula,
-      penaltis: [...current, next],
-    });
+    onSaveSumula(
+      buildDraftSumula({
+        penaltis: [...current, next],
+      })
+    );
   };
 
   const handleRemoverUltimoPenalti = (timeId: string) => {
     if (isReadOnly) return;
+    setIsDirty(true);
     const current = sumula.penaltis ?? [];
     const idx = [...current].reverse().findIndex((p) => p.timeId === timeId);
     if (idx === -1) return;
     const realIdx = current.length - 1 - idx;
-    onSaveSumula({
-      ...sumula,
-      penaltis: current.filter((_, i) => i !== realIdx),
-    });
+    onSaveSumula(
+      buildDraftSumula({
+        penaltis: current.filter((_, i) => i !== realIdx),
+      })
+    );
   };
 
   const handleShareSumula = async () => {
@@ -376,22 +701,25 @@ export function SumulaModal({
 
   const toggleLineupPlayer = (side: 'mandante' | 'visitante', playerId: string) => {
     if (isReadOnly) return;
+    setIsDirty(true);
     if (side === 'mandante') {
       const has = sumula.escalacaoMandanteIds.includes(playerId);
-      onSaveSumula({
-        ...sumula,
-        escalacaoMandanteIds: has
-          ? sumula.escalacaoMandanteIds.filter((id) => id !== playerId)
-          : [...sumula.escalacaoMandanteIds, playerId],
-      });
+      onSaveSumula(
+        buildDraftSumula({
+          escalacaoMandanteIds: has
+            ? sumula.escalacaoMandanteIds.filter((id) => id !== playerId)
+            : [...sumula.escalacaoMandanteIds, playerId],
+        })
+      );
     } else {
       const has = sumula.escalacaoVisitanteIds.includes(playerId);
-      onSaveSumula({
-        ...sumula,
-        escalacaoVisitanteIds: has
-          ? sumula.escalacaoVisitanteIds.filter((id) => id !== playerId)
-          : [...sumula.escalacaoVisitanteIds, playerId],
-      });
+      onSaveSumula(
+        buildDraftSumula({
+          escalacaoVisitanteIds: has
+            ? sumula.escalacaoVisitanteIds.filter((id) => id !== playerId)
+            : [...sumula.escalacaoVisitanteIds, playerId],
+        })
+      );
     }
   };
 
@@ -400,29 +728,23 @@ export function SumulaModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#071716] text-slate-100 flex flex-col overflow-hidden"
+      className="fixed inset-0 h-[100dvh] z-50 bg-[#071716] text-slate-100 flex flex-col overflow-hidden"
       role="dialog"
       aria-modal="true"
     >
-      {/* Barra superior fixa: Placar ao vivo + Cronômetro */}
-      <header className="shrink-0 bg-[#0C2422] border-b border-emerald-900/70 px-3 sm:px-6 pt-3 pb-3.5 shadow-lg">
-        <div className="max-w-4xl mx-auto space-y-3">
+      {/* Barra superior fixa: Status, Placar ao vivo e Cronômetro */}
+      <header className="shrink-0 bg-[#0C2422] border-b border-emerald-900/70 px-3 sm:px-6 pt-3 pb-3 shadow-lg">
+        <div className="max-w-4xl mx-auto space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              {isAoVivo ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-500/20 border border-red-500/50 text-red-400 text-[11px] font-bold uppercase tracking-wider">
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider shrink-0 ${matchStatusInfo.badgeClass}`}
+              >
+                {matchStatusInfo.dot && (
                   <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                  AO VIVO
-                </span>
-              ) : sumula.encerrada ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#A3E635]/20 border border-[#A3E635]/40 text-[#A3E635] text-[11px] font-bold uppercase">
-                  Súmula Encerrada
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 text-[11px] font-semibold uppercase">
-                  {sumula.periodoAtual === 'intervalo' ? 'Intervalo' : 'Pré-Jogo'}
-                </span>
-              )}
+                )}
+                <span>{matchStatusInfo.label}</span>
+              </span>
               <span className="text-xs text-slate-400 truncate">
                 {jogo.fase === 'final' ? 'GRANDE FINAL' : `Jogo ${String(jogo.numeroJogo ?? '').padStart(2, '0')} · ${jogo.rodada}ª Rodada`}
               </span>
@@ -442,9 +764,9 @@ export function SumulaModal({
               )}
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleAttemptTopClose}
                 aria-label="Fechar súmula"
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 flex items-center justify-center cursor-pointer"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -506,42 +828,72 @@ export function SumulaModal({
             </div>
           </div>
 
-          {/* Controles do Cronômetro (apenas Direção e não encerrada) */}
+          {/* Controles do Cronômetro (apenas Direção) */}
           {nivelAcesso === 'direcao' && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               {!sumula.encerrada ? (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {!isRunning ? (
+                  {sumula.periodoAtual === 'nao_iniciado' ? (
                     <button
                       type="button"
                       onClick={handleTimerStart}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5" />
                       <span>Iniciar</span>
                     </button>
+                  ) : isRunning ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleTimerPause}
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>Pausar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleTimerStop}
+                        className="min-h-[40px] px-3 py-1.5 rounded-xl bg-orange-500/20 border border-orange-400/60 hover:bg-orange-500/30 text-orange-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Square className="w-3.5 h-3.5" />
+                        <span>Parar</span>
+                      </button>
+                    </>
                   ) : (
                     <button
                       type="button"
-                      onClick={handleTimerPause}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      onClick={handleTimerResume}
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Pause className="w-3.5 h-3.5" />
-                      <span>Pausar</span>
+                      <Play className="w-3.5 h-3.5" />
+                      <span>Retomar</span>
+                    </button>
+                  )}
+
+                  {isWithinUndoStartWindow && (
+                    <button
+                      type="button"
+                      onClick={handleUndoStart}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-400/50 hover:bg-sky-500/30 text-sky-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Desfazer início ({undoStartRemainingSec}s)</span>
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={() => handleSetPeriodo('intervalo')}
-                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
+                    className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
                   >
                     Intervalo
                   </button>
                   <button
                     type="button"
                     onClick={() => handleSetPeriodo('2T')}
-                    className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
+                    className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
                   >
                     2º Tempo
                   </button>
@@ -549,8 +901,27 @@ export function SumulaModal({
               ) : (
                 <button
                   type="button"
-                  onClick={() => onReabrirSumula(jogo.id)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => {
+                    onReabrirSumula(jogo.id);
+                    if (baselineRef.current) {
+                      baselineRef.current = {
+                        ...baselineRef.current,
+                        jogoStatus: 'em_andamento',
+                        sumula: {
+                          ...baselineRef.current.sumula,
+                          encerrada: false,
+                          parada: true,
+                          cronometroIniciadoEm: null,
+                          periodoAtual:
+                            baselineRef.current.sumula.periodoAtual === 'encerrado'
+                              ? '2T'
+                              : baselineRef.current.sumula.periodoAtual,
+                        },
+                      };
+                    }
+                    setIsDirty(false);
+                  }}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reabrir súmula</span>
@@ -561,21 +932,11 @@ export function SumulaModal({
                 <button
                   type="button"
                   onClick={() => setActiveSheet('escalacao')}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5 text-[#A3E635]" />
                   <span>Escalações</span>
                 </button>
-                {!sumula.encerrada && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveSheet('encerrar')}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Encerrar</span>
-                  </button>
-                )}
               </div>
             </div>
           )}
@@ -584,7 +945,18 @@ export function SumulaModal({
 
       {/* Conteúdo Principal da Súmula */}
       <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-5">
-        <div className="max-w-4xl mx-auto space-y-5 pb-10">
+        <div className="max-w-4xl mx-auto space-y-5 pb-6">
+          {jogo.status === 'adiado' && (jogo.motivoAdiamento || jogo.novaDataAdiamento) && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/50 flex items-start gap-3">
+              <CalendarClock className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-100 space-y-0.5">
+                <p className="font-bold">Partida Adiada</p>
+                {jogo.motivoAdiamento && <p>Motivo: {jogo.motivoAdiamento}</p>}
+                {jogo.novaDataAdiamento && <p>Nova data prevista: {jogo.novaDataAdiamento}</p>}
+              </div>
+            </div>
+          )}
+
           {/* Alertas de jogadores suspensos escalados */}
           {(suspendedSelectedMandante.length > 0 || suspendedSelectedVisitante.length > 0) && (
             <div className="p-3.5 rounded-2xl bg-red-500/15 border border-red-500/40 flex items-start gap-3">
@@ -612,7 +984,10 @@ export function SumulaModal({
                 {orderedEvents.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => onUndoLastEvento(jogo.id)}
+                    onClick={() => {
+                      setIsDirty(true);
+                      onUndoLastEvento(jogo.id);
+                    }}
                     className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#112E2B] hover:bg-emerald-900/60 text-xs font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Undo2 className="w-3.5 h-3.5 text-amber-400" />
@@ -853,7 +1228,10 @@ export function SumulaModal({
                       {!isReadOnly && (
                         <button
                           type="button"
-                          onClick={() => onDeleteEvento(ev.id)}
+                          onClick={() => {
+                            setIsDirty(true);
+                            onDeleteEvento(ev.id);
+                          }}
                           aria-label="Excluir evento"
                           className="min-h-[36px] min-w-[36px] rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center shrink-0 cursor-pointer"
                         >
@@ -880,8 +1258,14 @@ export function SumulaModal({
                 <input
                   type="text"
                   disabled={isReadOnly}
-                  value={sumula.arbitro}
-                  onChange={(e) => onSaveSumula({ ...sumula, arbitro: e.target.value })}
+                  value={arbitroDraft}
+                  onFocus={(e) =>
+                    e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+                  }
+                  onChange={(e) => {
+                    setArbitroDraft(e.target.value);
+                    setIsDirty(true);
+                  }}
                   placeholder="Nome do árbitro"
                   className="w-full min-h-[42px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white disabled:opacity-70"
                 />
@@ -893,8 +1277,14 @@ export function SumulaModal({
                 <input
                   type="text"
                   disabled={isReadOnly}
-                  value={sumula.local}
-                  onChange={(e) => onSaveSumula({ ...sumula, local: e.target.value })}
+                  value={localDraft}
+                  onFocus={(e) =>
+                    e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+                  }
+                  onChange={(e) => {
+                    setLocalDraft(e.target.value);
+                    setIsDirty(true);
+                  }}
                   className="w-full min-h-[42px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white disabled:opacity-70"
                 />
               </div>
@@ -907,13 +1297,14 @@ export function SumulaModal({
                   min={5}
                   max={60}
                   disabled={isReadOnly}
-                  value={sumula.duracaoTempoMin}
-                  onChange={(e) =>
-                    onSaveSumula({
-                      ...sumula,
-                      duracaoTempoMin: Math.max(5, Number(e.target.value) || 20),
-                    })
+                  value={duracaoDraft}
+                  onFocus={(e) =>
+                    e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
                   }
+                  onChange={(e) => {
+                    setDuracaoDraft(Math.max(5, Number(e.target.value) || 20));
+                    setIsDirty(true);
+                  }}
                   className="w-full min-h-[42px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white tabular-nums disabled:opacity-70"
                 />
               </div>
@@ -925,15 +1316,100 @@ export function SumulaModal({
               <textarea
                 rows={2}
                 disabled={isReadOnly}
-                value={sumula.observacoesArbitro}
-                onChange={(e) => onSaveSumula({ ...sumula, observacoesArbitro: e.target.value })}
+                value={obsDraft}
+                onFocus={(e) =>
+                  e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+                }
+                onChange={(e) => {
+                  setObsDraft(e.target.value);
+                  setIsDirty(true);
+                }}
                 placeholder="Anote ocorrências disciplinares, lesões ou observações gerais..."
                 className="w-full px-3 py-2 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white disabled:opacity-70"
               />
             </div>
           </section>
+
+          {/* Histórico de Ações da Súmula (Visível apenas para a Direção) */}
+          {nivelAcesso === 'direcao' && (
+            <section className="bg-[#0C2422] border border-emerald-900/60 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold text-white flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-[#A3E635]" />
+                  <span>Histórico de Ações da Súmula (Direção)</span>
+                </h3>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {(sumula.historico ?? []).length} registro(s)
+                </span>
+              </div>
+              {!sumula.historico || sumula.historico.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  Nenhuma ação registrada ainda. Inícios, paradas, gravações, cancelamentos e finalizações ficam gravados aqui.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                  {[...sumula.historico].reverse().map((h) => (
+                    <div
+                      key={h.id}
+                      className="px-3 py-2 rounded-xl bg-[#071716]/80 border border-emerald-900/40 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-100 truncate">{h.descricao}</p>
+                        <p className="text-[10px] text-slate-400">Por: {h.autorNome}</p>
+                      </div>
+                      <span className="text-[10px] font-mono text-[#A3E635] shrink-0">
+                        {new Date(h.dataHora).toLocaleString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </div>
+
+      {/* Barra de Ações Fixa no Rodapé da Súmula (Só Direção, com súmula aberta) */}
+      {nivelAcesso === 'direcao' && !sumula.encerrada && (
+        <footer className="shrink-0 bg-[#0C2422] border-t border-emerald-900/80 px-3 sm:px-6 py-2.5 shadow-[0_-8px_24px_rgba(0,0,0,0.35)]">
+          <div className="max-w-4xl mx-auto grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCancelStep('choose');
+                setActiveSheet('cancelar');
+              }}
+              className="min-h-[48px] px-3 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/60 text-red-200 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <X className="w-4 h-4 shrink-0" />
+              <span>Cancelar partida</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleGravarESairClick}
+              className="min-h-[48px] px-3 py-2 rounded-xl bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-700/70 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Save className="w-4 h-4 text-[#A3E635] shrink-0" />
+              <span>Gravar e sair</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('encerrar')}
+              className="col-span-2 sm:col-span-1 min-h-[48px] px-3 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Finalizar partida</span>
+            </button>
+          </div>
+        </footer>
+      )}
 
       {/* Bottom Sheet: Lançar Evento */}
       {activeSheet === 'evento' && (
@@ -1194,48 +1670,315 @@ export function SumulaModal({
         </div>
       )}
 
-      {/* Modal de Confirmação: Encerrar Súmula */}
+      {/* Modal de Confirmação: Finalizar Partida (Encerrar Súmula) */}
       {activeSheet === 'encerrar' && (
         <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4">
           <div className="bg-[#0C2422] border border-emerald-800/70 rounded-2xl w-full max-w-md p-5 space-y-4">
             <h4 className="font-display text-lg font-bold text-white">
-              Encerrar Súmula Oficial?
+              Finalizar Partida e Encerrar Súmula?
             </h4>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              O placar final{' '}
-              <strong className="text-[#A3E635]">
+            <div className="p-3.5 rounded-xl bg-[#071716] border border-emerald-900/60 text-center space-y-1">
+              <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                Placar Final Calculado pelos Eventos
+              </p>
+              <p className="font-display text-xl font-extrabold text-[#A3E635]">
                 {mandante.nomeTime} {placar.mandante} × {placar.visitante} {visitante.nomeTime}
-              </strong>{' '}
-              será gravado na tabela, atualizando automaticamente a classificação, artilharia e
-              disciplina. Em seguida, a votação de Craque do Jogo será aberta!
+              </p>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Ao confirmar, o placar será gravado na tabela, marcando o jogo como finalizado e atualizando automaticamente a classificação, artilharia e cartões. Em seguida, a votação de Craque do Jogo será aberta!
             </p>
             <div className="flex items-center gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => setActiveSheet('none')}
-                className="flex-1 min-h-[44px] rounded-xl bg-[#112E2B] text-slate-200 text-xs font-semibold cursor-pointer"
+                className="flex-1 min-h-[48px] rounded-xl bg-[#112E2B] text-slate-200 text-xs font-semibold cursor-pointer"
               >
                 Voltar
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  const finalSumula: SumulaJogo = {
-                    ...sumula,
+                  const finalSumula = buildDraftSumula({
                     periodoAtual: 'encerrado',
                     segundosAcumulados: elapsedSeconds,
                     cronometroIniciadoEm: null,
+                    parada: false,
                     encerrada: true,
-                  };
+                    historico: appendHistorico(
+                      sumula.historico,
+                      'finalizou',
+                      `Finalizou partida (${mandante.nomeTime} ${placar.mandante} × ${placar.visitante} ${visitante.nomeTime})`
+                    ),
+                  });
+                  setIsDirty(false);
                   onEncerrarSumula(jogo.id, placar.mandante, placar.visitante, finalSumula);
                   setActiveSheet('none');
                   setCraqueOpen(true);
                 }}
-                className="flex-1 min-h-[44px] rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold cursor-pointer"
+                className="flex-1 min-h-[48px] rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold cursor-pointer"
               >
-                Confirmar e Encerrar
+                Confirmar e Finalizar
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Gravar antes de sair? (quando clica no X com alterações não gravadas) */}
+      {activeSheet === 'confirmar_saida' && (
+        <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-[#0C2422] border border-emerald-800/70 rounded-2xl w-full max-w-md p-5 space-y-4">
+            <h4 className="font-display text-lg font-bold text-white">
+              Gravar antes de sair?
+            </h4>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Existem alterações abertas nesta súmula. Deseja gravar os dados antes de fechar ou sair sem gravar?
+            </p>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSheet('none');
+                  handleGravarESairClick();
+                }}
+                className="w-full min-h-[48px] rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold cursor-pointer"
+              >
+                Gravar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const base = baselineRef.current;
+                  setIsDirty(false);
+                  setActiveSheet('none');
+                  if (base) {
+                    onRestoreBaseline(jogo.id, base.sumula, base.eventos, base.jogoStatus);
+                  } else {
+                    onClose();
+                  }
+                }}
+                className="w-full min-h-[48px] rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/50 text-red-200 text-xs font-bold cursor-pointer"
+              >
+                Sair sem gravar
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSheet('none')}
+                className="w-full min-h-[48px] rounded-xl bg-[#112E2B] text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Continuar editando
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal em Duas Etapas: Cancelar Partida */}
+      {activeSheet === 'cancelar' && (
+        <div className="fixed inset-0 z-[60] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-[#0C2422] border border-emerald-800/70 rounded-t-3xl sm:rounded-2xl w-full max-w-md p-5 space-y-4 max-h-[88dvh] overflow-y-auto">
+            {cancelStep === 'choose' && (
+              <>
+                <div>
+                  <h4 className="font-display text-lg font-bold text-white">
+                    Cancelar partida — o que fazer?
+                  </h4>
+                  <p className="text-xs text-slate-300 mt-1">
+                    Cancelar nunca altera a classificação nem a artilharia. Escolha como proceder:
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  {!sumula.encerrada ? (
+                    <button
+                      type="button"
+                      onClick={() => setCancelStep('confirm_zero')}
+                      className="w-full min-h-[56px] p-3.5 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/50 text-left space-y-1 cursor-pointer"
+                    >
+                      <p className="text-xs font-extrabold text-red-200">
+                        a) Zerar a súmula e voltar ao agendado
+                      </p>
+                      <p className="text-[11px] text-slate-300">
+                        Apaga eventos (gols, cartões, substituições), zera cronômetro e período, mantém árbitro e escalação e devolve o jogo para agendado.
+                      </p>
+                    </button>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-700 text-xs text-slate-300">
+                      Este jogo já foi finalizado. Para zerar a súmula, toque primeiro em &quot;Reabrir súmula&quot;.
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setCancelStep('postpone_form')}
+                    className="w-full min-h-[56px] p-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-left space-y-1 cursor-pointer"
+                  >
+                    <p className="text-xs font-extrabold text-amber-200">
+                      b) Adiar o jogo
+                    </p>
+                    <p className="text-[11px] text-slate-300">
+                      Mantém os dados já lançados, muda o status para adiado e registra o motivo e nova data opcional.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet('none')}
+                    className="w-full min-h-[48px] rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-bold cursor-pointer"
+                  >
+                    c) Voltar
+                  </button>
+                </div>
+              </>
+            )}
+
+            {cancelStep === 'confirm_zero' && (
+              <>
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-6 h-6 text-red-400 shrink-0 mt-0.5" />
+                  <div>
+                    <h4 className="font-display text-lg font-bold text-white">
+                      Confirmar cancelamento e zerar súmula?
+                    </h4>
+                    <p className="text-xs font-bold text-red-300 mt-1">
+                      {eventosJogo.length} eventos serão apagados
+                    </p>
+                    <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                      Todos os gols, cartões e substituições lançados nesta partida serão removidos e o cronômetro voltará para 00:00 (Não iniciada), mantendo árbitro e escalação.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setCancelStep('choose')}
+                    className="flex-1 min-h-[48px] rounded-xl bg-[#112E2B] text-slate-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Voltar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const zerada = buildDraftSumula({
+                        periodoAtual: 'nao_iniciado',
+                        cronometroIniciadoEm: null,
+                        segundosAcumulados: 0,
+                        parada: false,
+                        ultimoInicioEm: null,
+                        encerrada: false,
+                        votacaoCraqueEncerrada: false,
+                        craqueVencedorId: undefined,
+                        penaltis: [],
+                        motivoAdiamento: undefined,
+                        novaDataAdiamento: undefined,
+                        historico: appendHistorico(
+                          sumula.historico,
+                          'cancelou_zerou',
+                          `Cancelou partida e zerou súmula (${eventosJogo.length} evento(s) apagado(s))`
+                        ),
+                      });
+                      setIsDirty(false);
+                      setActiveSheet('none');
+                      onCancelarPartidaZero(jogo.id, zerada);
+                    }}
+                    className="flex-1 min-h-[48px] rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Confirmar cancelamento
+                  </button>
+                </div>
+              </>
+            )}
+
+            {cancelStep === 'postpone_form' && (
+              <>
+                <div>
+                  <h4 className="font-display text-lg font-bold text-white">
+                    Adiar o jogo
+                  </h4>
+                  <p className="text-xs text-slate-300 mt-1">
+                    Os dados lançados serão preservados e o status passará para Adiada (sem contar na classificação/artilharia).
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Motivo do adiamento
+                    </label>
+                    <input
+                      type="text"
+                      value={adiamentoMotivo}
+                      onFocus={(e) =>
+                        e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+                      }
+                      onChange={(e) => setAdiamentoMotivo(e.target.value)}
+                      placeholder="Ex.: Chuva forte / Campo sem condições"
+                      className="w-full min-h-[44px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Nova data (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={adiamentoNovaData}
+                      onFocus={(e) =>
+                        e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+                      }
+                      onChange={(e) => setAdiamentoNovaData(e.target.value)}
+                      placeholder="Ex.: Sáb · 20/06 · 08:30"
+                      className="w-full min-h-[44px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setCancelStep('choose')}
+                    className="flex-1 min-h-[48px] rounded-xl bg-[#112E2B] text-slate-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Voltar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const adiadaSumula = buildDraftSumula({
+                        segundosAcumulados: elapsedSeconds,
+                        cronometroIniciadoEm: null,
+                        parada: false,
+                        encerrada: false,
+                        motivoAdiamento: adiamentoMotivo.trim() || undefined,
+                        novaDataAdiamento: adiamentoNovaData.trim() || undefined,
+                        historico: appendHistorico(
+                          sumula.historico,
+                          'adiou',
+                          `Adiou o jogo${
+                            adiamentoMotivo.trim() ? ` (${adiamentoMotivo.trim()})` : ''
+                          }${
+                            adiamentoNovaData.trim() ? ` · Nova data: ${adiamentoNovaData.trim()}` : ''
+                          }`
+                        ),
+                      });
+                      setIsDirty(false);
+                      setActiveSheet('none');
+                      onAdiarJogo(
+                        jogo.id,
+                        adiamentoMotivo,
+                        adiamentoNovaData,
+                        adiadaSumula
+                      );
+                    }}
+                    className="flex-1 min-h-[48px] rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer"
+                  >
+                    Confirmar adiamento
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

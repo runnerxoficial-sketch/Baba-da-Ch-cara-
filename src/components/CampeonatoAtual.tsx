@@ -908,10 +908,16 @@ export function CampeonatoAtual({
                       const sum = sumulaMap.get(jogo.id);
                       const placar = obterPlacarEfetivoJogo(jogo, eventos, sumulas);
                       const isLive =
-                        sum &&
-                        sum.periodoAtual !== 'nao_iniciado' &&
-                        sum.periodoAtual !== 'encerrado' &&
-                        !sum.encerrada;
+                        jogo.status !== 'adiado' &&
+                        jogo.status !== 'cancelado' &&
+                        jogo.status !== 'finalizado' &&
+                        ((sum &&
+                          sum.periodoAtual !== 'nao_iniciado' &&
+                          sum.periodoAtual !== 'encerrado' &&
+                          !sum.encerrada) ||
+                          jogo.status === 'em_andamento');
+                      const isStopped = Boolean(isLive && (sum?.parada || (sum && sum.cronometroIniciadoEm === null && sum.periodoAtual !== 'nao_iniciado' && sum.periodoAtual !== 'intervalo')));
+                      const isHalfTime = Boolean(isLive && sum?.periodoAtual === 'intervalo');
                       const isFinalPlaceholder = jogo.fase === 'final' && Boolean(jogo.rotuloConfronto);
 
                       return (
@@ -919,7 +925,11 @@ export function CampeonatoAtual({
                           key={jogo.id}
                           className={`bg-white dark:bg-[#0C2422] border rounded-2xl p-4 space-y-3 ${
                             isLive
-                              ? 'border-red-500/70 ring-1 ring-red-500/40'
+                              ? isStopped
+                                ? 'border-orange-400/70 ring-1 ring-orange-400/30'
+                                : 'border-red-500/70 ring-1 ring-red-500/40'
+                              : jogo.status === 'adiado'
+                              ? 'border-amber-400/60'
                               : jogo.fase === 'final'
                               ? 'border-[#A3E635]/60'
                               : 'border-slate-200 dark:border-emerald-900/60'
@@ -931,14 +941,30 @@ export function CampeonatoAtual({
                                 ? 'JOGO 21 · FINAL'
                                 : `JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')} · ${jogo.fase.toUpperCase()}`}
                             </span>
-                            {isLive ? (
+                            {jogo.status === 'cancelado' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-400 font-bold">
+                                Cancelada
+                              </span>
+                            ) : jogo.status === 'adiado' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-500 font-bold">
+                                Adiada
+                              </span>
+                            ) : isHalfTime ? (
+                              <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 font-bold">
+                                Intervalo
+                              </span>
+                            ) : isStopped ? (
+                              <span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 font-bold">
+                                Parada
+                              </span>
+                            ) : isLive ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 font-bold">
                                 <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
-                                AO VIVO
+                                {sum?.periodoAtual === '2T' ? '2º tempo' : sum?.periodoAtual === '1T' ? '1º tempo' : 'AO VIVO'}
                               </span>
                             ) : jogo.status === 'finalizado' ? (
                               <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] font-bold">
-                                Encerrado
+                                Finalizada
                               </span>
                             ) : (
                               <span className="font-mono text-slate-500 dark:text-slate-400">
@@ -977,6 +1003,13 @@ export function CampeonatoAtual({
                                 </span>
                               </div>
                             </div>
+                          )}
+
+                          {jogo.status === 'adiado' && (jogo.motivoAdiamento || jogo.novaDataAdiamento) && (
+                            <p className="text-[11px] text-amber-500 dark:text-amber-300 bg-amber-500/10 rounded-xl px-2.5 py-1.5">
+                              {jogo.motivoAdiamento ? `Motivo: ${jogo.motivoAdiamento}` : 'Jogo adiado'}
+                              {jogo.novaDataAdiamento ? ` · Nova data: ${jogo.novaDataAdiamento}` : ''}
+                            </p>
                           )}
 
                           <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-emerald-900/40">

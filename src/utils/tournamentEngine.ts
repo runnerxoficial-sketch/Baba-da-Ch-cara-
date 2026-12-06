@@ -48,6 +48,9 @@ export function obterPlacarEfetivoJogo(
   eventos: JogoEvento[],
   sumulas: SumulaJogo[]
 ): PlacarCalculado | null {
+  if (jogo.status === 'cancelado' || jogo.status === 'adiado') {
+    return null;
+  }
   const sumula = sumulas.find((s) => s.jogoId === jogo.id);
   const jogoEventos = eventos.filter((e) => e.jogoId === jogo.id);
 
@@ -344,12 +347,17 @@ export function calcularEstatisticasJogadores(
     jogosCountedPerPlayer[a.id] = new Set();
   });
 
+  const jogosMap = new Map(jogos.map((j) => [j.id, j]));
   const finishedGameIds = new Set(
     jogos.filter((j) => j.status === 'finalizado').map((j) => j.id)
   );
   const gamesWithEvents = new Set(eventos.map((e) => e.jogoId));
 
   sumulas.forEach((s) => {
+    const jogo = jogosMap.get(s.jogoId);
+    const isCancelledOrPostponed =
+      jogo?.status === 'adiado' || jogo?.status === 'cancelado' || jogo?.status === 'agendado';
+    if (isCancelledOrPostponed) return;
     if (!s.encerrada && !finishedGameIds.has(s.jogoId)) return;
     [...s.escalacaoMandanteIds, ...s.escalacaoVisitanteIds].forEach((id) => {
       jogosCountedPerPlayer[id]?.add(s.jogoId);
@@ -360,8 +368,12 @@ export function calcularEstatisticasJogadores(
   });
 
   eventos.forEach((ev) => {
+    const jogo = jogosMap.get(ev.jogoId);
+    if (jogo && (jogo.status === 'adiado' || jogo.status === 'cancelado' || jogo.status === 'agendado')) {
+      return;
+    }
     const sumula = sumulas.find((s) => s.jogoId === ev.jogoId);
-    const isCountable = finishedGameIds.has(ev.jogoId) || sumula?.encerrada;
+    const isCountable = finishedGameIds.has(ev.jogoId) || Boolean(sumula?.encerrada);
     if (!isCountable) return;
 
     jogosCountedPerPlayer[ev.associadoId]?.add(ev.jogoId);
@@ -388,6 +400,8 @@ export function calcularEstatisticasJogadores(
   // Compatibilidade com registros antigos de gols que não tenham eventos de súmula
   golsLegacy.forEach((g) => {
     if (gamesWithEvents.has(g.jogoId)) return;
+    const jogo = jogosMap.get(g.jogoId);
+    if (jogo && jogo.status !== 'finalizado') return;
     const st = map[g.associadoId];
     if (st) {
       st.gols += g.quantidade;
