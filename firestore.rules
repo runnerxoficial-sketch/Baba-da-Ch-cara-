@@ -99,6 +99,168 @@ service cloud.firestore {
         data.atualizadoEm is string && data.atualizadoEm.size() <= 64;
     }
 
+    function isValidFinanceiroConfig(data) {
+      return data.keys().hasAll(['saldoInicial', 'saldoInicialData', 'categoriasSaida']) &&
+        data.keys().hasOnly(['saldoInicial', 'saldoInicialData', 'categoriasSaida', 'atualizadoPor', 'atualizadoEm']) &&
+        data.saldoInicial is number &&
+        data.saldoInicialData is string && data.saldoInicialData.size() == 10 &&
+        data.categoriasSaida is list && data.categoriasSaida.size() <= 40 &&
+        (!('atualizadoPor' in data) || (data.atualizadoPor is string && data.atualizadoPor.size() <= 120)) &&
+        (!('atualizadoEm' in data) || (data.atualizadoEm is string && data.atualizadoEm.size() <= 64));
+    }
+
+    function isValidFinanceiroMovimento(data) {
+      return data.keys().hasAll(['id', 'tipo', 'valor', 'data', 'categoria', 'descricao', 'formaPagamento', 'criadoPorNome', 'criadoEm']) &&
+        data.keys().hasOnly([
+          'id', 'tipo', 'estornoTipoOriginal', 'valor', 'data', 'categoria', 'descricao',
+          'formaPagamento', 'quemPagou', 'campeonatoId', 'campeonatoRotulo',
+          'criadoPorId', 'criadoPorNome', 'criadoEm', 'comprovanteDataUrl', 'estornoDe', 'motivoEstorno'
+        ]) &&
+        isValidId(data.id) &&
+        data.tipo in ['entrada', 'saida', 'estorno'] &&
+        (!('estornoTipoOriginal' in data) || data.estornoTipoOriginal in ['entrada', 'saida']) &&
+        data.valor is number && data.valor > 0 &&
+        data.data is string && data.data.size() == 10 &&
+        data.categoria is string && data.categoria.size() >= 1 && data.categoria.size() <= 80 &&
+        data.descricao is string && data.descricao.size() >= 1 && data.descricao.size() <= 300 &&
+        data.formaPagamento in ['Pix', 'Dinheiro', 'Outro'] &&
+        (!('quemPagou' in data) || (data.quemPagou is string && data.quemPagou.size() <= 120)) &&
+        (!('campeonatoId' in data) || (data.campeonatoId is string && data.campeonatoId.size() <= 128)) &&
+        (!('campeonatoRotulo' in data) || (data.campeonatoRotulo is string && data.campeonatoRotulo.size() <= 120)) &&
+        (!('criadoPorId' in data) || (data.criadoPorId is string && data.criadoPorId.size() <= 128)) &&
+        data.criadoPorNome is string && data.criadoPorNome.size() >= 1 && data.criadoPorNome.size() <= 120 &&
+        data.criadoEm is string && data.criadoEm.size() <= 64 &&
+        (!('comprovanteDataUrl' in data) || (data.comprovanteDataUrl is string && data.comprovanteDataUrl.size() <= 450000)) &&
+        (!('estornoDe' in data) || isValidId(data.estornoDe)) &&
+        (!('motivoEstorno' in data) || (data.motivoEstorno is string && data.motivoEstorno.size() <= 240));
+    }
+
+    function isValidMemorial(data) {
+      return data.keys().hasAll(['titulo', 'apelido', 'dataNascimento', 'dataFalecimento', 'fraseHomenagem', 'textoCopa', 'marcos']) &&
+        data.keys().hasOnly([
+          'titulo', 'apelido', 'dataNascimento', 'dataNascimentoConfirmar',
+          'dataFalecimento', 'dataFalecimentoConfirmar', 'fraseHomenagem',
+          'textoCopa', 'marcos', 'fotoDataUrl', 'atualizadoEm'
+        ]) &&
+        data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 160 &&
+        data.apelido is string && data.apelido.size() <= 60 &&
+        data.dataNascimento is string && data.dataNascimento.size() <= 20 &&
+        (!('dataNascimentoConfirmar' in data) || data.dataNascimentoConfirmar is bool) &&
+        data.dataFalecimento is string && data.dataFalecimento.size() <= 20 &&
+        (!('dataFalecimentoConfirmar' in data) || data.dataFalecimentoConfirmar is bool) &&
+        data.fraseHomenagem is string && data.fraseHomenagem.size() <= 800 &&
+        data.textoCopa is string && data.textoCopa.size() <= 1200 &&
+        data.marcos is list && data.marcos.size() <= 30 &&
+        (!('fotoDataUrl' in data) || (data.fotoDataUrl is string && data.fotoDataUrl.size() <= 450000)) &&
+        (!('atualizadoEm' in data) || (data.atualizadoEm is string && data.atualizadoEm.size() <= 64));
+    }
+
+    function isValidMemorialHomenagem(data) {
+      return data.keys().hasAll(['id', 'autorNome', 'mensagem', 'dataIso', 'status', 'criadoEm']) &&
+        data.keys().hasOnly(['id', 'autorNome', 'autorAssociadoId', 'mensagem', 'dataIso', 'status', 'criadoEm', 'moderadoPor', 'moderadoEm']) &&
+        isValidId(data.id) &&
+        data.autorNome is string && data.autorNome.size() >= 1 && data.autorNome.size() <= 120 &&
+        (!('autorAssociadoId' in data) || (data.autorAssociadoId is string && data.autorAssociadoId.size() <= 128)) &&
+        data.mensagem is string && data.mensagem.size() >= 1 && data.mensagem.size() <= 280 &&
+        data.dataIso is string && data.dataIso.size() <= 20 &&
+        data.status in ['pendente', 'aprovado', 'removido'] &&
+        data.criadoEm is string && data.criadoEm.size() <= 64 &&
+        (!('moderadoPor' in data) || (data.moderadoPor is string && data.moderadoPor.size() <= 120)) &&
+        (!('moderadoEm' in data) || (data.moderadoEm is string && data.moderadoEm.size() <= 64));
+    }
+
+    function isValidEleitorVotacao(data) {
+      return data.keys().hasAll([
+          'id', 'rodada', 'eleitorId', 'tipo', 'nome', 'token',
+          'aberta', 'jogadoresDoDiaIds', 'criadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'rodada', 'eleitorId', 'tipo', 'ehAssociado', 'associadoId',
+          'nome', 'token', 'aberta', 'encerraEm', 'encerraEmTs',
+          'jogadoresDoDiaIds', 'criadoEm'
+        ]) &&
+        isValidId(data.id) &&
+        data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
+        isValidId(data.eleitorId) &&
+        data.tipo in ['capitao', 'presidente', 'convidado'] &&
+        (!('ehAssociado' in data) || data.ehAssociado is bool) &&
+        (!('associadoId' in data) || isValidId(data.associadoId)) &&
+        data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 120 &&
+        data.token is string && data.token.size() >= 6 && data.token.size() <= 128 &&
+        data.aberta is bool &&
+        (!('encerraEm' in data) || data.encerraEm == null || (data.encerraEm is string && data.encerraEm.size() <= 64)) &&
+        (!('encerraEmTs' in data) || data.encerraEmTs == null || data.encerraEmTs is timestamp) &&
+        data.jogadoresDoDiaIds is list && data.jogadoresDoDiaIds.size() <= 80 &&
+        data.criadoEm is string && data.criadoEm.size() <= 64;
+    }
+
+    function isValidVotoSelecao(data) {
+      return data.keys().hasAll([
+          'id', 'rodada', 'eleitorDocId', 'eleitorId', 'eleitorNome',
+          'eleitorTipo', 'capitaoAssociadoId', 'token', 'melhorJogadorId', 'enviadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'rodada', 'eleitorDocId', 'eleitorId', 'eleitorNome',
+          'eleitorTipo', 'capitaoAssociadoId', 'timeId', 'token',
+          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao', 'enviadoEm'
+        ]) &&
+        isValidId(data.id) &&
+        data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
+        isValidId(data.eleitorDocId) &&
+        isValidId(data.eleitorId) &&
+        data.eleitorNome is string && data.eleitorNome.size() >= 1 && data.eleitorNome.size() <= 120 &&
+        data.eleitorTipo in ['capitao', 'presidente', 'convidado'] &&
+        isValidId(data.capitaoAssociadoId) &&
+        (!('timeId' in data) || (data.timeId is string && data.timeId.size() <= 128)) &&
+        isValidId(data.token) && data.token.size() >= 6 &&
+        isValidId(data.melhorJogadorId) &&
+        data.enviadoEm is string && data.enviadoEm.size() <= 64 &&
+        (
+          (
+            data.eleitorTipo == 'convidado' &&
+            !('goleiroId' in data) &&
+            !('linhaIds' in data) &&
+            !('linhaEscalacao' in data)
+          ) ||
+          (
+            data.eleitorTipo in ['capitao', 'presidente'] &&
+            'goleiroId' in data &&
+            isValidId(data.goleiroId) &&
+            'linhaIds' in data &&
+            data.linhaIds is list &&
+            data.linhaIds.size() == 6 &&
+            data.linhaIds.toSet().size() == 6 &&
+            !(data.goleiroId in data.linhaIds) &&
+            (data.melhorJogadorId == data.goleiroId || data.melhorJogadorId in data.linhaIds) &&
+            (!('linhaEscalacao' in data) || (data.linhaEscalacao is list && data.linhaEscalacao.size() <= 6))
+          )
+        );
+    }
+
+    function isEleitorDocValidForVote(votoId, data, eleitor) {
+      return eleitor.rodada == data.rodada &&
+        eleitor.token == data.token &&
+        eleitor.tipo == data.eleitorTipo &&
+        eleitor.aberta == true &&
+        (!('encerraEmTs' in eleitor) || eleitor.encerraEmTs == null || request.time <= eleitor.encerraEmTs) &&
+        (
+          eleitor.tipo != 'convidado' ||
+          eleitor.jogadoresDoDiaIds.size() == 0 ||
+          data.melhorJogadorId in eleitor.jogadoresDoDiaIds
+        ) &&
+        votoId == ('voto_r' + string(data.rodada) + '_' + data.token) &&
+        data.id == votoId;
+    }
+
+    function isMatchingEleitorForVote(votoId, data) {
+      return exists(/databases/$(database)/documents/eleitores_votacao/$(data.eleitorDocId)) &&
+        isEleitorDocValidForVote(
+          votoId,
+          data,
+          get(/databases/$(database)/documents/eleitores_votacao/$(data.eleitorDocId)).data
+        );
+    }
+
     // =========================================================================
     // Match Rules
     // =========================================================================
@@ -167,6 +329,84 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(partId) && isDirecao();
+    }
+
+    // Financeiro configuration (initial balance & categories — Direção writes, signed-in reads)
+    match /financeiro_config/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(docId) && isValidFinanceiroConfig(incoming()) && isDirecao();
+      allow update: if isValidId(docId) && isValidFinanceiroConfig(incoming()) && isDirecao();
+      allow delete: if false;
+    }
+
+    // Financeiro cash-basis movements (append/reverse audit log — Direção writes, never delete)
+    match /financeiro_movimentos/{movId} {
+      allow get: if isValidId(movId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && isDirecao();
+      allow update: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && isDirecao();
+      allow delete: if false;
+    }
+
+    // Memorial Vinícius "Bolt" Moreira
+    match /memorial/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create: if isValidId(docId) && isValidMemorial(incoming()) && isDirecao();
+      allow update: if isValidId(docId) && isValidMemorial(incoming()) && isDirecao();
+      allow delete: if false;
+    }
+
+    // Mural de homenagens do Memorial
+    match /memorial_homenagens/{msgId} {
+      allow get: if isValidId(msgId);
+      allow list: if true;
+      allow create: if isValidId(msgId) && isValidMemorialHomenagem(incoming()) && (
+        isDirecao() || (isVerifiedUser() && incoming().status == 'pendente')
+      );
+      allow update: if isValidId(msgId) && isValidMemorialHomenagem(incoming()) && isDirecao();
+      allow delete: if isValidId(msgId) && isDirecao();
+    }
+
+    // Eleitores autorizados da Seleção da Rodada / Melhor Jogador (tokens privados para Direção)
+    match /eleitores_votacao/{eleitorDocId} {
+      allow get: if isValidId(eleitorDocId) && isDirecao();
+      allow list: if isDirecao();
+      allow create: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecao() &&
+        incoming().id == eleitorDocId;
+      allow update: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecao() &&
+        incoming().id == eleitorDocId;
+      allow delete: if isValidId(eleitorDocId) && isDirecao();
+    }
+
+    // Votos individuais (leitura restrita à Direção; validação estrita por tipo de eleitor)
+    match /votos_selecao/{votoId} {
+      allow get: if isValidId(votoId) && isDirecao();
+      allow list: if isDirecao();
+      allow create: if isValidId(votoId) && isValidVotoSelecao(incoming()) && (
+        (
+          isDirecao() &&
+          votoId == ('voto_r' + string(incoming().rodada) + '_' + incoming().token) &&
+          incoming().id == votoId
+        ) ||
+        (
+          isVerifiedUser() &&
+          isMatchingEleitorForVote(votoId, incoming())
+        )
+      );
+      allow update: if isValidId(votoId) && isValidVotoSelecao(incoming()) && (
+        (
+          isDirecao() &&
+          votoId == ('voto_r' + string(incoming().rodada) + '_' + incoming().token) &&
+          incoming().id == votoId
+        ) ||
+        (
+          isVerifiedUser() &&
+          isMatchingEleitorForVote(votoId, incoming())
+        )
+      );
+      allow delete: if isValidId(votoId) && isDirecao();
     }
   }
 }

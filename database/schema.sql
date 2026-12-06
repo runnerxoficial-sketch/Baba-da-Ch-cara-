@@ -109,6 +109,7 @@ CREATE TABLE campeonatos (
   numero_edicao     INTEGER,
   rotulo_edicao     VARCHAR(120) NOT NULL,
   tema              VARCHAR(150) NOT NULL,
+  nome_copa         VARCHAR(120),
   local_padrao      VARCHAR(120) NOT NULL DEFAULT 'Chácara Alegria',
   link_copafacil    TEXT,
   semestre          SMALLINT     NOT NULL CHECK (semestre IN (1, 2)),
@@ -249,13 +250,18 @@ CREATE TABLE campeoes_historicos (
   semestre            SMALLINT     CHECK (semestre IS NULL OR semestre IN (1, 2)),
   ano                 INTEGER,
   tema_campeonato     VARCHAR(150),
+  nome_copa           VARCHAR(120),
+  formato             TEXT,
+  data_inicio         DATE,
   nome_time_campeao   VARCHAR(120) NOT NULL,
   nome_vice           VARCHAR(120),
   artilheiro          VARCHAR(120),
   times_participantes TEXT[],
   jogadores_campeoes  TEXT[],
   placar_final        VARCHAR(60),
-  observacoes         TEXT
+  observacoes         TEXT,
+  confirmar           BOOLEAN NOT NULL DEFAULT FALSE,
+  confirmar_motivo    TEXT
 );
 
 CREATE TABLE recopas (
@@ -275,26 +281,137 @@ CREATE TABLE recopas (
   observacoes        TEXT
 );
 
+-- ----------------------------------------------------------------------------
+-- 8. FINANCEIRO (REGIME DE CAIXA À VISTA - SEM CONTAS A PAGAR / DÍVIDAS FUTURAS)
+-- ----------------------------------------------------------------------------
+CREATE TABLE financeiro_config (
+  id                  INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  saldo_inicial       NUMERIC(12, 2) NOT NULL DEFAULT 0,
+  saldo_inicial_data  DATE NOT NULL DEFAULT CURRENT_DATE,
+  categorias_saida    TEXT[] NOT NULL DEFAULT ARRAY[
+    'Arbitragem', 'Bola e material', 'Coletes e uniformes',
+    'Troféus e medalhas', 'Aluguel da chácara/quadra', 'Água e gelo',
+    'Confraternização', 'Premiação', 'Outros'
+  ],
+  atualizado_por      VARCHAR(120),
+  atualizado_em       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE financeiro_movimentos (
+  id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tipo                 VARCHAR(20) NOT NULL CHECK (tipo IN ('entrada', 'saida', 'estorno')),
+  estorno_tipo_orig    VARCHAR(20) CHECK (estorno_tipo_orig IS NULL OR estorno_tipo_orig IN ('entrada', 'saida')),
+  valor                NUMERIC(12, 2) NOT NULL CHECK (valor > 0),
+  data_movimento       DATE NOT NULL CHECK (data_movimento <= CURRENT_DATE),
+  categoria            VARCHAR(80) NOT NULL,
+  descricao            TEXT NOT NULL,
+  forma_pagamento      VARCHAR(20) NOT NULL CHECK (forma_pagamento IN ('Pix', 'Dinheiro', 'Outro')),
+  quem_pagou           VARCHAR(120),
+  campeonato_id        UUID REFERENCES campeonatos(id) ON DELETE SET NULL,
+  criado_por_id        UUID REFERENCES associados(id) ON DELETE SET NULL,
+  criado_por_nome      VARCHAR(120) NOT NULL,
+  comprovante_data_url TEXT,
+  estorno_de           UUID REFERENCES financeiro_movimentos(id) ON DELETE RESTRICT,
+  motivo_estorno       TEXT,
+  criado_em            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ----------------------------------------------------------------------------
+-- 9. MEMORIAL VINÍCIUS MOREIRA ("BOLT") & MURAL DE HOMENAGENS
+-- ----------------------------------------------------------------------------
+CREATE TABLE memorial (
+  id               VARCHAR(40) PRIMARY KEY DEFAULT 'bolt',
+  titulo           VARCHAR(160) NOT NULL DEFAULT 'Vinícius Moreira de Souza · Bolt',
+  apelido          VARCHAR(60)  NOT NULL DEFAULT 'Bolt',
+  data_nascimento  DATE,
+  data_falecimento DATE,
+  frase_homenagem  TEXT NOT NULL DEFAULT '',
+  texto_copa       TEXT NOT NULL DEFAULT '',
+  foto_data_url    TEXT,
+  atualizado_em    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE memorial_homenagens (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  autor_nome          VARCHAR(120) NOT NULL,
+  autor_associado_id  UUID REFERENCES associados(id) ON DELETE SET NULL,
+  mensagem            VARCHAR(280) NOT NULL,
+  data_iso            DATE NOT NULL DEFAULT CURRENT_DATE,
+  status              VARCHAR(20) NOT NULL DEFAULT 'pendente' CHECK (status IN ('pendente', 'aprovado', 'removido')),
+  moderado_por        VARCHAR(120),
+  moderado_em         TIMESTAMPTZ,
+  criado_em           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ----------------------------------------------------------------------------
+-- 10. VOTACAO TIME DO DIA (CAPITAES + PRESIDENTE) & MELHOR JOGADOR (CONVIDADOS)
+-- ----------------------------------------------------------------------------
+CREATE TABLE eleitores_votacao (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rodada         SMALLINT NOT NULL CHECK (rodada >= 1),
+  eleitor_id     VARCHAR(128) NOT NULL,
+  tipo           VARCHAR(20) NOT NULL CHECK (tipo IN ('capitao', 'presidente', 'convidado')),
+  eh_associado   BOOLEAN NOT NULL DEFAULT FALSE,
+  associado_id   UUID REFERENCES associados(id) ON DELETE SET NULL,
+  nome           VARCHAR(120) NOT NULL,
+  token          VARCHAR(128) NOT NULL UNIQUE,
+  aberta         BOOLEAN NOT NULL DEFAULT TRUE,
+  encerra_em     TIMESTAMPTZ,
+  criado_em      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (rodada, eleitor_id)
+);
+
+CREATE TABLE votos_selecao (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rodada            SMALLINT NOT NULL CHECK (rodada >= 1),
+  eleitor_doc_id    UUID NOT NULL REFERENCES eleitores_votacao(id) ON DELETE CASCADE,
+  eleitor_tipo      VARCHAR(20) NOT NULL CHECK (eleitor_tipo IN ('capitao', 'presidente', 'convidado')),
+  melhor_jogador_id UUID NOT NULL REFERENCES associados(id) ON DELETE CASCADE,
+  goleiro_id        UUID REFERENCES associados(id) ON DELETE CASCADE,
+  linha_ids         UUID[],
+  enviado_em        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (rodada, eleitor_doc_id),
+  CHECK (
+    (eleitor_tipo = 'convidado' AND goleiro_id IS NULL AND linha_ids IS NULL)
+    OR
+    (eleitor_tipo IN ('capitao', 'presidente') AND goleiro_id IS NOT NULL AND array_length(linha_ids, 1) = 6)
+  )
+);
+
 -- ============================================================================
 -- SEED OFICIAL: 28 ASSOCIADOS OFICIAIS + 22 CONVIDADOS + 11ª/12ª EDICOES + RECOPA
 -- ============================================================================
 INSERT INTO configuracoes_associacao (id, nome_associacao, presidente)
 VALUES (1, 'Baba da Chácara', 'Yuri Nogueira');
 
+INSERT INTO financeiro_config (id, saldo_inicial, saldo_inicial_data, atualizado_por)
+VALUES (1, 0.00, '2026-12-01', 'Yuri Nogueira');
+
+INSERT INTO memorial (id, titulo, apelido, data_nascimento, data_falecimento, frase_homenagem, texto_copa)
+VALUES (
+  'bolt',
+  'Vinícius Moreira de Souza · Bolt',
+  'Bolt',
+  '1996-06-04',
+  '2025-01-18',
+  'Sempre presente em campo, na memória e na história do Baba da Chácara.',
+  'A Copa do meio do ano passou a se chamar Copa Vinícius Moreira em homenagem ao Bolt, falecido no início de 2025. A primeira edição começou em 25/05/2025.'
+);
+
 INSERT INTO competencias_mensais (mes_ano, qtd_sabados, campo_local, valor_mensal, observacoes, ativa)
 VALUES ('Dezembro/2026', 4, 'Chácara Alegria', 80.00, '4 sábados previstos na Chácara Alegria.', TRUE);
 
-INSERT INTO campeoes_historicos (numero_edicao, rotulo_edicao, semestre, ano, tema_campeonato, nome_time_campeao, nome_vice, artilheiro, observacoes)
+INSERT INTO campeoes_historicos (numero_edicao, rotulo_edicao, semestre, ano, tema_campeonato, nome_copa, nome_time_campeao, nome_vice, artilheiro, observacoes, confirmar)
 VALUES
-  (11, '11ª Edição', 1, 2026, 'Copa do Mundo da FIFA 2026', '[Preencher Seleção Campeã]', '[Preencher Vice]', '[Preencher Artilheiro]', '1º Semestre 2026'),
-  (12, '12ª Edição', 2, 2026, 'Libertadores da América 2026', 'Em disputa', 'A definir', 'Em disputa', '5 equipes · 21 jogos na Chácara Alegria');
+  (11, '11ª Edição', NULL, NULL, 'Copa do Nordeste', 'Copa Baba da Chácara', 'Confiança', 'A preencher', 'A preencher', 'Confirmar se a 11ª edição oficial corresponde à Copa do Nordeste.', TRUE),
+  (12, '12ª Edição', 2, 2026, 'Libertadores da América 2026', 'Copa Baba da Chácara', 'Em disputa', 'A definir', 'Em disputa', '5 equipes · 21 jogos na Chácara Alegria', FALSE);
 
 INSERT INTO recopas (ano, titulo, campeao_1_semestre, tema_1_semestre, campeao_2_semestre, tema_2_semestre, vencedor_recopa, data_jogo, local_jogo)
 VALUES (
   2026,
   'RECOPA Baba da Chácara 2026',
-  'Campeão Copa do Mundo FIFA 2026 (11ª Ed.)',
-  'Copa do Mundo da FIFA 2026',
+  'Confiança (11ª Ed. · Confirmar)',
+  'Copa do Nordeste',
   'Campeão Libertadores 2026 (12ª Ed.)',
   'Libertadores da América 2026',
   'A definir após a 12ª Edição',

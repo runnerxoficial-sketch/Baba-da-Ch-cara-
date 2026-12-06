@@ -1,5 +1,6 @@
 import {
   Associado,
+  CampeaoHistorico,
   Campeonato,
   ClassificacaoImportadaItem,
   ClassificacaoLinha,
@@ -732,9 +733,82 @@ export type LinhaZona = LinhaEscalacaoItem['zona'];
 export interface RankingVotoItem {
   associado: Associado;
   votos: number;
+  votosCapitaes?: number;
   golsAssistRodada: number;
   selecaoVotos: number;
   zonaPreferida: LinhaZona;
+}
+
+export interface JogadoresRodadaResumo {
+  jogadores: Associado[];
+  ids: string[];
+  usouEscalacaoRegistrada: boolean;
+  roundStats: Record<string, EstatisticaJogador>;
+}
+
+export function getJogadoresQueAtuaramNaRodada(params: {
+  rodada: number;
+  jogos: Jogo[];
+  sumulas: SumulaJogo[];
+  eventos: JogoEvento[];
+  associados: Associado[];
+  times?: TimeCampeonato[];
+}): JogadoresRodadaResumo {
+  const { rodada, jogos, sumulas, eventos, associados, times = [] } = params;
+  const roundGames = jogos.filter(
+    (j) => j.rodada === rodada && j.status !== 'cancelado' && j.status !== 'adiado'
+  );
+  const roundGameIds = new Set(roundGames.map((j) => j.id));
+  const roundEvents = eventos.filter((e) => roundGameIds.has(e.jogoId));
+  const roundStats = calcularEstatisticasJogadores(
+    associados,
+    roundGames,
+    roundEvents,
+    sumulas,
+    []
+  );
+
+  const actedIds = new Set<string>();
+  for (const s of sumulas) {
+    if (!roundGameIds.has(s.jogoId)) continue;
+    for (const id of s.escalacaoMandanteIds || []) actedIds.add(id);
+    for (const id of s.escalacaoVisitanteIds || []) actedIds.add(id);
+  }
+  for (const ev of roundEvents) {
+    if (ev.associadoId) actedIds.add(ev.associadoId);
+    if (ev.assistenciaId) actedIds.add(ev.assistenciaId);
+    if (ev.jogadorSaiId) actedIds.add(ev.jogadorSaiId);
+  }
+
+  const usouEscalacaoRegistrada = actedIds.size > 0;
+  let candidatos: Associado[];
+  if (usouEscalacaoRegistrada) {
+    candidatos = associados.filter((a) => actedIds.has(a.id));
+  } else {
+    const teamIdsRodada = new Set<string>();
+    for (const g of roundGames) {
+      if (g.timeMandanteId) teamIdsRodada.add(g.timeMandanteId);
+      if (g.timeVisitanteId) teamIdsRodada.add(g.timeVisitanteId);
+    }
+    if (teamIdsRodada.size === 0) {
+      for (const t of times.slice(0, 5)) teamIdsRodada.add(t.id);
+    }
+    candidatos = associados.filter((a) => a.timeId && teamIdsRodada.has(a.timeId));
+  }
+
+  candidatos.sort((a, b) => {
+    const tA = a.timeId || '';
+    const tB = b.timeId || '';
+    if (tA !== tB) return tA.localeCompare(tB);
+    return (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR');
+  });
+
+  return {
+    jogadores: candidatos,
+    ids: candidatos.map((a) => a.id),
+    usouEscalacaoRegistrada,
+    roundStats,
+  };
 }
 
 export interface ResultadoSelecaoLivre {
@@ -769,7 +843,22 @@ export function calcularResultadoSelecaoLivre(params: {
     []
   );
 
+  // Também contabiliza gols/assistências de eventos da rodada mesmo se a súmula ainda estiver em fechamento
+  const directGoalsAssists = new Map<string, number>();
+  for (const ev of roundEvents) {
+    if (ev.tipo === 'gol' || ev.tipo === 'penalti_marcado') {
+      directGoalsAssists.set(ev.associadoId, (directGoalsAssists.get(ev.associadoId) || 0) + 1);
+    }
+    if (ev.assistenciaId) {
+      directGoalsAssists.set(
+        ev.assistenciaId,
+        (directGoalsAssists.get(ev.assistenciaId) || 0) + 1
+      );
+    }
+  }
+
   const melhorCounts = new Map<string, number>();
+  const melhorCapitaoCounts = new Map<string, number>();
   const goleiroCounts = new Map<string, number>();
   const linhaCounts = new Map<string, number>();
   const selecaoTotalCounts = new Map<string, number>();
@@ -782,17 +871,39 @@ export function calcularResultadoSelecaoLivre(params: {
   };
 
   for (const voto of votos) {
+    const rawTipo = voto.eleitorTipo as string | undefined;
+    const isGuestVote =
+      rawTipo === 'convidado' ||
+      rawTipo === 'associado' ||
+      (!rawTipo && Boolean(voto.eleitorId?.startsWith('extra-')));
+    const isCaptainVote =
+      rawTipo === 'capitao' || (!rawTipo && Boolean(voto.eleitorId?.startsWith('cap_')));
+
     if (voto.melhorJogadorId) {
       melhorCounts.set(voto.melhorJogadorId, (melhorCounts.get(voto.melhorJogadorId) || 0) + 1);
+      if (isCaptainVote) {
+        melhorCapitaoCounts.set(
+          voto.melhorJogadorId,
+          (melhorCapitaoCounts.get(voto.melhorJogadorId) || 0) + 1
+        );
+      }
     }
+
+    // Time do Dia contabiliza APENAS votos de Capitães e Presidente
+    if (isGuestVote) {
+      continue;
+    }
+
     if (voto.goleiroId) {
       goleiroCounts.set(voto.goleiroId, (goleiroCounts.get(voto.goleiroId) || 0) + 1);
       selecaoTotalCounts.set(voto.goleiroId, (selecaoTotalCounts.get(voto.goleiroId) || 0) + 1);
     }
+
+    const votoLinhaIds = Array.isArray(voto.linhaIds) ? voto.linhaIds : [];
     const lineItems: LinhaEscalacaoItem[] =
       voto.linhaEscalacao && voto.linhaEscalacao.length > 0
         ? voto.linhaEscalacao
-        : voto.linhaIds.map((id, idx) => ({
+        : votoLinhaIds.map((id, idx) => ({
             associadoId: id,
             zona: idx < 2 ? 'ZAG' : idx < 4 ? 'MEI' : 'ATA',
           }));
@@ -819,17 +930,20 @@ export function calcularResultadoSelecaoLivre(params: {
 
   const buildRanked = (
     map: Map<string, number>,
-    useSelecaoTiebreak = false
+    mode: 'melhor' | 'selecao'
   ): RankingVotoItem[] =>
     Array.from(map.entries())
-      .map(([id, count]) => {
+      .map(([id, count]): RankingVotoItem | null => {
         const assoc = assocMap.get(id);
         if (!assoc) return null;
         const st = roundStats[id];
+        const statsGA = (st?.gols || 0) + (st?.assistencias || 0);
+        const directGA = directGoalsAssists.get(id) || 0;
         return {
           associado: assoc,
           votos: count,
-          golsAssistRodada: (st?.gols || 0) + (st?.assistencias || 0),
+          votosCapitaes: melhorCapitaoCounts.get(id) || 0,
+          golsAssistRodada: Math.max(statsGA, directGA),
           selecaoVotos: selecaoTotalCounts.get(id) || 0,
           zonaPreferida: getPreferredZone(id),
         };
@@ -837,20 +951,23 @@ export function calcularResultadoSelecaoLivre(params: {
       .filter((x): x is RankingVotoItem => x !== null)
       .sort((a, b) => {
         if (b.votos !== a.votos) return b.votos - a.votos;
-        if (useSelecaoTiebreak && b.selecaoVotos !== a.selecaoVotos) {
-          return b.selecaoVotos - a.selecaoVotos;
+        if (mode === 'melhor') {
+          // Desempate Melhor Jogador: 1) mais votos de capitães -> 2) gols+assist no dia -> 3) ordem alfabética
+          const capDiff = (b.votosCapitaes || 0) - (a.votosCapitaes || 0);
+          if (capDiff !== 0) return capDiff;
         }
         if (b.golsAssistRodada !== a.golsAssistRodada) {
           return b.golsAssistRodada - a.golsAssistRodada;
         }
         return (a.associado.apelido || a.associado.nome).localeCompare(
-          b.associado.apelido || b.associado.nome
+          b.associado.apelido || b.associado.nome,
+          'pt-BR'
         );
       });
 
-  const rankingGoleiro = buildRanked(goleiroCounts);
-  const rankingLinha = buildRanked(linhaCounts);
-  const rankingMelhor = buildRanked(melhorCounts, true);
+  const rankingGoleiro = buildRanked(goleiroCounts, 'selecao');
+  const rankingLinha = buildRanked(linhaCounts, 'selecao');
+  const rankingMelhor = buildRanked(melhorCounts, 'melhor');
 
   const goleiroId = rankingGoleiro[0]?.associado.id || '';
   const selectedLinha = rankingLinha
@@ -1114,3 +1231,116 @@ export async function gerarImagemSumulaPNG(params: {
   URL.revokeObjectURL(url);
   return { shared: false, downloaded: true };
 }
+
+export interface TituloAtletaResumo {
+  campeaoId: string;
+  rotuloEdicao: string;
+  temaCampeonato: string;
+  nomeTimeCampeao: string;
+  nomeCopa?: string;
+  ano: number | null;
+  semestre: 1 | 2 | null;
+  ehGoleiro?: boolean;
+  ehCapitao?: boolean;
+  confirmar?: boolean;
+}
+
+export interface HistoricoAtletaResumo {
+  totalTitulos: number;
+  titulos: TituloAtletaResumo[];
+  edicoesDisputadas: string[];
+}
+
+function normalizePersonToken(txt: string): string {
+  return txt
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const KNOWN_HISTORICAL_ALIASES: Record<string, string[]> = {
+  'assoc-of-01': ['yuri', 'yuri nogueira'],
+  'assoc-of-08': ['grauman', 'graumman', 'matheus grauman', 'matheus graumman'],
+  'assoc-of-21': ['tayuri', 'taiuri'],
+  'assoc-conv-05': ['ederson', 'ederson paz'],
+  'assoc-conv-02': ['junior prof'],
+  'assoc-of-22': ['mbappe'],
+};
+
+export function calcularTitulosEParticipacoesJogador(
+  associado: Associado,
+  campeoesHistoricos: CampeaoHistorico[],
+  edicaoAtual?: {
+    rotuloEdicao: string;
+    tema: string;
+    participou?: boolean;
+  }
+): HistoricoAtletaResumo {
+  const normNome = normalizePersonToken(associado.nome);
+  const normApelido = normalizePersonToken(associado.apelido || '');
+  const extraAliases = KNOWN_HISTORICAL_ALIASES[associado.id] || [];
+  const candidateTokens = new Set(
+    [normNome, normApelido, ...extraAliases].filter((t) => t.length >= 3)
+  );
+
+  const titulos: TituloAtletaResumo[] = [];
+  const edicoesSet = new Set<string>();
+
+  if (edicaoAtual?.participou) {
+    edicoesSet.add(`${edicaoAtual.rotuloEdicao} (${edicaoAtual.tema})`);
+  }
+
+  for (const camp of campeoesHistoricos) {
+    let matchedElenco = camp.elencoDetalhado?.find(
+      (item) =>
+        !item.vagaPreencher &&
+        (item.associadoId === associado.id ||
+          candidateTokens.has(normalizePersonToken(item.nome)))
+    );
+
+    let matchedLegacyName = false;
+    if (!matchedElenco && Array.isArray(camp.jogadoresCampeoes)) {
+      matchedLegacyName = camp.jogadoresCampeoes.some((raw) => {
+        const tok = normalizePersonToken(raw);
+        return Boolean(tok) && !tok.includes('preencher') && candidateTokens.has(tok);
+      });
+    }
+
+    if (matchedElenco || matchedLegacyName) {
+      const labelEd =
+        camp.temaCampeonato && camp.temaCampeonato !== 'A preencher'
+          ? `${camp.rotuloEdicao} (${camp.temaCampeonato})`
+          : camp.rotuloEdicao;
+      edicoesSet.add(labelEd);
+
+      if (
+        camp.nomeTimeCampeao &&
+        camp.nomeTimeCampeao !== 'A preencher'
+      ) {
+        titulos.push({
+          campeaoId: camp.id,
+          rotuloEdicao: camp.rotuloEdicao,
+          temaCampeonato: camp.temaCampeonato,
+          nomeTimeCampeao: camp.nomeTimeCampeao,
+          nomeCopa: camp.nomeCopa,
+          ano: camp.ano,
+          semestre: camp.semestre,
+          ehGoleiro: matchedElenco?.ehGoleiro,
+          ehCapitao: matchedElenco?.ehCapitao,
+          confirmar: camp.confirmar || matchedElenco?.confirmar,
+        });
+      }
+    }
+  }
+
+  return {
+    totalTitulos: titulos.length,
+    titulos,
+    edicoesDisputadas: Array.from(edicoesSet),
+  };
+}
+

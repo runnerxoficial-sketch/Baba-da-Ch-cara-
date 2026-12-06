@@ -176,6 +176,122 @@
         }
       },
       "required": ["id", "competenciaId", "associadoId", "status", "atualizadoEm"]
+    },
+    "FinanceiroConfig": {
+      "title": "FinanceiroConfig",
+      "description": "Club initial cash balance and expense categories (no future debts).",
+      "type": "object",
+      "properties": {
+        "saldoInicial": { "type": "number" },
+        "saldoInicialData": { "type": "string", "maxLength": 10 },
+        "categoriasSaida": { "type": "array" },
+        "atualizadoPor": { "type": "string", "maxLength": 120 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["saldoInicial", "saldoInicialData", "categoriasSaida"]
+    },
+    "FinanceiroMovimento": {
+      "title": "FinanceiroMovimento",
+      "description": "Cash-basis entry, expense, or audit reversal (never deleted).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tipo": { "type": "string", "enum": ["entrada", "saida", "estorno"] },
+        "estornoTipoOriginal": { "type": "string", "enum": ["entrada", "saida"] },
+        "valor": { "type": "number" },
+        "data": { "type": "string", "maxLength": 10 },
+        "categoria": { "type": "string", "maxLength": 80 },
+        "descricao": { "type": "string", "maxLength": 300 },
+        "formaPagamento": { "type": "string", "enum": ["Pix", "Dinheiro", "Outro"] },
+        "quemPagou": { "type": "string", "maxLength": 120 },
+        "campeonatoId": { "type": "string", "maxLength": 128 },
+        "campeonatoRotulo": { "type": "string", "maxLength": 120 },
+        "criadoPorId": { "type": "string", "maxLength": 128 },
+        "criadoPorNome": { "type": "string", "maxLength": 120 },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "comprovanteDataUrl": { "type": "string", "maxLength": 450000 },
+        "estornoDe": { "type": "string", "maxLength": 128 },
+        "motivoEstorno": { "type": "string", "maxLength": 240 }
+      },
+      "required": ["id", "tipo", "valor", "data", "categoria", "descricao", "formaPagamento", "criadoPorNome", "criadoEm"]
+    },
+    "MemorialInfo": {
+      "title": "MemorialInfo",
+      "description": "Memorial page data for Vinícius 'Bolt' Moreira.",
+      "type": "object",
+      "properties": {
+        "titulo": { "type": "string", "maxLength": 160 },
+        "apelido": { "type": "string", "maxLength": 60 },
+        "dataNascimento": { "type": "string", "maxLength": 20 },
+        "dataNascimentoConfirmar": { "type": "boolean" },
+        "dataFalecimento": { "type": "string", "maxLength": 20 },
+        "dataFalecimentoConfirmar": { "type": "boolean" },
+        "fraseHomenagem": { "type": "string", "maxLength": 800 },
+        "textoCopa": { "type": "string", "maxLength": 1200 },
+        "marcos": { "type": "array" },
+        "fotoDataUrl": { "type": "string", "maxLength": 450000 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["titulo", "apelido", "dataNascimento", "dataFalecimento", "fraseHomenagem", "textoCopa", "marcos"]
+    },
+    "MemorialHomenagem": {
+      "title": "MemorialHomenagem",
+      "description": "Tribute message submitted by an associate and moderated by Direção.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "autorNome": { "type": "string", "maxLength": 120 },
+        "autorAssociadoId": { "type": "string", "maxLength": 128 },
+        "mensagem": { "type": "string", "maxLength": 280 },
+        "dataIso": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["pendente", "aprovado", "removido"] },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "moderadoPor": { "type": "string", "maxLength": 120 },
+        "moderadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "autorNome", "mensagem", "dataIso", "status", "criadoEm"]
+    },
+    "EleitorVotacao": {
+      "title": "EleitorVotacao",
+      "description": "Authorized voter per round with role type (capitao, presidente, convidado), individual token, deadline, and eligible player IDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rodada": { "type": "number" },
+        "eleitorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tipo": { "type": "string", "enum": ["capitao", "presidente", "convidado"] },
+        "ehAssociado": { "type": "boolean" },
+        "associadoId": { "type": "string", "maxLength": 128 },
+        "nome": { "type": "string", "maxLength": 120 },
+        "token": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "aberta": { "type": "boolean" },
+        "encerraEm": { "type": ["string", "null"], "maxLength": 64 },
+        "jogadoresDoDiaIds": { "type": "array" },
+        "criadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "rodada", "eleitorId", "tipo", "nome", "token", "aberta", "jogadoresDoDiaIds", "criadoEm"]
+    },
+    "VotoSelecao": {
+      "title": "VotoSelecao",
+      "description": "Round ballot separated by voter role: captains/president submit Time do Dia + Melhor Jogador; guests submit ONLY Melhor Jogador.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rodada": { "type": "number" },
+        "eleitorDocId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eleitorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eleitorNome": { "type": "string", "maxLength": 120 },
+        "eleitorTipo": { "type": "string", "enum": ["capitao", "presidente", "convidado"] },
+        "capitaoAssociadoId": { "type": "string", "maxLength": 128 },
+        "timeId": { "type": "string", "maxLength": 128 },
+        "token": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "melhorJogadorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goleiroId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linhaIds": { "type": "array" },
+        "linhaEscalacao": { "type": "array" },
+        "enviadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "rodada", "eleitorDocId", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "token", "melhorJogadorId", "enviadoEm"]
     }
   },
   "firestore": {
@@ -202,6 +318,30 @@
     "/participacoes_mensais/{partId}": {
       "schema": { "$ref": "#/entities/DesistenciaMensal" },
       "description": "Monthly participation and opt-out records."
+    },
+    "/financeiro_config/{docId}": {
+      "schema": { "$ref": "#/entities/FinanceiroConfig" },
+      "description": "Club initial cash balance and expense categories."
+    },
+    "/financeiro_movimentos/{movId}": {
+      "schema": { "$ref": "#/entities/FinanceiroMovimento" },
+      "description": "Cash-basis ledger entries, expenses, and audit reversals."
+    },
+    "/memorial/{docId}": {
+      "schema": { "$ref": "#/entities/MemorialInfo" },
+      "description": "Memorial Vinícius 'Bolt' Moreira metadata."
+    },
+    "/memorial_homenagens/{msgId}": {
+      "schema": { "$ref": "#/entities/MemorialHomenagem" },
+      "description": "Associate tribute wall messages moderated by Direção."
+    },
+    "/eleitores_votacao/{eleitorDocId}": {
+      "schema": { "$ref": "#/entities/EleitorVotacao" },
+      "description": "Authorized round voters managed by Direção with role type and private token."
+    },
+    "/votos_selecao/{votoId}": {
+      "schema": { "$ref": "#/entities/VotoSelecao" },
+      "description": "Round selection and Melhor Jogador votes readable only by Direção."
     }
   }
 }

@@ -30,7 +30,19 @@ const TABLES_OVERVIEW = [
   },
   {
     name: 'campeoes_historicos & recopas',
-    purpose: '1ª a 12ª edições (Copa do Mundo FIFA 2026 + Libertadores) e RECOPA anual.',
+    purpose: '1ª a 12ª edições, Copa Vinícius Moreira, elencos campeões e RECOPA anual.',
+  },
+  {
+    name: 'financeiro_config & movimentos',
+    purpose: 'Regime de caixa à vista: saldo inicial, entradas, saídas, estornos e recibos (sem dívidas futuras).',
+  },
+  {
+    name: 'memorial & memorial_homenagens',
+    purpose: 'Memorial Vinícius "Bolt" Moreira e mural de homenagens moderado pela Direção.',
+  },
+  {
+    name: 'eleitores_votacao & votos_selecao',
+    purpose: 'Votação separada por tipo: Capitães/Presidente (Time do Dia + Melhor) e Convidados (só Melhor Jogador).',
   },
 ];
 

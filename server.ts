@@ -162,6 +162,7 @@ interface RelayVoterRecord {
   eleitorId: string;
   nome: string;
   tipo: string;
+  ehAssociado?: boolean;
   associadoId?: string;
 }
 
@@ -174,9 +175,9 @@ interface RelayVotePayload {
   capitaoAssociadoId: string;
   timeId: string;
   melhorJogadorId: string;
-  goleiroId: string;
-  linhaIds: string[];
-  linhaEscalacao: Array<{ associadoId: string; zona: string }>;
+  goleiroId?: string;
+  linhaIds?: string[];
+  linhaEscalacao?: Array<{ associadoId: string; zona: string }>;
   enviadoEm: string;
 }
 
@@ -189,11 +190,56 @@ interface RelayState {
 
 const RELAY_FILE = path.join('/tmp', 'baba_chacara_voting_relay.json');
 
+function normalizeRelayVoter(v: RelayVoterRecord): RelayVoterRecord {
+  if (v.tipo === 'associado') {
+    return { ...v, tipo: 'convidado', ehAssociado: true };
+  }
+  return v;
+}
+
+function normalizeRelayVote(v: RelayVotePayload): RelayVotePayload {
+  const isGuest =
+    v.eleitorTipo === 'convidado' ||
+    v.eleitorTipo === 'associado' ||
+    (!v.eleitorTipo && Boolean(v.eleitorId?.startsWith('extra-')));
+  if (isGuest) {
+    return {
+      id: v.id,
+      rodada: v.rodada,
+      eleitorId: v.eleitorId,
+      eleitorNome: v.eleitorNome,
+      eleitorTipo: 'convidado',
+      capitaoAssociadoId: v.capitaoAssociadoId,
+      timeId: v.timeId || '',
+      melhorJogadorId: v.melhorJogadorId,
+      enviadoEm: v.enviadoEm,
+    };
+  }
+  return v;
+}
+
+function normalizeRelayState(raw: RelayState): RelayState {
+  const votersByRound: Record<string, RelayVoterRecord[]> = {};
+  for (const [k, list] of Object.entries(raw.votersByRound || {})) {
+    votersByRound[k] = Array.isArray(list) ? list.map(normalizeRelayVoter) : [];
+  }
+  const votesByRound: Record<string, RelayVotePayload[]> = {};
+  for (const [k, list] of Object.entries(raw.votesByRound || {})) {
+    votesByRound[k] = Array.isArray(list) ? list.map(normalizeRelayVote) : [];
+  }
+  return {
+    updatedAt: raw.updatedAt || new Date().toISOString(),
+    votersByRound,
+    votesByRound,
+    snapshot: raw.snapshot ?? null,
+  };
+}
+
 function loadRelayState(): RelayState {
   try {
     if (fs.existsSync(RELAY_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(RELAY_FILE, 'utf-8')) as RelayState;
-      if (parsed && typeof parsed === 'object') return parsed;
+      if (parsed && typeof parsed === 'object') return normalizeRelayState(parsed);
     }
   } catch {
     // ignore
@@ -476,13 +522,23 @@ async function startServer() {
     const votersByRound = req.body?.votersByRound;
     const snapshot = req.body?.snapshot;
     if (votersByRound && typeof votersByRound === 'object') {
-      relayState.votersByRound = votersByRound as Record<string, RelayVoterRecord[]>;
+      const normalizedVoters: Record<string, RelayVoterRecord[]> = {};
+      for (const [k, list] of Object.entries(votersByRound as Record<string, RelayVoterRecord[]>)) {
+        normalizedVoters[k] = Array.isArray(list) ? list.map(normalizeRelayVoter) : [];
+      }
+      relayState.votersByRound = normalizedVoters;
     }
     if (snapshot && typeof snapshot === 'object') {
       relayState.snapshot = snapshot as Record<string, unknown>;
     }
     if (req.body?.votesByRound && typeof req.body.votesByRound === 'object') {
-      relayState.votesByRound = req.body.votesByRound as Record<string, RelayVotePayload[]>;
+      const normalizedVotes: Record<string, RelayVotePayload[]> = {};
+      for (const [k, list] of Object.entries(
+        req.body.votesByRound as Record<string, RelayVotePayload[]>
+      )) {
+        normalizedVotes[k] = Array.isArray(list) ? list.map(normalizeRelayVote) : [];
+      }
+      relayState.votesByRound = normalizedVotes;
     }
     relayState.updatedAt = new Date().toISOString();
     saveRelayState(relayState);
@@ -507,37 +563,101 @@ async function startServer() {
       return;
     }
 
-    const linhaIds = Array.isArray(voto.linhaIds) ? voto.linhaIds.filter((x) => typeof x === 'string') : [];
-    const uniquePlayers = new Set([voto.goleiroId, ...linhaIds].filter(Boolean));
-    if (
-      typeof voto.goleiroId !== 'string' ||
-      !voto.goleiroId ||
-      linhaIds.length !== 6 ||
-      uniquePlayers.size !== 7 ||
-      typeof voto.melhorJogadorId !== 'string' ||
-      !uniquePlayers.has(voto.melhorJogadorId)
-    ) {
-      res.status(400).json({
-        ok: false,
-        message: 'Selecione 1 goleiro, 6 jogadores de linha únicos e 1 Melhor Jogador entre os 7.',
-      });
-      return;
+    // Valida prazo da rodada no servidor
+    const snap = relayState.snapshot as
+      | {
+          selecaoPrazos?: Record<string, { encerraEm?: string | null; encerrada?: boolean }>;
+          jogadoresDoDiaByRound?: Record<string, string[]>;
+        }
+      | null;
+    const prazo = snap?.selecaoPrazos?.[rodadaKey];
+    if (prazo) {
+      const expMs = prazo.encerraEm ? Date.parse(prazo.encerraEm) : NaN;
+      const isClosed = Boolean(prazo.encerrada) || (!Number.isNaN(expMs) && Date.now() > expMs);
+      if (isClosed) {
+        res.status(403).json({ ok: false, message: 'A votação desta rodada já foi encerrada.' });
+        return;
+      }
     }
 
-    const cleanVote: RelayVotePayload = {
-      id: `voto-sel-r${rodadaNum}-${voter.eleitorId}`,
-      rodada: rodadaNum,
-      eleitorId: voter.eleitorId,
-      eleitorNome: voter.nome,
-      eleitorTipo: voter.tipo,
-      capitaoAssociadoId: voter.associadoId || voter.eleitorId,
-      timeId: typeof voto.timeId === 'string' ? voto.timeId : '',
-      melhorJogadorId: voto.melhorJogadorId,
-      goleiroId: voto.goleiroId,
-      linhaIds,
-      linhaEscalacao: Array.isArray(voto.linhaEscalacao) ? voto.linhaEscalacao : [],
-      enviadoEm: new Date().toISOString(),
-    };
+    const effectiveTipo = voter.tipo === 'associado' ? 'convidado' : voter.tipo;
+    let cleanVote: RelayVotePayload;
+
+    if (effectiveTipo === 'convidado') {
+      // Convidado vota SOMENTE no Melhor Jogador (sem goleiroId / linhaIds)
+      if (
+        (typeof voto.goleiroId === 'string' && voto.goleiroId.trim().length > 0) ||
+        (Array.isArray(voto.linhaIds) && voto.linhaIds.length > 0) ||
+        (Array.isArray(voto.linhaEscalacao) && voto.linhaEscalacao.length > 0)
+      ) {
+        res.status(400).json({
+          ok: false,
+          message: 'Eleitores convidados votam apenas no Melhor Jogador do dia e não podem montar o Time do Dia.',
+        });
+        return;
+      }
+      if (typeof voto.melhorJogadorId !== 'string' || !voto.melhorJogadorId.trim()) {
+        res.status(400).json({
+          ok: false,
+          message: 'Selecione um jogador que atuou nesta rodada para votar no Melhor Jogador.',
+        });
+        return;
+      }
+      const allowedIds = snap?.jogadoresDoDiaByRound?.[rodadaKey];
+      if (Array.isArray(allowedIds) && allowedIds.length > 0 && !allowedIds.includes(voto.melhorJogadorId)) {
+        res.status(400).json({
+          ok: false,
+          message: 'Você só pode votar em jogadores que atuaram nesta rodada.',
+        });
+        return;
+      }
+
+      cleanVote = {
+        id: `voto-sel-r${rodadaNum}-${voter.eleitorId}`,
+        rodada: rodadaNum,
+        eleitorId: voter.eleitorId,
+        eleitorNome: voter.nome,
+        eleitorTipo: 'convidado',
+        capitaoAssociadoId: voter.associadoId || voter.eleitorId,
+        timeId: typeof voto.timeId === 'string' ? voto.timeId : '',
+        melhorJogadorId: voto.melhorJogadorId,
+        enviadoEm: new Date().toISOString(),
+      };
+    } else {
+      const linhaIds = Array.isArray(voto.linhaIds)
+        ? voto.linhaIds.filter((x) => typeof x === 'string')
+        : [];
+      const uniquePlayers = new Set([voto.goleiroId, ...linhaIds].filter(Boolean));
+      if (
+        typeof voto.goleiroId !== 'string' ||
+        !voto.goleiroId ||
+        linhaIds.length !== 6 ||
+        uniquePlayers.size !== 7 ||
+        typeof voto.melhorJogadorId !== 'string' ||
+        !uniquePlayers.has(voto.melhorJogadorId)
+      ) {
+        res.status(400).json({
+          ok: false,
+          message: 'Selecione 1 goleiro, 6 jogadores de linha únicos e 1 Melhor Jogador entre os 7.',
+        });
+        return;
+      }
+
+      cleanVote = {
+        id: `voto-sel-r${rodadaNum}-${voter.eleitorId}`,
+        rodada: rodadaNum,
+        eleitorId: voter.eleitorId,
+        eleitorNome: voter.nome,
+        eleitorTipo: effectiveTipo === 'presidente' ? 'presidente' : 'capitao',
+        capitaoAssociadoId: voter.associadoId || voter.eleitorId,
+        timeId: typeof voto.timeId === 'string' ? voto.timeId : '',
+        melhorJogadorId: voto.melhorJogadorId,
+        goleiroId: voto.goleiroId,
+        linhaIds,
+        linhaEscalacao: Array.isArray(voto.linhaEscalacao) ? voto.linhaEscalacao : [],
+        enviadoEm: new Date().toISOString(),
+      };
+    }
 
     const existingList = relayState.votesByRound[rodadaKey] || [];
     relayState.votesByRound[rodadaKey] = [
@@ -551,7 +671,92 @@ async function startServer() {
     relayState.updatedAt = new Date().toISOString();
     saveRelayState(relayState);
 
-    res.json({ ok: true, voto: cleanVote, tokenHash: crypto.createHash('sha256').update(token).digest('hex').slice(0, 8) });
+    res.json({
+      ok: true,
+      voto: cleanVote,
+      tokenHash: crypto.createHash('sha256').update(token).digest('hex').slice(0, 8),
+    });
+  });
+
+  // ROTAS DO MURAL DO MEMORIAL (permite associados enviarem homenagens com moderação da Direção)
+  const MEMORIAL_RELAY_FILE = path.join('/tmp', 'baba_chacara_memorial_relay.json');
+  interface RelayMemorialItem {
+    id: string;
+    autorNome: string;
+    autorAssociadoId?: string;
+    mensagem: string;
+    dataIso: string;
+    status: 'pendente' | 'aprovado' | 'removido';
+    criadoEm: string;
+    moderadoPor?: string;
+    moderadoEm?: string;
+  }
+  const loadMemorialRelay = (): RelayMemorialItem[] => {
+    try {
+      if (fs.existsSync(MEMORIAL_RELAY_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(MEMORIAL_RELAY_FILE, 'utf-8'));
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  };
+  const saveMemorialRelay = (items: RelayMemorialItem[]) => {
+    try {
+      fs.writeFileSync(MEMORIAL_RELAY_FILE, JSON.stringify(items.slice(-200)), 'utf-8');
+    } catch {
+      // ignore
+    }
+  };
+
+  let memorialHomenagensRelay: RelayMemorialItem[] = loadMemorialRelay();
+
+  app.get('/api/memorial/homenagens', (_req, res) => {
+    res.json({ ok: true, homenagens: memorialHomenagensRelay });
+  });
+
+  app.post('/api/memorial/homenagens', (req, res) => {
+    const mensagemRaw = typeof req.body?.mensagem === 'string' ? req.body.mensagem.trim() : '';
+    const autorRaw = typeof req.body?.autorNome === 'string' ? req.body.autorNome.trim() : '';
+    const autorAssociadoId =
+      typeof req.body?.autorAssociadoId === 'string' ? req.body.autorAssociadoId.trim() : undefined;
+
+    if (!mensagemRaw) {
+      res.status(400).json({ ok: false, message: 'Escreva uma mensagem de homenagem.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const item: RelayMemorialItem = {
+      id: `hom_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      autorNome: (autorRaw || 'Associado Baba da Chácara').slice(0, 120),
+      ...(autorAssociadoId ? { autorAssociadoId: autorAssociadoId.slice(0, 128) } : {}),
+      mensagem: mensagemRaw.slice(0, 280),
+      dataIso: nowIso.slice(0, 10),
+      status: 'pendente',
+      criadoEm: nowIso,
+    };
+
+    memorialHomenagensRelay = [item, ...memorialHomenagensRelay].slice(0, 200);
+    saveMemorialRelay(memorialHomenagensRelay);
+    res.json({ ok: true, homenagem: item });
+  });
+
+  app.post('/api/memorial/homenagens/moderate', (req, res) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    const status = req.body?.status;
+    const moderadoPor = typeof req.body?.moderadoPor === 'string' ? req.body.moderadoPor : 'Direção';
+    if (!id || (status !== 'aprovado' && status !== 'removido' && status !== 'pendente')) {
+      res.status(400).json({ ok: false, message: 'Parâmetros de moderação inválidos.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    memorialHomenagensRelay = memorialHomenagensRelay.map((item) =>
+      item.id === id ? { ...item, status, moderadoPor, moderadoEm: nowIso } : item
+    );
+    saveMemorialRelay(memorialHomenagensRelay);
+    res.json({ ok: true });
   });
 
   if (!IS_PROD) {

@@ -7,6 +7,7 @@ import {
   RefreshCw,
   RotateCcw,
   Smartphone,
+  Star,
   UserRound,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ interface MaisMenuModalProps {
   onResetDemo: () => void;
   onOpenSql: () => void;
   onOpenAuth: () => void;
+  onOpenMemorial?: () => void;
   onOpenCopaFacil?: () => void;
   onTriggerPWAInstall: () => Promise<void>;
   pwaInstalled: boolean;
@@ -36,6 +38,7 @@ export function MaisMenuModal({
   onResetDemo,
   onOpenSql,
   onOpenAuth,
+  onOpenMemorial,
   onOpenCopaFacil,
   onTriggerPWAInstall,
   pwaInstalled,
@@ -107,6 +110,27 @@ export function MaisMenuModal({
             <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-800 dark:text-[#A3E635]">
               {feedback}
             </div>
+          )}
+
+          {onOpenMemorial && nivelAcesso !== 'convidado' && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenMemorial();
+              }}
+              className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-[#10161B] hover:bg-[#172027] border border-[#C9A227]/45 flex items-center gap-3 text-left cursor-pointer"
+            >
+              <Star className="w-5 h-5 text-[#D4AF37] shrink-0" />
+              <div>
+                <div className="text-xs font-extrabold text-white">
+                  Memorial · Vinícius &quot;Bolt&quot; Moreira
+                </div>
+                <div className="text-[11px] text-[#E7D494]/80">
+                  Homenagem, Copa Vinícius Moreira e mural de mensagens
+                </div>
+              </div>
+            </button>
           )}
 
           {isDirecao && onOpenCopaFacil && (

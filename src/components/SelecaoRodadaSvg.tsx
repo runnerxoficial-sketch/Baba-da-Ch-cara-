@@ -247,7 +247,8 @@ export function SelecaoRodadaSvg({
           </div>
           {typeof revelacao?.melhorJogadorVotos === 'number' && revelacao.melhorJogadorVotos > 0 && (
             <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-mono text-xs font-extrabold shrink-0">
-              {revelacao.melhorJogadorVotos} ★
+              {revelacao.melhorJogadorVotos}{' '}
+              {revelacao.melhorJogadorVotos === 1 ? 'voto' : 'votos'} ★
             </span>
           )}
         </button>
@@ -255,7 +256,9 @@ export function SelecaoRodadaSvg({
 
       {positioned.length === 0 ? (
         <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-2xl border border-dashed border-slate-300 dark:border-emerald-900/60">
-          {isYuri
+          {melhorJogador
+            ? `Time Ideal da ${rodada}ª Rodada ainda sem escalação completa de Capitães/Presidência.`
+            : isYuri
             ? `Ainda não há votos suficientes na ${rodada}ª Rodada para montar o Time Ideal.`
             : `O resultado da ${rodada}ª Rodada ficará visível assim que a votação for encerrada.`}
         </div>

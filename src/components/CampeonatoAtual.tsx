@@ -154,6 +154,9 @@ export function CampeonatoAtual({
   const [editingCamp, setEditingCamp] = useState(false);
   const [edicaoNumDraft, setEdicaoNumDraft] = useState(String(campeonato.numeroEdicao ?? 12));
   const [temaDraft, setTemaDraft] = useState(campeonato.tema);
+  const [nomeCopaDraft, setNomeCopaDraft] = useState(
+    campeonato.nomeCopa || 'Copa Baba da Chácara'
+  );
   const [localDraft, setLocalDraft] = useState(campeonato.localPadrao);
   const [linkCopaDraft, setLinkCopaDraft] = useState(campeonato.linkCopaFacil);
   const [obsLayoutDraft, setObsLayoutDraft] = useState(campeonato.layoutObservacoes);
@@ -398,6 +401,11 @@ export function CampeonatoAtual({
             <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
               {campeonato.tema}
             </h1>
+            {campeonato.nomeCopa === 'Copa Vinícius Moreira' && (
+              <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#10161B] border border-[#C9A227]/50 text-[#D4AF37] text-[11px] font-semibold mr-2">
+                <span>★ Em homenagem a Vinícius &quot;Bolt&quot; Moreira</span>
+              </div>
+            )}
             <div className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-900 dark:text-[#A3E635]">
               <span>
                 Formato oficial: 5 times em turno e returno (20 jogos) + Final (Jogo 21) entre 1º e 2º colocados.
@@ -441,6 +449,7 @@ export function CampeonatoAtual({
                 onClick={() => {
                   setEdicaoNumDraft(String(campeonato.numeroEdicao ?? 12));
                   setTemaDraft(campeonato.tema);
+                  setNomeCopaDraft(campeonato.nomeCopa || 'Copa Baba da Chácara');
                   setLocalDraft(campeonato.localPadrao);
                   setLinkCopaDraft(campeonato.linkCopaFacil);
                   setObsLayoutDraft(campeonato.layoutObservacoes);
@@ -579,6 +588,19 @@ export function CampeonatoAtual({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                  Nome da Copa / Troféu
+                </label>
+                <select
+                  value={nomeCopaDraft}
+                  onChange={(e) => setNomeCopaDraft(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                >
+                  <option value="Copa Baba da Chácara">Copa Baba da Chácara</option>
+                  <option value="Copa Vinícius Moreira">Copa Vinícius Moreira (Memorial Bolt)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                   Link Oficial Copa Fácil
                 </label>
                 <input
@@ -588,18 +610,18 @@ export function CampeonatoAtual({
                   className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                  Notas / Atualização Manual da Direção
-                </label>
-                <input
-                  type="text"
-                  value={obsLayoutDraft}
-                  onChange={(e) => setObsLayoutDraft(e.target.value)}
-                  placeholder="Cole ou atualize notas do Copa Fácil..."
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
-                />
-              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                Notas / Atualização Manual da Direção
+              </label>
+              <input
+                type="text"
+                value={obsLayoutDraft}
+                onChange={(e) => setObsLayoutDraft(e.target.value)}
+                placeholder="Cole ou atualize notas do Copa Fácil..."
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              />
             </div>
             <div className="flex flex-wrap gap-2">
               <button
@@ -610,6 +632,7 @@ export function CampeonatoAtual({
                     numeroEdicao: num,
                     rotuloEdicao: `${num}ª Edição`,
                     tema: temaDraft.trim() || campeonato.tema,
+                    nomeCopa: nomeCopaDraft,
                     localPadrao: localDraft.trim() || 'Chácara Alegria',
                     linkCopaFacil: linkCopaDraft.trim() || campeonato.linkCopaFacil,
                     layoutObservacoes: obsLayoutDraft.trim(),
@@ -1459,9 +1482,7 @@ export function CampeonatoAtual({
         const effectiveReveal: RevelacaoRodada | null = rev?.revelada
           ? rev
           : computed &&
-            computed.goleiroId &&
-            computed.linhaIds.length === 6 &&
-            computed.melhorJogadorId
+            (computed.melhorJogadorId || (computed.goleiroId && computed.linhaIds.length === 6))
           ? {
               rodada: activeRodada,
               revelada: !getStatusPrazoVotacao(selecaoPrazos[activeRodada], Date.now()).aberta,

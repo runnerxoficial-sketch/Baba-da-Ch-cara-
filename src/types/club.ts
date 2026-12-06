@@ -10,7 +10,7 @@ export type CampeonatoSubTab =
   | 'disciplina'
   | 'selecao';
 
-export type ClubeSubTab = 'associados' | 'campeoes' | 'historia';
+export type ClubeSubTab = 'associados' | 'campeoes' | 'historia' | 'memorial';
 
 export type SyncStatus = 'live' | 'syncing' | 'offline';
 
@@ -148,10 +148,13 @@ export interface LinhaEscalacaoItem {
   zona: 'ZAG' | 'MEI' | 'ATA';
 }
 
+export type TipoEleitorVotacao = 'capitao' | 'presidente' | 'convidado';
+
 export interface EleitorExtraRodada {
   id: string;
   rodada: number;
-  tipo: 'associado' | 'convidado';
+  tipo: 'convidado';
+  ehAssociado?: boolean;
   associadoId?: string;
   nome: string;
   telefone?: string;
@@ -170,11 +173,11 @@ export interface VotoCapitaoRodada {
   capitaoAssociadoId: string;
   eleitorId?: string;
   eleitorNome?: string;
-  eleitorTipo?: 'capitao' | 'presidente' | 'associado' | 'convidado';
+  eleitorTipo?: TipoEleitorVotacao;
   timeId: string;
   melhorJogadorId: string;
-  goleiroId: string;
-  linhaIds: string[];
+  goleiroId?: string;
+  linhaIds?: string[];
   linhaEscalacao?: LinhaEscalacaoItem[];
   enviadoEm: string;
 }
@@ -226,6 +229,7 @@ export interface ConfiguracoesAssociacao {
   linkCopaFacil: string;
   avisoDirecao: string;
   prazoPresencaHoras?: number;
+  tesoureiroIds?: string[];
 }
 
 export interface Associado {
@@ -329,6 +333,7 @@ export interface Campeonato {
   numeroEdicao: number | null;
   rotuloEdicao: string;
   tema: string;
+  nomeCopa?: string;
   localPadrao: string;
   linkCopaFacil: string;
   semestre: 1 | 2;
@@ -395,20 +400,109 @@ export interface Jogo {
   observacoes?: string;
 }
 
+export interface CampeaoElencoItem {
+  id: string;
+  nome: string;
+  associadoId?: string;
+  ehGoleiro?: boolean;
+  ehCapitao?: boolean;
+  vagaPreencher?: boolean;
+  confirmar?: boolean;
+  observacao?: string;
+}
+
 export interface CampeaoHistorico {
   id: string;
   numeroEdicao: number | null;
   rotuloEdicao: string;
-  semestre: 1 | 2;
+  semestre: 1 | 2 | null;
   ano: number | null;
   temaCampeonato: string;
+  nomeCopa?: string;
+  formato?: string;
+  dataInicio?: string;
   nomeTimeCampeao: string;
   nomeVice: string;
   artilheiro: string;
   observacoes: string;
   timesParticipantes?: string[];
   jogadoresCampeoes?: string[];
+  elencoDetalhado?: CampeaoElencoItem[];
   placarFinal?: string;
+  confirmar?: boolean;
+  confirmarMotivo?: string;
+}
+
+export type FinanceiroTipoMovimento = 'entrada' | 'saida' | 'estorno';
+export type FinanceiroFormaPagamento = 'Pix' | 'Dinheiro' | 'Outro';
+
+export interface FinanceiroConfig {
+  saldoInicial: number;
+  saldoInicialData: string;
+  categoriasSaida: string[];
+  atualizadoPor?: string;
+  atualizadoEm?: string;
+}
+
+export interface FinanceiroMovimento {
+  id: string;
+  tipo: FinanceiroTipoMovimento;
+  estornoTipoOriginal?: 'entrada' | 'saida';
+  valor: number;
+  data: string;
+  categoria: string;
+  descricao: string;
+  formaPagamento: FinanceiroFormaPagamento;
+  quemPagou?: string;
+  campeonatoId?: string;
+  campeonatoRotulo?: string;
+  criadoPorId?: string;
+  criadoPorNome: string;
+  criadoEm: string;
+  comprovanteDataUrl?: string;
+  estornoDe?: string;
+  motivoEstorno?: string;
+}
+
+export interface MemorialMarco {
+  id: string;
+  data: string;
+  titulo: string;
+  descricao?: string;
+}
+
+export interface MemorialData {
+  titulo: string;
+  apelido: string;
+  dataNascimento: string;
+  dataNascimentoConfirmar?: boolean;
+  dataFalecimento: string;
+  dataFalecimentoConfirmar?: boolean;
+  fraseHomenagem: string;
+  textoCopa: string;
+  marcos: MemorialMarco[];
+  fotoDataUrl?: string;
+  atualizadoEm?: string;
+}
+
+export interface MemorialHomenagem {
+  id: string;
+  autorNome: string;
+  autorAssociadoId?: string;
+  mensagem: string;
+  dataIso: string;
+  status: 'pendente' | 'aprovado' | 'removido';
+  criadoEm: string;
+  moderadoPor?: string;
+  moderadoEm?: string;
+}
+
+export interface FinanceiroResumoPublico {
+  totalEntradasAssociados: number;
+  entradasAssociadosPorMes: Record<string, number>;
+  entradasAssociadosPorCampeonato: Record<string, number>;
+  totalAReceber: number;
+  qtdAReceber: number;
 }
 
 export interface ClassificacaoImportadaItem {
@@ -434,6 +528,7 @@ export interface ClubStoreState {
   participacoesMensais: ParticipacaoMensal[];
   calendario: CalendarioEvento[];
   campeoesHistoricos: CampeaoHistorico[];
+  campeoesSchemaVersion?: number;
   gols: GolRegistro[];
   escalacoes: EscalacaoTime[];
   eventos: JogoEvento[];
@@ -453,4 +548,9 @@ export interface ClubStoreState {
   classificacaoImportada?: ClassificacaoImportadaItem[] | null;
   recopas: RecopaEdicao[];
   disciplinaConfig: DisciplinaConfig;
+  financeiroConfig: FinanceiroConfig;
+  financeiroMovimentos: FinanceiroMovimento[];
+  financeiroResumoPublico?: FinanceiroResumoPublico;
+  memorial: MemorialData;
+  memorialHomenagens: MemorialHomenagem[];
 }

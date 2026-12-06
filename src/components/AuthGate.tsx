@@ -206,8 +206,8 @@ export function AuthGate({
               <UserRound className="w-4 h-4 text-[#A3E635] shrink-0 mt-0.5" />
               <span>
                 <strong>Modo Associado:</strong> acesso a <strong>Início</strong>,{' '}
-                <strong>Campeonato</strong>, <strong>Calendário</strong> e <strong>Clube</strong>{' '}
-                (consulta sem edição administrativa/súmula).
+                <strong>Campeonato</strong>, <strong>Calendário</strong>,{' '}
+                <strong>Financeiro</strong> e <strong>Clube</strong> (consulta sem edição administrativa/súmula).
               </span>
             </>
           ) : (

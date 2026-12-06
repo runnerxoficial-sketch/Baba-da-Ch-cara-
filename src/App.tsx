@@ -9,6 +9,7 @@ import {
   Moon,
   MoreHorizontal,
   Shield,
+  Star,
   Sun,
   Trophy,
   Unlock,
@@ -25,10 +26,11 @@ import { AccessSession, AuthGate } from './components/AuthGate';
 import { CalendarioTab } from './components/CalendarioTab';
 import { CampeonatoAtual } from './components/CampeonatoAtual';
 import { CampeoesHistoria } from './components/CampeoesHistoria';
+import { FinanceiroTab } from './components/FinanceiroTab';
 import { HubInicio } from './components/HubInicio';
 import { ImportarCopaFacilModal } from './components/ImportarCopaFacilModal';
 import { MaisMenuModal } from './components/MaisMenuModal';
-import { PagamentosTab } from './components/PagamentosTab';
+import { MemorialSection } from './components/MemorialSection';
 import { SqlSchemaModal } from './components/SqlSchemaModal';
 import { SumulaModal } from './components/SumulaModal';
 import { StandaloneVoterContext, VotacaoCapitaesTab } from './components/VotacaoCapitaesTab';
@@ -41,11 +43,16 @@ import {
   flushOfflineQueue,
   getOfflineQueueCount,
   mergeAssociadosContacts,
+  pushFinanceiroConfigToFirestore,
+  pushFinanceiroMovimentoToFirestore,
+  pushMemorialHomenagemToFirestore,
+  pushMemorialToFirestore,
   pushParticipacaoToFirestore,
   pushPrivateFinanceToFirestore,
   pushPublicStateToFirestore,
   pushVotoCraqueToFirestore,
   subscribeRealtimeClubData,
+  syncVotacaoRodadasToFirestore,
   verifyIsFirebaseAdmin,
 } from './services/firestoreSync';
 import {
@@ -70,8 +77,12 @@ import {
   ConfiguracoesAssociacao,
   DisciplinaConfig,
   EleitorExtraRodada,
+  FinanceiroConfig,
+  FinanceiroMovimento,
   Jogo,
   JogoEvento,
+  MemorialData,
+  MemorialHomenagem,
   NivelAcesso,
   Pagamento,
   ParticipacaoMensal,
@@ -86,11 +97,13 @@ import {
   VotoCapitaoRodada,
   VotoCraque,
 } from './types/club';
+import { getTodayIsoLocal, isFutureDateIso } from './utils/financeiroHelpers';
 import {
   calcularClassificacaoComImportada,
   calcularDisciplina,
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
+  getJogadoresQueAtuaramNaRodada,
 } from './utils/tournamentEngine';
 
 const STORAGE_KEY_V2 = 'baba_chacara_store_v2';
@@ -103,7 +116,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: 'inicio', label: 'Início' },
   { id: 'campeonato', label: 'Campeonato' },
   { id: 'calendario', label: 'Calendário' },
-  { id: 'pagamentos', label: 'Pagamentos' },
+  { id: 'pagamentos', label: 'Financeiro' },
   { id: 'clube', label: 'Clube' },
 ];
 
@@ -185,12 +198,54 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
     }));
   }
 
+  const needsCampeoesMigration = (parsed.campeoesSchemaVersion ?? 0) < 2;
+  let hydratedCampeoes: CampeaoHistorico[];
+  if (!Array.isArray(parsed.campeoesHistoricos) || parsed.campeoesHistoricos.length === 0) {
+    hydratedCampeoes = INITIAL_STATE.campeoesHistoricos;
+  } else if (needsCampeoesMigration) {
+    const existingMap = new Map(parsed.campeoesHistoricos.map((c) => [c.id, c]));
+    hydratedCampeoes = INITIAL_STATE.campeoesHistoricos.map((seed) => {
+      const old = existingMap.get(seed.id);
+      if (!old) return seed;
+      const oldIsLegacyPlaceholder =
+        old.temaCampeonato?.includes('[Preencher') ||
+        old.nomeTimeCampeao?.includes('[Preencher') ||
+        (seed.id === 'hist-11' && old.temaCampeonato === 'Copa do Mundo 2026');
+      return oldIsLegacyPlaceholder ? seed : { ...seed, ...old };
+    });
+    for (const old of parsed.campeoesHistoricos) {
+      if (!hydratedCampeoes.some((c) => c.id === old.id)) {
+        hydratedCampeoes.push(old);
+      }
+    }
+  } else {
+    hydratedCampeoes = parsed.campeoesHistoricos;
+  }
+
+  let hydratedRecopas: RecopaEdicao[] =
+    Array.isArray(parsed.recopas) && parsed.recopas.length > 0
+      ? parsed.recopas
+      : INITIAL_STATE.recopas;
+  if (needsCampeoesMigration) {
+    hydratedRecopas = hydratedRecopas.map((r) => {
+      if (r.id === 'recopa-2026' && r.tema1Semestre?.includes('Copa do Mundo')) {
+        return INITIAL_STATE.recopas[0];
+      }
+      return r;
+    });
+  }
+
   return {
     ...INITIAL_STATE,
     ...parsed,
     configuracoes: {
       ...INITIAL_STATE.configuracoes,
       ...(parsed.configuracoes ?? {}),
+      tesoureiroIds:
+        Array.isArray(parsed.configuracoes?.tesoureiroIds) &&
+        parsed.configuracoes.tesoureiroIds.length > 0
+          ? parsed.configuracoes.tesoureiroIds
+          : INITIAL_STATE.configuracoes.tesoureiroIds,
     },
     campeonatoAtual: {
       ...INITIAL_STATE.campeonatoAtual,
@@ -219,10 +274,8 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
       Array.isArray(parsed.calendario) && parsed.calendario.length > 0
         ? parsed.calendario
         : INITIAL_STATE.calendario,
-    campeoesHistoricos:
-      Array.isArray(parsed.campeoesHistoricos) && parsed.campeoesHistoricos.length >= 12
-        ? parsed.campeoesHistoricos
-        : INITIAL_STATE.campeoesHistoricos,
+    campeoesHistoricos: hydratedCampeoes,
+    campeoesSchemaVersion: 2,
     gols: Array.isArray(parsed.gols) ? parsed.gols : [],
     escalacoes: Array.isArray(parsed.escalacoes) ? parsed.escalacoes : [],
     eventos: Array.isArray(parsed.eventos) ? parsed.eventos : [],
@@ -232,12 +285,43 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
       ? parsed.calendarioPresencas
       : [],
     votosCraque: Array.isArray(parsed.votosCraque) ? parsed.votosCraque : [],
-    votosCapitaes: Array.isArray(parsed.votosCapitaes) ? parsed.votosCapitaes : [],
+    votosCapitaes: Array.isArray(parsed.votosCapitaes)
+      ? parsed.votosCapitaes.map((v) => {
+          const rawTipo = v.eleitorTipo as string | undefined;
+          const isGuest =
+            rawTipo === 'convidado' ||
+            rawTipo === 'associado' ||
+            (!rawTipo && Boolean(v.eleitorId?.startsWith('extra-')));
+          if (isGuest) {
+            return {
+              id: v.id,
+              rodada: v.rodada,
+              capitaoAssociadoId: v.capitaoAssociadoId,
+              eleitorId: v.eleitorId,
+              eleitorNome: v.eleitorNome,
+              eleitorTipo: 'convidado' as const,
+              timeId: v.timeId || '',
+              melhorJogadorId: v.melhorJogadorId,
+              enviadoEm: v.enviadoEm,
+            };
+          }
+          return v;
+        })
+      : [],
     revelacoesRodada: Array.isArray(parsed.revelacoesRodada) ? parsed.revelacoesRodada : [],
     votacaoRodadasLiberadas: Array.isArray(parsed.votacaoRodadasLiberadas)
       ? parsed.votacaoRodadasLiberadas
       : [],
-    eleitoresExtras: Array.isArray(parsed.eleitoresExtras) ? parsed.eleitoresExtras : [],
+    eleitoresExtras: Array.isArray(parsed.eleitoresExtras)
+      ? parsed.eleitoresExtras.map((e) => {
+          const rawTipo = e.tipo as string;
+          return {
+            ...e,
+            tipo: 'convidado' as const,
+            ehAssociado: e.ehAssociado ?? (rawTipo === 'associado' || Boolean(e.associadoId)),
+          };
+        })
+      : [],
     eleitoresTokens:
       parsed.eleitoresTokens && typeof parsed.eleitoresTokens === 'object'
         ? parsed.eleitoresTokens
@@ -262,14 +346,44 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
     classificacaoImportada: Array.isArray(parsed.classificacaoImportada)
       ? parsed.classificacaoImportada
       : null,
-    recopas:
-      Array.isArray(parsed.recopas) && parsed.recopas.length > 0
-        ? parsed.recopas
-        : INITIAL_STATE.recopas,
+    recopas: hydratedRecopas,
     disciplinaConfig: {
       ...INITIAL_STATE.disciplinaConfig,
       ...(parsed.disciplinaConfig ?? {}),
     },
+    financeiroConfig:
+      parsed.financeiroConfig && typeof parsed.financeiroConfig === 'object'
+        ? {
+            ...INITIAL_STATE.financeiroConfig,
+            ...parsed.financeiroConfig,
+            categoriasSaida:
+              Array.isArray(parsed.financeiroConfig.categoriasSaida) &&
+              parsed.financeiroConfig.categoriasSaida.length > 0
+                ? parsed.financeiroConfig.categoriasSaida
+                : INITIAL_STATE.financeiroConfig.categoriasSaida,
+          }
+        : INITIAL_STATE.financeiroConfig,
+    financeiroMovimentos: Array.isArray(parsed.financeiroMovimentos)
+      ? parsed.financeiroMovimentos
+      : [],
+    financeiroResumoPublico:
+      parsed.financeiroResumoPublico && typeof parsed.financeiroResumoPublico === 'object'
+        ? parsed.financeiroResumoPublico
+        : undefined,
+    memorial:
+      parsed.memorial && typeof parsed.memorial === 'object'
+        ? {
+            ...INITIAL_STATE.memorial,
+            ...parsed.memorial,
+            marcos:
+              Array.isArray(parsed.memorial.marcos) && parsed.memorial.marcos.length > 0
+                ? parsed.memorial.marcos
+                : INITIAL_STATE.memorial.marcos,
+          }
+        : INITIAL_STATE.memorial,
+    memorialHomenagens: Array.isArray(parsed.memorialHomenagens)
+      ? parsed.memorialHomenagens
+      : [],
   };
 }
 
@@ -289,6 +403,11 @@ function ensureCaptainTokens(
   let changed = false;
   const next = { ...existingTokens };
   for (const rodada of [1, 2, 3]) {
+    const presKey = `r${rodada}_pres_assoc-of-01`;
+    if (!next[presKey]) {
+      next[presKey] = generateVoterToken();
+      changed = true;
+    }
     for (const { associado } of captains) {
       const key = `r${rodada}_cap_${associado.id}`;
       if (!next[key]) {
@@ -418,6 +537,16 @@ export default function App() {
     [session, loggedAssociado]
   );
 
+  const isGestorFinanceiro = useMemo(
+    () =>
+      isYuri ||
+      Boolean(
+        loggedAssociado &&
+          (store.configuracoes.tesoureiroIds || ['assoc-of-01']).includes(loggedAssociado.id)
+      ),
+    [isYuri, loggedAssociado, store.configuracoes.tesoureiroIds]
+  );
+
   const nivelAcesso: NivelAcesso = isDiretoriaAtiva
     ? 'direcao'
     : session?.tipo === 'convidado'
@@ -428,17 +557,12 @@ export default function App() {
     if (nivelAcesso === 'convidado') {
       return NAV_ITEMS.filter((i) => i.id === 'campeonato' || i.id === 'calendario');
     }
-    if (nivelAcesso === 'associado') {
-      return NAV_ITEMS.filter((i) => i.id !== 'pagamentos');
-    }
     return NAV_ITEMS;
   }, [nivelAcesso]);
 
   useEffect(() => {
     if (nivelAcesso === 'convidado' && activeTab !== 'campeonato' && activeTab !== 'calendario') {
       setActiveTab('campeonato');
-    } else if (nivelAcesso === 'associado' && activeTab === 'pagamentos') {
-      setActiveTab('inicio');
     }
   }, [nivelAcesso, activeTab]);
 
@@ -605,8 +729,76 @@ export default function App() {
       onVotos: (votosCraque) => {
         setStore((prev) => ({ ...prev, votosCraque }));
       },
+      onVotosSelecao: (incoming) => {
+        setStore((prev) => {
+          const current = prev.votosCapitaes || [];
+          let changed = false;
+          const merged = [...current];
+          for (const inc of incoming) {
+            const idx = merged.findIndex(
+              (v) =>
+                v.rodada === inc.rodada &&
+                ((v.eleitorId && inc.eleitorId && v.eleitorId === inc.eleitorId) ||
+                  (inc.capitaoAssociadoId && v.capitaoAssociadoId === inc.capitaoAssociadoId) ||
+                  v.id === inc.id)
+            );
+            if (idx === -1) {
+              merged.push(inc);
+              changed = true;
+            } else if (Date.parse(inc.enviadoEm) > Date.parse(merged[idx].enviadoEm)) {
+              merged[idx] = inc;
+              changed = true;
+            }
+          }
+          return changed ? { ...prev, votosCapitaes: merged } : prev;
+        });
+      },
       onParticipacoes: (participacoesMensais) => {
         setStore((prev) => ({ ...prev, participacoesMensais }));
+      },
+      onFinanceiroConfig: (financeiroConfig) => {
+        setStore((prev) => ({
+          ...prev,
+          financeiroConfig: { ...INITIAL_STATE.financeiroConfig, ...financeiroConfig },
+        }));
+      },
+      onFinanceiroMovimentos: (movs) => {
+        setStore((prev) => {
+          const prevMap = new Map((prev.financeiroMovimentos || []).map((m) => [m.id, m]));
+          const merged = movs.map((m) => {
+            const local = prevMap.get(m.id);
+            return local ? { ...local, ...m } : m;
+          });
+          for (const local of prev.financeiroMovimentos || []) {
+            if (!merged.some((m) => m.id === local.id)) {
+              merged.push(local);
+            }
+          }
+          return { ...prev, financeiroMovimentos: merged };
+        });
+      },
+      onMemorial: (memorial) => {
+        setStore((prev) => ({
+          ...prev,
+          memorial: { ...INITIAL_STATE.memorial, ...memorial },
+        }));
+      },
+      onMemorialHomenagens: (homenagens) => {
+        setStore((prev) => {
+          const current = prev.memorialHomenagens || [];
+          const merged = [...current];
+          for (const inc of homenagens) {
+            const idx = merged.findIndex((h) => h.id === inc.id);
+            if (idx === -1) {
+              merged.push(inc);
+            } else {
+              const incTs = Date.parse(inc.moderadoEm || inc.criadoEm) || 0;
+              const curTs = Date.parse(merged[idx].moderadoEm || merged[idx].criadoEm) || 0;
+              if (incTs >= curTs) merged[idx] = inc;
+            }
+          }
+          return { ...prev, memorialHomenagens: merged };
+        });
       },
       onError: () => {
         if (!navigator.onLine) setSyncStatus('offline');
@@ -754,10 +946,12 @@ export default function App() {
           snapshot?: Partial<ClubStoreState> | null;
         };
         if (active && res.ok && data.ok && data.voter) {
+          const normalizedTipo =
+            (data.voter.tipo as string) === 'associado' ? 'convidado' : data.voter.tipo;
           setStandaloneState({
             loading: false,
             error: '',
-            voter: data.voter,
+            voter: { ...data.voter, tipo: normalizedTipo },
             existingVote: data.existingVote ?? null,
             snapshot: data.snapshot ?? null,
           });
@@ -780,7 +974,8 @@ export default function App() {
               token: standaloneParams.token,
               eleitorId: localExtra.id,
               nome: localExtra.nome,
-              tipo: localExtra.tipo,
+              tipo: 'convidado',
+              ehAssociado: Boolean(localExtra.ehAssociado ?? localExtra.associadoId),
               associadoId: localExtra.associadoId,
             },
             existingVote: exVote,
@@ -846,7 +1041,7 @@ export default function App() {
     };
   }, [standaloneParams]);
 
-  // Sincroniza eleitores, tokens e prazos com o servidor para permitir votação via link individual
+  // Sincroniza eleitores, tokens, jogadores do dia e prazos com o servidor (e Firestore)
   useEffect(() => {
     if (standaloneParams || !isYuri) return;
     const timeout = window.setTimeout(() => {
@@ -858,12 +1053,14 @@ export default function App() {
           eleitorId: string;
           nome: string;
           tipo: string;
+          ehAssociado?: boolean;
           associadoId?: string;
         }>
       > = {};
       const captains = getCapitaesObrigatoriosDosTimes(store.times, store.associados);
       const tokensMap = store.eleitoresTokens || {};
       const extras = store.eleitoresExtras || [];
+      const jogadoresDoDiaByRound: Record<string, string[]> = {};
 
       for (const rodada of [1, 2, 3]) {
         const list: Array<{
@@ -872,6 +1069,7 @@ export default function App() {
           eleitorId: string;
           nome: string;
           tipo: string;
+          ehAssociado?: boolean;
           associadoId?: string;
         }> = [];
         for (const { associado } of captains) {
@@ -894,11 +1092,20 @@ export default function App() {
             token: ex.token,
             eleitorId: ex.id,
             nome: ex.nome,
-            tipo: ex.tipo,
+            tipo: 'convidado',
+            ehAssociado: Boolean(ex.ehAssociado ?? ex.associadoId),
             associadoId: ex.associadoId,
           });
         }
         votersByRound[String(rodada)] = list;
+        jogadoresDoDiaByRound[String(rodada)] = getJogadoresQueAtuaramNaRodada({
+          rodada,
+          jogos: store.jogos,
+          sumulas: store.sumulas,
+          eventos: store.eventos,
+          associados: store.associados,
+          times: store.times,
+        }).ids;
       }
 
       const votesByRound: Record<string, VotoCapitaoRodada[]> = {};
@@ -924,18 +1131,26 @@ export default function App() {
               senhaHash: undefined,
             })),
             jogos: store.jogos,
+            sumulas: store.sumulas,
+            eventos: store.eventos,
+            jogadoresDoDiaByRound,
             selecaoPrazos: store.selecaoPrazos || {},
             eleitoresExtras: store.eleitoresExtras || [],
             revelacoesRodada: store.revelacoesRodada || [],
           },
         }),
       }).catch(() => {});
+
+      if (isFirebaseAdmin) {
+        void syncVotacaoRodadasToFirestore(store);
+      }
     }, 350);
 
     return () => window.clearTimeout(timeout);
   }, [
     standaloneParams,
     isYuri,
+    isFirebaseAdmin,
     store.times,
     store.associados,
     store.eleitoresExtras,
@@ -944,6 +1159,8 @@ export default function App() {
     store.revelacoesRodada,
     store.votosCapitaes,
     store.jogos,
+    store.sumulas,
+    store.eventos,
     store.campeonatoAtual,
   ]);
 
@@ -993,6 +1210,57 @@ export default function App() {
     void pullRelayVotes();
     const id = window.setInterval(pullRelayVotes, 15000);
     const onFocus = () => void pullRelayVotes();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [standaloneParams]);
+
+  // Busca homenagens do mural do Memorial enviadas pelo servidor relay
+  useEffect(() => {
+    if (standaloneParams) return;
+    let active = true;
+    const pullMemorialHomenagens = async () => {
+      try {
+        const res = await fetch('/api/memorial/homenagens');
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          homenagens?: MemorialHomenagem[];
+        };
+        if (!active || !data.ok || !Array.isArray(data.homenagens) || data.homenagens.length === 0) {
+          return;
+        }
+        setStore((prev) => {
+          const current = prev.memorialHomenagens || [];
+          let changed = false;
+          const merged = [...current];
+          for (const inc of data.homenagens!) {
+            const idx = merged.findIndex((h) => h.id === inc.id);
+            if (idx === -1) {
+              merged.push(inc);
+              changed = true;
+            } else {
+              const incTs = Date.parse(inc.moderadoEm || inc.criadoEm) || 0;
+              const curTs = Date.parse(merged[idx].moderadoEm || merged[idx].criadoEm) || 0;
+              if (incTs > curTs) {
+                merged[idx] = inc;
+                changed = true;
+              }
+            }
+          }
+          return changed ? { ...prev, memorialHomenagens: merged } : prev;
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    void pullMemorialHomenagens();
+    const id = window.setInterval(pullMemorialHomenagens, 20000);
+    const onFocus = () => void pullMemorialHomenagens();
     window.addEventListener('focus', onFocus);
     return () => {
       active = false;
@@ -1380,29 +1648,67 @@ export default function App() {
 
   const handleSubmitVotoCapitao = (voto: VotoCapitaoRodada) => {
     if (nivelAcesso === 'convidado') return;
-    const uniquePlayers = new Set([voto.goleiroId, ...voto.linhaIds]);
-    if (
-      !voto.goleiroId ||
-      voto.linhaIds.length !== 6 ||
-      uniquePlayers.size !== 7 ||
-      !voto.melhorJogadorId ||
-      !uniquePlayers.has(voto.melhorJogadorId)
-    ) {
-      return;
+    const rawTipo = voto.eleitorTipo as string | undefined;
+    const isGuestVote =
+      rawTipo === 'convidado' ||
+      rawTipo === 'associado' ||
+      (!rawTipo && Boolean(voto.eleitorId?.startsWith('extra-')));
+
+    let sanitizedVote: VotoCapitaoRodada;
+    if (isGuestVote) {
+      if (!voto.melhorJogadorId) return;
+      const { ids } = getJogadoresQueAtuaramNaRodada({
+        rodada: voto.rodada,
+        jogos: store.jogos,
+        sumulas: store.sumulas,
+        eventos: store.eventos,
+        associados: store.associados,
+        times: store.times,
+      });
+      if (ids.length > 0 && !ids.includes(voto.melhorJogadorId)) return;
+      sanitizedVote = {
+        id: voto.id,
+        rodada: voto.rodada,
+        capitaoAssociadoId: voto.capitaoAssociadoId,
+        eleitorId: voto.eleitorId,
+        eleitorNome: voto.eleitorNome,
+        eleitorTipo: 'convidado',
+        timeId: voto.timeId || '',
+        melhorJogadorId: voto.melhorJogadorId,
+        enviadoEm: voto.enviadoEm,
+      };
+    } else {
+      const linhaIds = Array.isArray(voto.linhaIds) ? voto.linhaIds : [];
+      const uniquePlayers = new Set([voto.goleiroId, ...linhaIds].filter(Boolean));
+      if (
+        !voto.goleiroId ||
+        linhaIds.length !== 6 ||
+        uniquePlayers.size !== 7 ||
+        !voto.melhorJogadorId ||
+        !uniquePlayers.has(voto.melhorJogadorId)
+      ) {
+        return;
+      }
+      sanitizedVote = {
+        ...voto,
+        eleitorTipo: rawTipo === 'presidente' ? 'presidente' : 'capitao',
+        linhaIds,
+      };
     }
+
     commitStore((prev) => {
       const list = prev.votosCapitaes || [];
       const filtered = list.filter(
         (v) =>
           !(
-            v.rodada === voto.rodada &&
-            ((v.eleitorId && voto.eleitorId && v.eleitorId === voto.eleitorId) ||
-              v.capitaoAssociadoId === voto.capitaoAssociadoId)
+            v.rodada === sanitizedVote.rodada &&
+            ((v.eleitorId && sanitizedVote.eleitorId && v.eleitorId === sanitizedVote.eleitorId) ||
+              v.capitaoAssociadoId === sanitizedVote.capitaoAssociadoId)
           )
       );
       return {
         ...prev,
-        votosCapitaes: [...filtered, voto],
+        votosCapitaes: [...filtered, sanitizedVote],
       };
     });
   };
@@ -1546,6 +1852,176 @@ export default function App() {
     }
   };
 
+  const handleUpdateFinanceiroConfig = (patch: Partial<FinanceiroConfig>) => {
+    if (!isGestorFinanceiro) return;
+    const nextCfg: FinanceiroConfig = {
+      ...store.financeiroConfig,
+      ...patch,
+      atualizadoPor:
+        loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente,
+      atualizadoEm: new Date().toISOString(),
+    };
+    commitStore((prev) => ({
+      ...prev,
+      financeiroConfig: nextCfg,
+    }));
+    void pushFinanceiroConfigToFirestore(nextCfg);
+  };
+
+  const handleAddFinanceiroMovimento = (
+    novo: Omit<FinanceiroMovimento, 'id' | 'criadoEm'>
+  ) => {
+    if (!isGestorFinanceiro) return;
+    const valorNum = Number(novo.valor);
+    if (!Number.isFinite(valorNum) || valorNum <= 0) return;
+    const dataIso = (novo.data || getTodayIsoLocal()).slice(0, 10);
+    if (isFutureDateIso(dataIso)) return;
+
+    const record: FinanceiroMovimento = {
+      ...novo,
+      id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      valor: valorNum,
+      data: dataIso,
+      criadoPorId: novo.criadoPorId || loggedAssociado?.id,
+      criadoPorNome:
+        novo.criadoPorNome ||
+        loggedAssociado?.apelido ||
+        loggedAssociado?.nome ||
+        store.configuracoes.presidente,
+      criadoEm: new Date().toISOString(),
+    };
+
+    commitStore((prev) => ({
+      ...prev,
+      financeiroMovimentos: [record, ...(prev.financeiroMovimentos || [])],
+    }));
+    void pushFinanceiroMovimentoToFirestore(record);
+  };
+
+  const handleUpdateMemorial = (patch: Partial<MemorialData>) => {
+    if (!isYuri) return;
+    const nextMemorial: MemorialData = {
+      ...store.memorial,
+      ...patch,
+      atualizadoEm: new Date().toISOString(),
+    };
+    commitStore((prev) => ({
+      ...prev,
+      memorial: nextMemorial,
+    }));
+    void pushMemorialToFirestore(nextMemorial);
+  };
+
+  const handleAddMemorialHomenagem = async (payload: {
+    autorNome: string;
+    mensagem: string;
+  }) => {
+    const cleanMsg = payload.mensagem.trim().slice(0, 280);
+    if (!cleanMsg) return;
+    const autorNome = (
+      payload.autorNome.trim() ||
+      loggedAssociado?.apelido ||
+      loggedAssociado?.nome ||
+      'Associado Baba da Chácara'
+    ).slice(0, 120);
+
+    if (isDiretoriaAtiva) {
+      const nowIso = new Date().toISOString();
+      const item: MemorialHomenagem = {
+        id: `hom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        autorNome,
+        autorAssociadoId: loggedAssociado?.id,
+        mensagem: cleanMsg,
+        dataIso: nowIso.slice(0, 10),
+        status: 'aprovado',
+        criadoEm: nowIso,
+        moderadoPor: loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente,
+        moderadoEm: nowIso,
+      };
+      commitStore((prev) => ({
+        ...prev,
+        memorialHomenagens: [item, ...(prev.memorialHomenagens || [])],
+      }));
+      void pushMemorialHomenagemToFirestore(item);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/memorial/homenagens', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          autorNome,
+          autorAssociadoId: loggedAssociado?.id,
+          mensagem: cleanMsg,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; homenagem?: MemorialHomenagem };
+      if (res.ok && data.ok && data.homenagem) {
+        const created = data.homenagem;
+        setStore((prev) => ({
+          ...prev,
+          memorialHomenagens: [created, ...(prev.memorialHomenagens || [])],
+        }));
+        if (auth.currentUser) {
+          void pushMemorialHomenagemToFirestore(created);
+        }
+        return;
+      }
+    } catch {
+      // fallback local pendente
+    }
+
+    const nowIso = new Date().toISOString();
+    const fallbackItem: MemorialHomenagem = {
+      id: `hom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      autorNome,
+      autorAssociadoId: loggedAssociado?.id,
+      mensagem: cleanMsg,
+      dataIso: nowIso.slice(0, 10),
+      status: 'pendente',
+      criadoEm: nowIso,
+    };
+    setStore((prev) => ({
+      ...prev,
+      memorialHomenagens: [fallbackItem, ...(prev.memorialHomenagens || [])],
+    }));
+  };
+
+  const handleModerateMemorialHomenagem = (id: string, status: 'aprovado' | 'removido') => {
+    if (!isDiretoriaAtiva) return;
+    const nowIso = new Date().toISOString();
+    const moderadoPor =
+      loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente;
+    let updatedItem: MemorialHomenagem | null = null;
+
+    commitStore((prev) => {
+      const nextList = (prev.memorialHomenagens || []).map((h) => {
+        if (h.id !== id) return h;
+        updatedItem = {
+          ...h,
+          status,
+          moderadoPor,
+          moderadoEm: nowIso,
+        };
+        return updatedItem;
+      });
+      return {
+        ...prev,
+        memorialHomenagens: nextList,
+      };
+    });
+
+    if (updatedItem) {
+      void pushMemorialHomenagemToFirestore(updatedItem);
+    }
+    void fetch('/api/memorial/homenagens/moderate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, status, moderadoPor }),
+    }).catch(() => {});
+  };
+
   const handleTriggerPWA = async () => {
     const res = await triggerInstall();
     if (res === 'ios-guide' || res === 'unavailable') {
@@ -1578,6 +2054,8 @@ export default function App() {
     const snapTimes = (snap.times as TimeCampeonato[] | undefined) || store.times;
     const snapAssocs = (snap.associados as Associado[] | undefined) || store.associados;
     const snapJogos = (snap.jogos as Jogo[] | undefined) || store.jogos;
+    const snapSumulas = (snap.sumulas as SumulaJogo[] | undefined) || store.sumulas;
+    const snapEventos = (snap.eventos as JogoEvento[] | undefined) || store.eventos;
     const snapPrazos =
       (snap.selecaoPrazos as Record<number, VotacaoPrazoConfig> | undefined) ||
       store.selecaoPrazos ||
@@ -1601,6 +2079,8 @@ export default function App() {
       return base;
     })();
 
+    const isStandaloneGuest = standaloneState.voter?.tipo === 'convidado';
+
     return (
       <div className="min-h-screen bg-[#F6F8F7] dark:bg-[#071716] text-slate-900 dark:text-slate-100">
         <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#0C2422]/95 backdrop-blur-md border-b border-slate-200 dark:border-emerald-900/60">
@@ -1612,7 +2092,9 @@ export default function App() {
                   Baba da Chácara
                 </span>
                 <span className="text-[10px] font-semibold text-[#65A30D] dark:text-[#A3E635] block">
-                  Votação da {standaloneParams.rodada}ª Rodada
+                  {isStandaloneGuest
+                    ? `Melhor Jogador · ${standaloneParams.rodada}ª Rodada`
+                    : `Votação da ${standaloneParams.rodada}ª Rodada`}
                 </span>
               </div>
             </div>
@@ -1653,8 +2135,8 @@ export default function App() {
               times={snapTimes}
               jogos={snapJogos}
               associados={snapAssocs}
-              sumulas={store.sumulas}
-              eventos={store.eventos}
+              sumulas={snapSumulas}
+              eventos={snapEventos}
               votosCapitaes={combinedVotes}
               revelacoesRodada={snapRevelacoes}
               selecaoPrazos={snapPrazos}
@@ -1673,7 +2155,11 @@ export default function App() {
                       voto,
                     }),
                   });
-                  const data = (await res.json()) as { ok?: boolean; voto?: VotoCapitaoRodada };
+                  const data = (await res.json()) as {
+                    ok?: boolean;
+                    voto?: VotoCapitaoRodada;
+                  };
+                  if (!res.ok || !data.ok) return;
                   const savedVote = data.voto || voto;
                   setStandaloneState((prev) => ({ ...prev, existingVote: savedVote }));
                   setStore((prev) => ({
@@ -1690,7 +2176,7 @@ export default function App() {
                     ],
                   }));
                 } catch {
-                  // fallback local
+                  // fallback local somente quando offline
                   setStandaloneState((prev) => ({ ...prev, existingVote: voto }));
                 }
               }}
@@ -2052,14 +2538,21 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'pagamentos' && nivelAcesso === 'direcao' && (
-                <PagamentosTab
+              {activeTab === 'pagamentos' && nivelAcesso !== 'convidado' && (
+                <FinanceiroTab
                   nivelAcesso={nivelAcesso}
+                  isYuri={isYuri}
+                  isGestorFinanceiro={isGestorFinanceiro}
+                  loggedAssociado={loggedAssociado}
                   configuracoes={store.configuracoes}
+                  campeonatoAtual={store.campeonatoAtual}
                   associados={store.associados}
                   pagamentos={store.pagamentos}
                   competencias={store.competencias}
                   participacoesMensais={store.participacoesMensais}
+                  financeiroConfig={store.financeiroConfig}
+                  financeiroMovimentos={store.financeiroMovimentos}
+                  financeiroResumoPublico={store.financeiroResumoPublico}
                   onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
                     commitStore((prev) => ({
                       ...prev,
@@ -2095,12 +2588,40 @@ export default function App() {
                       true
                     )
                   }
+                  onUpdateFinanceiroConfig={handleUpdateFinanceiroConfig}
+                  onAddMovimento={handleAddFinanceiroMovimento}
                   onSelectAssociado={setSelectedAssociado}
                 />
               )}
 
               {activeTab === 'clube' && nivelAcesso !== 'convidado' && (
                 <div className="space-y-5">
+                  {/* Banner de Acesso Rápido ao Memorial Bolt */}
+                  {clubeSubTab !== 'memorial' && (
+                    <button
+                      type="button"
+                      onClick={() => setClubeSubTab('memorial')}
+                      className="w-full rounded-2xl bg-[#10161B] hover:bg-[#161F26] border border-[#C9A227]/40 px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-[#C9A227]/15 border border-[#C9A227]/40 flex items-center justify-center shrink-0">
+                          <Star className="w-4 h-4 text-[#D4AF37]" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-white truncate">
+                            ★ Memorial · Vinícius &quot;Bolt&quot; Moreira
+                          </p>
+                          <p className="text-[11px] text-[#E7D494]/80 truncate">
+                            Homenagem eterna, história da Copa Vinícius Moreira e mural do clube
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-bold text-[#D4AF37] shrink-0">
+                        Abrir →
+                      </span>
+                    </button>
+                  )}
+
                   {/* Sub-abas da aba Clube */}
                   <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-2 flex items-center gap-1.5 overflow-x-auto">
                     {(
@@ -2116,6 +2637,7 @@ export default function App() {
                         },
                         { id: 'campeoes', label: 'Campeões & RECOPA', icon: Trophy },
                         { id: 'historia', label: 'História & Config', icon: Award },
+                        { id: 'memorial', label: 'Memorial Bolt', icon: Star },
                       ] as const
                     ).map((sub) => {
                       const active = clubeSubTab === sub.id;
@@ -2127,7 +2649,9 @@ export default function App() {
                           onClick={() => setClubeSubTab(sub.id)}
                           className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
                             active
-                              ? 'bg-[#A3E635] text-[#071716]'
+                              ? sub.id === 'memorial'
+                                ? 'bg-[#C9A227] text-[#0B0F13]'
+                                : 'bg-[#A3E635] text-[#071716]'
                               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#112E2B]'
                           }`}
                         >
@@ -2217,6 +2741,21 @@ export default function App() {
                           recopas: prev.recopas.map((r) => (r.id === id ? { ...r, ...patch } : r)),
                         }))
                       }
+                    />
+                  )}
+
+                  {clubeSubTab === 'memorial' && (
+                    <MemorialSection
+                      nivelAcesso={nivelAcesso}
+                      isYuri={isYuri}
+                      loggedAssociado={loggedAssociado}
+                      memorial={store.memorial}
+                      homenagens={store.memorialHomenagens}
+                      campeoesHistoricos={store.campeoesHistoricos}
+                      campeonatoAtual={store.campeonatoAtual}
+                      onUpdateMemorial={handleUpdateMemorial}
+                      onAddHomenagem={handleAddMemorialHomenagem}
+                      onModerateHomenagem={handleModerateMemorialHomenagem}
                     />
                   )}
                 </div>
@@ -2336,6 +2875,7 @@ export default function App() {
         nivelAcesso={nivelAcesso}
         currentUserId={loggedAssociado?.id}
         campeonatoAtualRotulo={`${store.campeonatoAtual.rotuloEdicao} (${store.campeonatoAtual.tema})`}
+        campeoesHistoricos={store.campeoesHistoricos}
         onUpdateAssociado={(id, patch) =>
           commitStore(
             (prev) => ({
@@ -2387,6 +2927,14 @@ export default function App() {
         }}
         onOpenSql={() => setSqlModalOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenMemorial={
+          nivelAcesso !== 'convidado'
+            ? () => {
+                setClubeSubTab('memorial');
+                setActiveTab('clube');
+              }
+            : undefined
+        }
         onOpenCopaFacil={isDiretoriaAtiva ? () => setCopaFacilOpen(true) : undefined}
         onTriggerPWAInstall={handleTriggerPWA}
         pwaInstalled={pwaInstalled}

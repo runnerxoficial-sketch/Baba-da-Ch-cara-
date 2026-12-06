@@ -1,8 +1,11 @@
-import { ChangeEvent, useState } from 'react';
-import { Award, Camera, CheckCircle2, Phone, Shield, Star, User, X } from 'lucide-react';
-import { Associado, NivelAcesso, TimeCampeonato } from '../types/club';
+import { ChangeEvent, useMemo, useState } from 'react';
+import { Award, Camera, CheckCircle2, Phone, Shield, Star, Trophy, User, X } from 'lucide-react';
+import { Associado, CampeaoHistorico, NivelAcesso, TimeCampeonato } from '../types/club';
 import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
-import { EstatisticaJogador } from '../utils/tournamentEngine';
+import {
+  calcularTitulosEParticipacoesJogador,
+  EstatisticaJogador,
+} from '../utils/tournamentEngine';
 
 interface AssociadoPerfilModalProps {
   associado: Associado | null;
@@ -12,6 +15,7 @@ interface AssociadoPerfilModalProps {
   nivelAcesso: NivelAcesso;
   currentUserId?: string;
   campeonatoAtualRotulo: string;
+  campeoesHistoricos?: CampeaoHistorico[];
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
 }
 
@@ -52,6 +56,7 @@ export function AssociadoPerfilModal({
   nivelAcesso,
   currentUserId,
   campeonatoAtualRotulo,
+  campeoesHistoricos = [],
   onUpdateAssociado,
 }: AssociadoPerfilModalProps) {
   const [apelido, setApelido] = useState(associado?.apelido || '');
@@ -59,6 +64,15 @@ export function AssociadoPerfilModal({
   const [telefoneDraft, setTelefoneDraft] = useState(associado?.telefone || '');
   const [editOpen, setEditOpen] = useState(false);
   const [photoMsg, setPhotoMsg] = useState('');
+
+  const historicoAtleta = useMemo(() => {
+    if (!associado) return null;
+    return calcularTitulosEParticipacoesJogador(associado, campeoesHistoricos, {
+      rotuloEdicao: campeonatoAtualRotulo,
+      tema: '',
+      participou: Boolean(time),
+    });
+  }, [associado, campeoesHistoricos, campeonatoAtualRotulo, time]);
 
   if (!associado) return null;
 
@@ -266,11 +280,56 @@ export function AssociadoPerfilModal({
             </div>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 flex items-center gap-2.5 text-xs">
-            <Award className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
-            <span className="text-slate-700 dark:text-slate-300">
-              Campeonatos vinculados: <strong>{time ? campeonatoAtualRotulo : 'Baba Semanal'}</strong>
-            </span>
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                <span className="font-bold text-slate-900 dark:text-white">
+                  Títulos &amp; Edições Disputadas
+                </span>
+              </div>
+              <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] text-[11px] font-extrabold tabular-nums">
+                {historicoAtleta?.totalTitulos ?? 0} título(s)
+              </span>
+            </div>
+
+            {historicoAtleta && historicoAtleta.titulos.length > 0 ? (
+              <div className="space-y-1.5">
+                {historicoAtleta.titulos.map((t) => (
+                  <div
+                    key={t.campeaoId}
+                    className="px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">
+                        {t.rotuloEdicao} — {t.nomeTimeCampeao}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {t.temaCampeonato}
+                        {t.ehCapitao ? ' · Capitão' : ''}
+                        {t.ehGoleiro ? ' · Goleiro' : ''}
+                      </p>
+                    </div>
+                    {t.confirmar && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                        Confirmar
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Nenhum título histórico cadastrado para este atleta até o momento.
+              </p>
+            )}
+
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              Campeonato atual: <strong>{time ? campeonatoAtualRotulo : 'Baba Semanal'}</strong>
+              {historicoAtleta && historicoAtleta.edicoesDisputadas.length > 0
+                ? ` · Edições registradas: ${historicoAtleta.edicoesDisputadas.join(', ')}`
+                : ''}
+            </p>
           </div>
 
           {isDirecao && (associado.status === 'pendente' || associado.aprovado === false) && (

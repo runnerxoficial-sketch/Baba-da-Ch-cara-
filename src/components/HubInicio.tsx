@@ -738,15 +738,13 @@ export function HubInicio({
               <Wallet className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
               <span>PIX &amp; Mensalidade ({competenciaAtiva?.mesAno || 'Mês Atual'})</span>
             </h3>
-            {nivelAcesso === 'direcao' && (
-              <button
-                type="button"
-                onClick={() => onNavigate('pagamentos')}
-                className="text-xs font-semibold text-[#65A30D] dark:text-[#A3E635] hover:underline cursor-pointer"
-              >
-                Lista de Pagamentos →
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('pagamentos')}
+              className="text-xs font-semibold text-[#65A30D] dark:text-[#A3E635] hover:underline cursor-pointer"
+            >
+              Financeiro &amp; Caixa →
+            </button>
           </div>
           <div className="flex items-baseline justify-between">
             <span className="font-display text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">

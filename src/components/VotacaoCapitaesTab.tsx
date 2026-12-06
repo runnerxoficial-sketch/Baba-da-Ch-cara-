@@ -40,6 +40,7 @@ import {
 } from '../utils/phoneAuth';
 import {
   calcularResultadoSelecaoLivre,
+  getJogadoresQueAtuaramNaRodada,
   obterPlacarEfetivoJogo,
 } from '../utils/tournamentEngine';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
@@ -52,7 +53,8 @@ export interface StandaloneVoterContext {
   token: string;
   eleitorId: string;
   nome: string;
-  tipo: 'capitao' | 'presidente' | 'associado' | 'convidado';
+  tipo: 'capitao' | 'presidente' | 'convidado';
+  ehAssociado?: boolean;
   associadoId?: string;
 }
 
@@ -216,7 +218,7 @@ export function VotacaoCapitaesTab({
       associadoId: string;
       nome: string;
       subtitulo: string;
-      tipo: 'capitao' | 'presidente' | 'associado';
+      tipo: 'capitao' | 'presidente' | 'convidado';
       timeId: string;
       isPresidente?: boolean;
       isCapitao?: boolean;
@@ -244,7 +246,6 @@ export function VotacaoCapitaesTab({
 
     for (const ex of roundExtras) {
       if (
-        ex.tipo === 'associado' &&
         ex.associadoId &&
         !captainIdSet.has(ex.associadoId) &&
         ex.associadoId !== PRESIDENTE_ID
@@ -255,8 +256,8 @@ export function VotacaoCapitaesTab({
             eleitorId: ex.id,
             associadoId: assoc.id,
             nome: assoc.apelido || assoc.nome,
-            subtitulo: 'Associado convidado a votar',
-            tipo: 'associado',
+            subtitulo: 'Convidado • só melhor jogador',
+            tipo: 'convidado',
             timeId: assoc.timeId || '',
           });
         }
@@ -269,11 +270,13 @@ export function VotacaoCapitaesTab({
   // Identificação automática quando usuário logado é um dos eleitores da rodada
   const autoLoggedVoter = useMemo(() => {
     if (standaloneVoter) {
+      const normalizedTipo =
+        (standaloneVoter.tipo as string) === 'associado' ? 'convidado' : standaloneVoter.tipo;
       return {
         eleitorId: standaloneVoter.eleitorId,
         associadoId: standaloneVoter.associadoId || standaloneVoter.eleitorId,
         nome: standaloneVoter.nome,
-        tipo: standaloneVoter.tipo,
+        tipo: normalizedTipo,
         timeId: standaloneVoter.associadoId
           ? associadoMap.get(standaloneVoter.associadoId)?.timeId || ''
           : '',
@@ -380,17 +383,25 @@ export function VotacaoCapitaesTab({
     );
   }, [roundVotes, activeVoter]);
 
+  const isGuestVoter =
+    activeVoter?.tipo === 'convidado' || (activeVoter?.tipo as string | undefined) === 'associado';
+
+  const [guestSearch, setGuestSearch] = useState('');
+
   // Carrega voto prévio ao trocar rodada/eleitor
   useEffect(() => {
     setSubmitError('');
     setSubmitMessage('');
     if (existingVoteForActiveVoter) {
       setGoleiroId(existingVoteForActiveVoter.goleiroId || null);
+      const rawLinhaIds = Array.isArray(existingVoteForActiveVoter.linhaIds)
+        ? existingVoteForActiveVoter.linhaIds
+        : [];
       const items: LinhaEscalacaoItem[] =
         existingVoteForActiveVoter.linhaEscalacao &&
         existingVoteForActiveVoter.linhaEscalacao.length > 0
           ? existingVoteForActiveVoter.linhaEscalacao
-          : existingVoteForActiveVoter.linhaIds.slice(0, 6).map((id, idx) => ({
+          : rawLinhaIds.slice(0, 6).map((id, idx) => ({
               associadoId: id,
               zona: idx < 2 ? 'ZAG' : idx < 4 ? 'MEI' : 'ATA',
             }));
@@ -414,6 +425,37 @@ export function VotacaoCapitaesTab({
         }),
     [associados, fiveTeamIds]
   );
+
+  const jogadoresDoDia = useMemo(
+    () =>
+      getJogadoresQueAtuaramNaRodada({
+        rodada: activeRodada,
+        jogos,
+        sumulas,
+        eventos,
+        associados,
+        times,
+      }),
+    [activeRodada, jogos, sumulas, eventos, associados, times]
+  );
+
+  const filteredGuestPlayers = useMemo(() => {
+    const q = guestSearch.trim().toLowerCase();
+    return jogadoresDoDia.jogadores.filter((p) => {
+      if (!q) return true;
+      const apelido = (p.apelido || p.nome).toLowerCase();
+      const teamName = (teamMap.get(p.timeId || '')?.nomeTime || '').toLowerCase();
+      const teamSigla = (teamMap.get(p.timeId || '')?.sigla || '').toLowerCase();
+      const num = String(p.numeroCamisa ?? '');
+      return (
+        apelido.includes(q) ||
+        p.nome.toLowerCase().includes(q) ||
+        teamName.includes(q) ||
+        teamSigla.includes(q) ||
+        num.includes(q)
+      );
+    });
+  }, [jogadoresDoDia.jogadores, guestSearch, teamMap]);
 
   const filteredBenchPlayers = useMemo(() => {
     const q = benchSearch.trim().toLowerCase();
@@ -562,6 +604,42 @@ export function VotacaoCapitaesTab({
       setSubmitError('A votação desta rodada está encerrada.');
       return;
     }
+
+    if (isGuestVoter) {
+      if (!melhorJogadorId) {
+        setSubmitError('Toque em um jogador da lista para escolher o Melhor Jogador do dia.');
+        return;
+      }
+      if (jogadoresDoDia.ids.length > 0 && !jogadoresDoDia.ids.includes(melhorJogadorId)) {
+        setSubmitError('Escolha um jogador que atuou nesta rodada.');
+        return;
+      }
+
+      const votoConvidado: VotoCapitaoRodada = {
+        id: `voto-sel-r${activeRodada}-${activeVoter.eleitorId}`,
+        rodada: activeRodada,
+        capitaoAssociadoId: activeVoter.associadoId || activeVoter.eleitorId,
+        eleitorId: activeVoter.eleitorId,
+        eleitorNome: activeVoter.nome,
+        eleitorTipo: 'convidado',
+        timeId: activeVoter.timeId || '',
+        melhorJogadorId,
+        enviadoEm: new Date().toISOString(),
+      };
+
+      onSubmitVotoCapitao(votoConvidado);
+      const horaAgora = new Date(votoConvidado.enviadoEm).toLocaleTimeString('pt-BR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      setSubmitMessage(
+        isStandalone
+          ? `Voto no Melhor Jogador registrado (${horaAgora})! Você pode alterar por este mesmo link até o fim do prazo.`
+          : `Voto no Melhor Jogador registrado (${horaAgora})!`
+      );
+      return;
+    }
+
     if (!goleiroId || linhaEscalacao.length !== 6 || selectedPlayerSet.size !== 7) {
       setSubmitError('Escale exatamente 1 Goleiro e 6 Jogadores de Linha únicos no campinho.');
       return;
@@ -579,7 +657,7 @@ export function VotacaoCapitaesTab({
       capitaoAssociadoId: activeVoter.associadoId || activeVoter.eleitorId,
       eleitorId: activeVoter.eleitorId,
       eleitorNome: activeVoter.nome,
-      eleitorTipo: activeVoter.tipo,
+      eleitorTipo: activeVoter.tipo === 'presidente' ? 'presidente' : 'capitao',
       timeId: activeVoter.timeId || '',
       melhorJogadorId,
       goleiroId,
@@ -681,9 +759,19 @@ export function VotacaoCapitaesTab({
     }
   };
 
-  const buildWhatsAppShareUrl = (nome: string, telefone: string | undefined, url: string, isReminder: boolean) => {
+  const buildWhatsAppShareUrl = (
+    nome: string,
+    telefone: string | undefined,
+    url: string,
+    isReminder: boolean,
+    isGuest = false
+  ) => {
     const cleanPhone = normalizarCelular(telefone || '');
-    const msg = isReminder
+    const msg = isGuest
+      ? isReminder
+        ? `Fala ${nome}! Você foi convidado para escolher o melhor jogador do dia na ${activeRodada}ª Rodada do Baba da Chácara. Vote direto por este link: ${url}`
+        : `Fala ${nome}! Você foi convidado para escolher o melhor jogador do dia na ${activeRodada}ª Rodada do Baba da Chácara. Acesse seu link individual (sem login): ${url}`
+      : isReminder
       ? `Fala ${nome}! Ainda falta o seu voto na Seleção da ${activeRodada}ª Rodada do Baba da Chácara. Vote direto por este link: ${url}`
       : `Fala ${nome}! Segue seu link individual (sem login) para votar na Seleção da ${activeRodada}ª Rodada do Baba da Chácara: ${url}`;
     const encoded = encodeURIComponent(msg);
@@ -705,9 +793,8 @@ export function VotacaoCapitaesTab({
   const revealForDisplay: RevelacaoRodada | null = useMemo(() => {
     if (currentReveal?.revelada) return currentReveal;
     if (
-      resultadoLivre.goleiroId &&
-      resultadoLivre.linhaIds.length === 6 &&
-      resultadoLivre.melhorJogadorId
+      resultadoLivre.melhorJogadorId ||
+      (resultadoLivre.goleiroId && resultadoLivre.linhaIds.length === 6)
     ) {
       return {
         rodada: activeRodada,
@@ -828,6 +915,229 @@ export function VotacaoCapitaesTab({
       </div>
     );
   };
+
+  // Tela dedicada e enxuta para CONVIDADO por link individual (somente nome, prazo e lista de jogadores do dia)
+  if (isStandalone && isGuestVoter && activeVoter) {
+    const selectedPlayer = melhorJogadorId ? associadoMap.get(melhorJogadorId) ?? null : null;
+    const selectedPlayerTeam = selectedPlayer?.timeId
+      ? teamMap.get(selectedPlayer.timeId)
+      : undefined;
+
+    return (
+      <div className="space-y-4">
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="space-y-1">
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[11px] font-extrabold inline-flex items-center gap-1">
+              <Star className="w-3 h-3 fill-current" />
+              <span>Convidado · {activeRodada}ª Rodada</span>
+            </span>
+            <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+              {activeVoter.nome}
+            </h2>
+            <p className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200">
+              Você foi convidado para escolher o melhor jogador do dia.
+            </p>
+          </div>
+
+          <VotacaoPrazoControls
+            titulo={`Prazo da ${activeRodada}ª Rodada`}
+            prazo={currentPrazo}
+            canEdit={false}
+            canSeeVoteCount={false}
+            voteCount={0}
+            onChangePrazo={() => {}}
+          />
+        </div>
+
+        {!statusPrazo.aberta ? (
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-5 text-center space-y-1">
+              <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                Votação encerrada nesta rodada
+              </p>
+              {existingVoteForActiveVoter?.melhorJogadorId && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Seu voto registrado:{' '}
+                  <strong className="text-[#65A30D] dark:text-[#A3E635]">
+                    {associadoMap.get(existingVoteForActiveVoter.melhorJogadorId)?.apelido ||
+                      associadoMap.get(existingVoteForActiveVoter.melhorJogadorId)?.nome ||
+                      'Atleta'}
+                  </strong>
+                </p>
+              )}
+            </div>
+            {canCurrentUserSeeResult && revealForDisplay && (
+              <SelecaoRodadaSvg
+                rodada={activeRodada}
+                jogadores={[]}
+                revelacao={revealForDisplay}
+                associados={associados}
+                times={times}
+                isYuri={false}
+              />
+            )}
+          </div>
+        ) : (
+          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+            {existingVoteForActiveVoter && (
+              <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                  <span className="font-semibold text-slate-900 dark:text-white truncate">
+                    Seu voto atual:{' '}
+                    <strong>
+                      {associadoMap.get(existingVoteForActiveVoter.melhorJogadorId)?.apelido ||
+                        associadoMap.get(existingVoteForActiveVoter.melhorJogadorId)?.nome ||
+                        'Selecionado'}
+                    </strong>
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono text-[#65A30D] dark:text-[#A3E635] shrink-0">
+                  {new Date(existingVoteForActiveVoter.enviadoEm).toLocaleTimeString('pt-BR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </div>
+            )}
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={guestSearch}
+                onChange={(e) => setGuestSearch(e.target.value)}
+                placeholder="Buscar jogador por apelido, nome ou time..."
+                className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
+            {!jogadoresDoDia.usouEscalacaoRegistrada && jogadoresDoDia.jogadores.length > 0 && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Listando os atletas dos times que entram em campo nesta {activeRodada}ª Rodada.
+              </p>
+            )}
+
+            {filteredGuestPlayers.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-xl border border-dashed border-slate-200 dark:border-emerald-900/50">
+                Nenhum jogador encontrado com esse filtro na {activeRodada}ª Rodada.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[520px] overflow-y-auto pr-1">
+                {filteredGuestPlayers.map((p) => {
+                  const team = p.timeId ? teamMap.get(p.timeId) : undefined;
+                  const isSelected = melhorJogadorId === p.id;
+                  const displayName = p.apelido || p.nome;
+                  const initials = displayName
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((part) => part[0]?.toUpperCase() || '')
+                    .join('');
+
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setMelhorJogadorId(p.id);
+                        setSubmitError('');
+                        setSubmitMessage('');
+                      }}
+                      className={`p-3 rounded-2xl border-2 text-left flex items-center justify-between gap-3 transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-amber-400/15 border-amber-400 shadow-sm'
+                          : 'bg-slate-50 dark:bg-[#071716]/75 border-slate-200 dark:border-emerald-900/50 hover:border-[#A3E635]/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {p.fotoDataUrl ? (
+                          <img
+                            src={p.fotoDataUrl}
+                            alt={displayName}
+                            className="w-11 h-11 rounded-full object-cover shrink-0 border-2"
+                            style={{ borderColor: team?.corPrimaria || '#A3E635' }}
+                          />
+                        ) : (
+                          <span
+                            className="w-11 h-11 rounded-full bg-[#112E2B] text-white font-display text-xs font-extrabold flex items-center justify-center shrink-0 border-2"
+                            style={{ borderColor: team?.corPrimaria || '#A3E635' }}
+                          >
+                            {initials || String(p.numeroCamisa ?? 0).padStart(2, '0')}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {displayName}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: team?.corPrimaria || '#A3E635' }}
+                            />
+                            <span className="truncate">{team?.nomeTime || 'Baba da Chácara'}</span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-400'
+                        }`}
+                      >
+                        <Star className={`w-4 h-4 ${isSelected ? 'fill-slate-950' : ''}`} />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {submitError && (
+              <p className="text-xs font-semibold text-red-500">{submitError}</p>
+            )}
+            {submitMessage && (
+              <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-900 dark:text-[#A3E635] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{submitMessage}</span>
+              </div>
+            )}
+
+            <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                {selectedPlayer ? (
+                  <span>
+                    Selecionado:{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {selectedPlayer.apelido || selectedPlayer.nome}
+                    </strong>
+                    {selectedPlayerTeam ? ` (${selectedPlayerTeam.nomeTime})` : ''}
+                  </span>
+                ) : (
+                  <span>Toque em um jogador da lista acima.</span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={!melhorJogadorId}
+                onClick={handleSubmitVote}
+                className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-45 text-[#071716] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0"
+              >
+                <Star className="w-4 h-4 fill-[#071716]" />
+                <span>
+                  {existingVoteForActiveVoter
+                    ? 'Alterar voto no melhor jogador'
+                    : 'Votar no melhor jogador'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -1173,8 +1483,119 @@ export function VotacaoCapitaesTab({
             )
           )}
 
-          {/* Campinho Livre + Bancada */}
-          {activeVoter && statusPrazo.aberta && (!isYuri || isStandalone || showPresidentBallot) && (
+          {/* Se o eleitor ativo dentro do app for Convidado, mostra APENAS lista de Melhor Jogador (sem campinho) */}
+          {activeVoter && statusPrazo.aberta && isGuestVoter && (
+            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div>
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[10px] font-extrabold inline-flex items-center gap-1">
+                  <Star className="w-3 h-3 fill-current" />
+                  <span>Convidado • só melhor jogador</span>
+                </span>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white mt-1">
+                  Você foi convidado para escolher o melhor jogador do dia.
+                </h3>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={guestSearch}
+                  onChange={(e) => setGuestSearch(e.target.value)}
+                  placeholder="Buscar jogador por apelido, nome ou time..."
+                  className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[460px] overflow-y-auto pr-1">
+                {filteredGuestPlayers.map((p) => {
+                  const team = p.timeId ? teamMap.get(p.timeId) : undefined;
+                  const isSelected = melhorJogadorId === p.id;
+                  const displayName = p.apelido || p.nome;
+                  const initials = displayName
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((part) => part[0]?.toUpperCase() || '')
+                    .join('');
+
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setMelhorJogadorId(p.id);
+                        setSubmitError('');
+                        setSubmitMessage('');
+                      }}
+                      className={`p-3 rounded-2xl border-2 text-left flex items-center justify-between gap-2.5 cursor-pointer ${
+                        isSelected
+                          ? 'bg-amber-400/15 border-amber-400'
+                          : 'bg-slate-50 dark:bg-[#071716]/75 border-slate-200 dark:border-emerald-900/50 hover:border-[#A3E635]/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {p.fotoDataUrl ? (
+                          <img
+                            src={p.fotoDataUrl}
+                            alt={displayName}
+                            className="w-10 h-10 rounded-full object-cover shrink-0 border-2"
+                            style={{ borderColor: team?.corPrimaria || '#A3E635' }}
+                          />
+                        ) : (
+                          <span
+                            className="w-10 h-10 rounded-full bg-[#112E2B] text-white font-display text-xs font-extrabold flex items-center justify-center shrink-0 border-2"
+                            style={{ borderColor: team?.corPrimaria || '#A3E635' }}
+                          >
+                            {initials || String(p.numeroCamisa ?? 0).padStart(2, '0')}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {displayName}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {team?.nomeTime || 'Baba da Chácara'}
+                          </p>
+                        </div>
+                      </div>
+                      <Star
+                        className={`w-4 h-4 shrink-0 ${
+                          isSelected ? 'text-amber-400 fill-amber-400' : 'text-slate-400'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {submitError && <p className="text-xs font-semibold text-red-500">{submitError}</p>}
+              {submitMessage && (
+                <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-900 dark:text-[#A3E635] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{submitMessage}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={!melhorJogadorId}
+                  onClick={handleSubmitVote}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-45 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Star className="w-4 h-4 fill-[#071716]" />
+                  <span>
+                    {existingVoteForActiveVoter
+                      ? 'Alterar voto no melhor jogador'
+                      : 'Votar no melhor jogador'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Campinho Livre + Bancada (APENAS para Capitães e Presidente) */}
+          {activeVoter && statusPrazo.aberta && !isGuestVoter && (!isYuri || isStandalone || showPresidentBallot) && (
             <div ref={ballotSectionRef} className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
               {/* Coluna Esquerda: Campinho Formação Livre (1 GOL + 6 Linha + ★) */}
               <div className="xl:col-span-6 space-y-4">
@@ -1507,7 +1928,7 @@ export function VotacaoCapitaesTab({
                     className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    <span>Convidar eleitor</span>
+                    <span>Convidar eleitor (só melhor jogador)</span>
                   </button>
 
                   <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer">
@@ -1609,12 +2030,12 @@ export function VotacaoCapitaesTab({
                               {isPresidente && (
                                 <span className="px-1.5 py-0.5 rounded bg-[#A3E635]/25 text-[#65A30D] dark:text-[#A3E635] text-[9px] font-extrabold inline-flex items-center gap-0.5">
                                   <Crown className="w-2.5 h-2.5" />
-                                  <span>Presidente</span>
+                                  <span>Presidente • time + melhor jogador</span>
                                 </span>
                               )}
                               {isCapitao && (
                                 <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[9px] font-bold">
-                                  Capitão • obrigatório
+                                  Capitão • time + melhor jogador
                                 </span>
                               )}
                             </div>
@@ -1673,7 +2094,8 @@ export function VotacaoCapitaesTab({
                                   cap.apelido || cap.nome,
                                   cap.telefone,
                                   voterUrl,
-                                  !voto
+                                  !voto,
+                                  false
                                 )}
                                 target="_blank"
                                 rel="noopener noreferrer"
@@ -1694,19 +2116,23 @@ export function VotacaoCapitaesTab({
                                 associadoMap.get(voto.melhorJogadorId)?.nome ||
                                 '-'}
                             </p>
-                            <p>
-                              <strong>GOL:</strong>{' '}
-                              {associadoMap.get(voto.goleiroId)?.apelido ||
-                                associadoMap.get(voto.goleiroId)?.nome ||
-                                '-'}
-                            </p>
-                            <p className="line-clamp-2">
-                              <strong>Linha:</strong>{' '}
-                              {voto.linhaIds
-                                .map((id) => associadoMap.get(id)?.apelido || associadoMap.get(id)?.nome)
-                                .filter(Boolean)
-                                .join(', ')}
-                            </p>
+                            {voto.goleiroId && (
+                              <p>
+                                <strong>GOL:</strong>{' '}
+                                {associadoMap.get(voto.goleiroId)?.apelido ||
+                                  associadoMap.get(voto.goleiroId)?.nome ||
+                                  '-'}
+                              </p>
+                            )}
+                            {Array.isArray(voto.linhaIds) && voto.linhaIds.length > 0 && (
+                              <p className="line-clamp-2">
+                                <strong>Linha:</strong>{' '}
+                                {voto.linhaIds
+                                  .map((id) => associadoMap.get(id)?.apelido || associadoMap.get(id)?.nome)
+                                  .filter(Boolean)
+                                  .join(', ')}
+                              </p>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1715,15 +2141,15 @@ export function VotacaoCapitaesTab({
                 </div>
               </div>
 
-              {/* 2. Eleitores extras convidados por Yuri */}
+              {/* 2. Eleitores extras convidados por Yuri (votam somente no Melhor Jogador) */}
               <div className="space-y-2.5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Eleitores Convidados por Yuri ({roundExtras.length})
+                  Convidados por Yuri — Voto Só no Melhor Jogador ({roundExtras.length})
                 </p>
 
                 {roundExtras.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Nenhum eleitor extra adicionado nesta rodada. Clique em &quot;Convidar eleitor&quot; para liberar qualquer associado ou convidado externo por link.
+                    Nenhum convidado adicionado nesta rodada. Clique em &quot;Convidar eleitor (só melhor jogador)&quot; para liberar qualquer associado ou convidado externo por link.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
@@ -1748,14 +2174,8 @@ export function VotacaoCapitaesTab({
                                 <strong className="text-slate-900 dark:text-white truncate">
                                   {extra.nome}
                                 </strong>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                    extra.tipo === 'associado'
-                                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
-                                      : 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
-                                  }`}
-                                >
-                                  {extra.tipo === 'associado' ? 'Associado' : 'Convidado'}
+                                <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-600 dark:text-purple-300 text-[9px] font-bold">
+                                  Convidado • só melhor jogador
                                 </span>
                               </div>
                               <p
@@ -1810,7 +2230,8 @@ export function VotacaoCapitaesTab({
                                   extra.nome,
                                   extra.telefone,
                                   voterUrl,
-                                  !voto
+                                  !voto,
+                                  true
                                 )}
                                 target="_blank"
                                 rel="noopener noreferrer"
@@ -1830,21 +2251,8 @@ export function VotacaoCapitaesTab({
                                   associadoMap.get(voto.melhorJogadorId)?.nome ||
                                   '-'}
                               </p>
-                              <p>
-                                <strong>GOL:</strong>{' '}
-                                {associadoMap.get(voto.goleiroId)?.apelido ||
-                                  associadoMap.get(voto.goleiroId)?.nome ||
-                                  '-'}
-                              </p>
-                              <p className="line-clamp-2">
-                                <strong>Linha:</strong>{' '}
-                                {voto.linhaIds
-                                  .map(
-                                    (id) =>
-                                      associadoMap.get(id)?.apelido || associadoMap.get(id)?.nome
-                                  )
-                                  .filter(Boolean)
-                                  .join(', ')}
+                              <p className="text-[9px] text-slate-500 dark:text-slate-400">
+                                Voto exclusivo para Melhor Jogador
                               </p>
                             </div>
                           )}
@@ -2003,7 +2411,7 @@ export function VotacaoCapitaesTab({
                   Convidar Eleitor — {activeRodada}ª Rodada
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Escolha qualquer associado (mesmo fora do campeonato) ou um convidado externo.
+                  Convidados (associados ou externos) votam <strong>somente no melhor jogador do dia</strong>.
                 </p>
               </div>
               <button
@@ -2093,7 +2501,8 @@ export function VotacaoCapitaesTab({
                               onClick={() => {
                                 onAddEleitorExtra({
                                   rodada: activeRodada,
-                                  tipo: 'associado',
+                                  tipo: 'convidado',
+                                  ehAssociado: true,
                                   associadoId: a.id,
                                   nome: a.apelido || a.nome,
                                   telefone: a.telefone || undefined,
@@ -2101,7 +2510,7 @@ export function VotacaoCapitaesTab({
                               }}
                               className="min-h-[34px] px-3 py-1 rounded-lg bg-[#A3E635] text-[#071716] text-[11px] font-extrabold shrink-0 cursor-pointer"
                             >
-                              Adicionar
+                              Convidar (só melhor)
                             </button>
                           )}
                         </div>
@@ -2117,6 +2526,7 @@ export function VotacaoCapitaesTab({
                     onAddEleitorExtra({
                       rodada: activeRodada,
                       tipo: 'convidado',
+                      ehAssociado: false,
                       nome: guestName.trim(),
                       telefone: normalizarCelular(guestPhone) || undefined,
                     });
