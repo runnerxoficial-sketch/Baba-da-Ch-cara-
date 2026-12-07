@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowLeft,
+  Ban,
   Check,
   CheckCircle2,
   Clock,
@@ -32,6 +34,7 @@ import {
   SumulaJogo,
   TimeCampeonato,
   VotacaoPrazoConfig,
+  VotoAnulacaoRegistro,
   VotoCapitaoRodada,
   ZonaCampo,
 } from '../types/club';
@@ -45,11 +48,13 @@ import {
 import {
   calcularResultadoSelecaoLivre,
   getJogadoresQueAtuaramNaRodada,
+  getRodadasCampeonato,
   obterPlacarEfetivoJogo,
 } from '../utils/tournamentEngine';
 import {
   checkVoteExistsOnServerByToken,
   SubmitVoteFirestoreResult,
+  SyncEleitoresResult,
 } from '../services/firestoreSync';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
 import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoControls';
@@ -64,6 +69,9 @@ export interface StandaloneVoterContext {
   tipo: 'capitao' | 'presidente' | 'convidado';
   ehAssociado?: boolean;
   associadoId?: string;
+  aberta?: boolean;
+  encerraEm?: string | null;
+  jogadoresDoDiaIds?: string[];
 }
 
 export interface VotosSelecaoSyncStatus {
@@ -79,6 +87,9 @@ interface VotacaoCapitaesTabProps {
   isYuri: boolean;
   isFirebaseAdmin?: boolean;
   votosSelecaoSyncStatus?: VotosSelecaoSyncStatus;
+  syncedEleitorTokens?: string[];
+  eleitoresSyncStatus?: SyncEleitoresResult | null;
+  anulacoesVoto?: VotoAnulacaoRegistro[];
   times: TimeCampeonato[];
   jogos: Jogo[];
   associados: Associado[];
@@ -96,10 +107,17 @@ interface VotacaoCapitaesTabProps {
     token: string
   ) => Promise<SubmitVoteFirestoreResult>;
   onRefreshVotos?: () => Promise<void>;
+  onSyncEleitoresAgora?: () => Promise<SyncEleitoresResult>;
+  onOpenDiagnostico?: () => void;
   onConnectDirecao?: () => Promise<void>;
   onUpdateSelecaoPrazo: (rodada: number, next: VotacaoPrazoConfig) => void;
   onAddEleitorExtra: (extra: Omit<EleitorExtraRodada, 'id' | 'token' | 'criadoEm'>) => void;
   onRemoveEleitorExtra: (extraId: string, deleteVote: boolean) => void;
+  onAnnulVotoCapitao?: (
+    voto: VotoCapitaoRodada,
+    token: string,
+    motivo: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onToggleMostrarVotosIndividuais: (rodada: number, show: boolean) => void;
   onRevealRodada: (revelacao: RevelacaoRodada) => void;
   onHideRevealRodada: (rodada: number) => void;
@@ -121,6 +139,9 @@ export function VotacaoCapitaesTab({
   isYuri,
   isFirebaseAdmin = false,
   votosSelecaoSyncStatus,
+  syncedEleitorTokens = [],
+  eleitoresSyncStatus = null,
+  anulacoesVoto = [],
   times,
   jogos,
   associados,
@@ -135,10 +156,13 @@ export function VotacaoCapitaesTab({
   standaloneVoter = null,
   onSubmitVotoCapitao,
   onRefreshVotos,
+  onSyncEleitoresAgora,
+  onOpenDiagnostico,
   onConnectDirecao,
   onUpdateSelecaoPrazo,
   onAddEleitorExtra,
   onRemoveEleitorExtra,
+  onAnnulVotoCapitao,
   onToggleMostrarVotosIndividuais,
   onRevealRodada,
   onHideRevealRodada,
@@ -146,7 +170,31 @@ export function VotacaoCapitaesTab({
   onOpenSelecaoOficial,
 }: VotacaoCapitaesTabProps) {
   const isStandalone = Boolean(standaloneVoter);
-  const [selectedRodada, setSelectedRodada] = useState<number>(standaloneVoter?.rodada || 1);
+  const availableRounds = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...getRodadasCampeonato(jogos),
+          ...Object.keys(selecaoPrazos)
+            .map(Number)
+            .filter((n) => Number.isFinite(n) && n >= 1),
+          ...eleitoresExtras.map((e) => e.rodada),
+          ...votosCapitaes.map((v) => v.rodada),
+          ...revelacoesRodada.map((r) => r.rodada),
+        ])
+      ).sort((a, b) => a - b),
+    [jogos, selecaoPrazos, eleitoresExtras, votosCapitaes, revelacoesRodada]
+  );
+
+  const [selectedRodada, setSelectedRodada] = useState<number>(
+    standaloneVoter?.rodada || availableRounds[0] || 1
+  );
+  useEffect(() => {
+    if (!standaloneVoter && availableRounds.length > 0 && !availableRounds.includes(selectedRodada)) {
+      setSelectedRodada(availableRounds[0]);
+    }
+  }, [availableRounds, selectedRodada, standaloneVoter]);
+
   const activeRodada = standaloneVoter ? standaloneVoter.rodada : selectedRodada;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -177,7 +225,7 @@ export function VotacaoCapitaesTab({
     [mandatoryCaptains]
   );
 
-  // Lista unificada de eleitores automáticos (5 Capitães + Presidente como UM único voto)
+  // Lista unificada de eleitores automáticos (Capitães primeiro -> Presidente por último, 1 único voto por pessoa)
   const automaticVoters = useMemo(() => {
     const list: Array<{
       eleitorId: string;
@@ -187,16 +235,6 @@ export function VotacaoCapitaesTab({
       isPresidente: boolean;
     }> = [];
 
-    if (!isPresidentCaptain && presidentAssoc) {
-      list.push({
-        eleitorId: `pres_${PRESIDENTE_ID}`,
-        associado: presidentAssoc,
-        time: presidentAssoc.timeId ? teamMap.get(presidentAssoc.timeId) : undefined,
-        isCapitao: false,
-        isPresidente: true,
-      });
-    }
-
     for (const item of mandatoryCaptains) {
       list.push({
         eleitorId: `cap_${item.associado.id}`,
@@ -204,6 +242,16 @@ export function VotacaoCapitaesTab({
         time: item.time,
         isCapitao: true,
         isPresidente: item.associado.id === PRESIDENTE_ID,
+      });
+    }
+
+    if (!isPresidentCaptain && presidentAssoc) {
+      list.push({
+        eleitorId: `pres_${PRESIDENTE_ID}`,
+        associado: presidentAssoc,
+        time: presidentAssoc.timeId ? teamMap.get(presidentAssoc.timeId) : undefined,
+        isCapitao: false,
+        isPresidente: true,
       });
     }
 
@@ -231,10 +279,20 @@ export function VotacaoCapitaesTab({
     [roundVotes]
   );
 
-  const currentPrazo: VotacaoPrazoConfig = selecaoPrazos[activeRodada] || {
+  const basePrazo: VotacaoPrazoConfig = selecaoPrazos[activeRodada] || {
     encerraEm: null,
     encerrada: false,
   };
+  const currentPrazo: VotacaoPrazoConfig = standaloneVoter
+    ? {
+        encerraEm:
+          standaloneVoter.encerraEm !== undefined
+            ? standaloneVoter.encerraEm
+            : basePrazo.encerraEm,
+        encerrada:
+          standaloneVoter.aberta === false ? true : Boolean(basePrazo.encerrada),
+      }
+    : basePrazo;
   const statusPrazo = getStatusPrazoVotacao(currentPrazo, nowMs);
 
   // Lista combinada de eleitores que podem acessar cédula via login no app
@@ -400,7 +458,7 @@ export function VotacaoCapitaesTab({
   const [isRefreshingVotes, setIsRefreshingVotes] = useState(false);
   const [connectingDirecao, setConnectingDirecao] = useState(false);
 
-  // Controles de Yuri (fechamento com pendentes, convidar eleitor, remover eleitor com voto, etc.)
+  // Controles de Yuri (fechamento com pendentes, convidar eleitor, anular voto, remover eleitor com voto, etc.)
   const [confirmClosePending, setConfirmClosePending] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [inviteTab, setInviteTab] = useState<'associado' | 'convidado'>('associado');
@@ -408,6 +466,15 @@ export function VotacaoCapitaesTab({
   const [guestName, setGuestName] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
   const [pendingRemoveExtra, setPendingRemoveExtra] = useState<EleitorExtraRodada | null>(null);
+  const [annulTarget, setAnnulTarget] = useState<{
+    voto: VotoCapitaoRodada;
+    token: string;
+    nome: string;
+  } | null>(null);
+  const [annulMotivo, setAnnulMotivo] = useState('');
+  const [annulError, setAnnulError] = useState('');
+  const [isAnnullingVote, setIsAnnullingVote] = useState(false);
+  const [isSyncingEleitores, setIsSyncingEleitores] = useState(false);
   const [copiedTokenKey, setCopiedTokenKey] = useState<string | null>(null);
   const [revealObsDraft, setRevealObsDraft] = useState('');
 
@@ -505,18 +572,31 @@ export function VotacaoCapitaesTab({
     [associados, fiveTeamIds]
   );
 
-  const jogadoresDoDia = useMemo(
-    () =>
-      getJogadoresQueAtuaramNaRodada({
-        rodada: activeRodada,
-        jogos,
-        sumulas,
-        eventos,
-        associados,
-        times,
-      }),
-    [activeRodada, jogos, sumulas, eventos, associados, times]
-  );
+  const jogadoresDoDia = useMemo(() => {
+    const base = getJogadoresQueAtuaramNaRodada({
+      rodada: activeRodada,
+      jogos,
+      sumulas,
+      eventos,
+      associados,
+      times,
+    });
+    const dbIds = standaloneVoter?.jogadoresDoDiaIds;
+    if (Array.isArray(dbIds) && dbIds.length > 0) {
+      const dbSet = new Set(dbIds);
+      const fromDb = associados
+        .filter((a) => dbSet.has(a.id))
+        .sort((a, b) => (a.apelido || a.nome).localeCompare(b.apelido || b.nome));
+      if (fromDb.length > 0) {
+        return {
+          ...base,
+          jogadores: fromDb,
+          ids: fromDb.map((a) => a.id),
+        };
+      }
+    }
+    return base;
+  }, [activeRodada, jogos, sumulas, eventos, associados, times, standaloneVoter?.jogadoresDoDiaIds]);
 
   const roundTeamsForGuest = useMemo(() => {
     const teamIdsFromGames = new Set<string>();
@@ -1098,11 +1178,27 @@ export function VotacaoCapitaesTab({
   const formatDateTimePtBr = (iso: string) => {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '';
-    return `${d.toLocaleDateString('pt-BR')} às ${d.toLocaleTimeString('pt-BR', {
+    return `${d.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+    })} às ${d.toLocaleTimeString('pt-BR', {
       hour: '2-digit',
       minute: '2-digit',
     })}`;
   };
+
+  const closedStatusMessage = useMemo(() => {
+    if (currentPrazo.encerraEm) {
+      const ms = Date.parse(currentPrazo.encerraEm);
+      if (!Number.isNaN(ms) && ms <= nowMs) {
+        return `Votação encerrada em ${formatDateTimePtBr(currentPrazo.encerraEm)}`;
+      }
+    }
+    if (standaloneVoter?.aberta === false && !currentPrazo.encerraEm) {
+      return 'Votação ainda não aberta pelo Presidente.';
+    }
+    return `Votação encerrada na ${activeRodada}ª Rodada`;
+  }, [currentPrazo.encerraEm, standaloneVoter?.aberta, nowMs, activeRodada]);
 
   const renderDefinitiveVotedBanner = (voto: VotoCapitaoRodada, title = 'Você já votou ✔') => {
     const chosenBest = voto.melhorJogadorId ? associadoMap.get(voto.melhorJogadorId) : null;
@@ -1411,13 +1507,13 @@ export function VotacaoCapitaesTab({
 
         {!statusPrazo.aberta ? (
           <div className="space-y-4">
-            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-5 text-center space-y-1">
+            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-5 text-center space-y-1.5">
               <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                Votação encerrada nesta rodada
+                {closedStatusMessage}
               </p>
               {existingVoteForActiveVoter && (
                 <p className="text-xs text-[#65A30D] dark:text-[#A3E635] font-semibold">
-                  Você já votou ✔ ({formatDateTimePtBr(existingVoteForActiveVoter.enviadoEm)})
+                  Você já votou ✔ em {formatDateTimePtBr(existingVoteForActiveVoter.enviadoEm)}
                 </p>
               )}
             </div>
@@ -1435,7 +1531,10 @@ export function VotacaoCapitaesTab({
         ) : pendingOfflineState?.rodada === activeRodada ? (
           renderPendingOfflineBanner()
         ) : existingVoteForActiveVoter ? (
-          renderDefinitiveVotedBanner(existingVoteForActiveVoter, submitMessage || 'Você já votou ✔')
+          renderDefinitiveVotedBanner(
+            existingVoteForActiveVoter,
+            `Você já votou ✔ em ${formatDateTimePtBr(existingVoteForActiveVoter.enviadoEm)}`
+          )
         ) : (
           renderGuestThreeStepBallot()
         )}
@@ -1521,7 +1620,7 @@ export function VotacaoCapitaesTab({
 
           {!isStandalone && (
             <div className="flex flex-wrap items-center gap-2">
-              {[1, 2, 3].map((r) => (
+              {availableRounds.map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -1642,6 +1741,20 @@ export function VotacaoCapitaesTab({
           </div>
         </div>
       </div>
+
+      {/* Aviso explícito quando link standalone do Capitão/Presidente estiver fechado ou vencido */}
+      {isStandalone && !isGuestVoter && !statusPrazo.aberta && (
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-5 text-center space-y-1.5">
+          <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+            {closedStatusMessage}
+          </p>
+          {existingVoteForActiveVoter && (
+            <p className="text-xs text-[#65A30D] dark:text-[#A3E635] font-semibold">
+              Você já votou ✔ em {formatDateTimePtBr(existingVoteForActiveVoter.enviadoEm)}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Resultado Final após encerramento (para não-eleitores ou link encerrado) */}
       {!statusPrazo.aberta && canCurrentUserSeeResult && revealForDisplay && (
@@ -1839,7 +1952,7 @@ export function VotacaoCapitaesTab({
                 existingVoteForActiveVoter &&
                 renderDefinitiveVotedBanner(
                   existingVoteForActiveVoter,
-                  submitMessage || 'Você já votou ✔'
+                  `Você já votou ✔ em ${formatDateTimePtBr(existingVoteForActiveVoter.enviadoEm)}`
                 )}
             </>
           )}
@@ -2198,6 +2311,27 @@ export function VotacaoCapitaesTab({
                     Math.floor((nowMs - votosSelecaoSyncStatus.lastUpdatedAtMs) / 1000)
                   )
                 : null;
+            const syncedSet = new Set(syncedEleitorTokens);
+            const roundExpectedTokens: string[] = [
+              ...automaticVoters.map((item) =>
+                getVoterToken(
+                  item.isCapitao ? `cap_${item.associado.id}` : `pres_${item.associado.id}`
+                )
+              ),
+              ...roundExtras.map((ex) => getVoterToken(ex.id, ex.token)),
+            ].filter((tok) => tok.length >= 12);
+            const syncedRoundCount = roundExpectedTokens.filter((tok) =>
+              syncedSet.has(tok)
+            ).length;
+            const roundAllSynced =
+              roundExpectedTokens.length > 0 && syncedRoundCount === roundExpectedTokens.length;
+            const lastSyncTimeLabel = eleitoresSyncStatus?.sincronizadoEm
+              ? new Date(eleitoresSyncStatus.sincronizadoEm).toLocaleTimeString('pt-BR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : null;
+            const roundAnulacoes = anulacoesVoto.filter((a) => a.rodada === activeRodada);
 
             return (
             <div className="bg-white dark:bg-[#0C2422] border-2 border-[#A3E635]/50 rounded-2xl p-4 sm:p-5 space-y-5">
@@ -2263,6 +2397,85 @@ export function VotacaoCapitaesTab({
                   )}
                 </div>
               ) : null}
+
+              {/* Barra Visível de Sincronização de Convites no Firestore + Diagnóstico */}
+              {isFirebaseAdmin && (
+                <div
+                  className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                    roundAllSynced && (!eleitoresSyncStatus || eleitoresSyncStatus.erros.length === 0)
+                      ? 'bg-[#A3E635]/10 border-[#A3E635]/40'
+                      : 'bg-amber-500/10 border-amber-500/40'
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                      {roundAllSynced ? (
+                        <CheckCircle2 className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
+                      <span>
+                        Convites sincronizados: {syncedRoundCount} de {totalVotersCount}{' '}
+                        {roundAllSynced ? '✔' : '⚠'}
+                        {lastSyncTimeLabel ? ` (última sincronização às ${lastSyncTimeLabel})` : ''}
+                      </span>
+                    </p>
+                    {eleitoresSyncStatus && eleitoresSyncStatus.erros.length > 0 && (
+                      <p className="text-[11px] text-red-500 font-semibold">
+                        Falha em {eleitoresSyncStatus.erros.length} convite(s):{' '}
+                        {eleitoresSyncStatus.erros.map((e) => e.nome || e.token).join(', ')} —{' '}
+                        {eleitoresSyncStatus.erros[0]?.motivo}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {onSyncEleitoresAgora && (
+                      <button
+                        type="button"
+                        disabled={isSyncingEleitores}
+                        onClick={async () => {
+                          setIsSyncingEleitores(true);
+                          try {
+                            await onSyncEleitoresAgora();
+                          } finally {
+                            setIsSyncingEleitores(false);
+                          }
+                        }}
+                        className="min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingEleitores ? 'animate-spin' : ''}`} />
+                        <span>
+                          {isSyncingEleitores ? 'Sincronizando...' : 'Sincronizar convites agora'}
+                        </span>
+                      </button>
+                    )}
+                    {onOpenDiagnostico && (
+                      <button
+                        type="button"
+                        onClick={onOpenDiagnostico}
+                        className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 border border-amber-400/50 text-xs font-bold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Activity className="w-3.5 h-3.5" />
+                        <span>Diagnóstico da votação</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!isFirebaseAdmin && onOpenDiagnostico && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onOpenDiagnostico}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 border border-amber-400/50 text-xs font-bold text-amber-700 dark:text-amber-300 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    <span>Diagnóstico da votação</span>
+                  </button>
+                </div>
+              )}
 
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -2401,10 +2614,10 @@ export function VotacaoCapitaesTab({
                 </div>
               )}
 
-              {/* 1. Eleitores Automáticos: Presidente + Capitães dos 5 Times (1 voto por pessoa) */}
+              {/* 1. Eleitores Automáticos: Capitães dos Times -> Presidente (1 voto por pessoa) */}
               <div className="space-y-2.5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Eleitores Automáticos — Capitães dos 5 Times & Presidência ({automaticVoters.length})
+                  Eleitores Automáticos — Capitães dos Times &amp; Presidência ({automaticVoters.length})
                 </p>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   {automaticVoters.map((voterItem) => {
@@ -2417,8 +2630,11 @@ export function VotacaoCapitaesTab({
                           (v.eleitorId === `cap_${PRESIDENTE_ID}` ||
                             v.eleitorId === `pres_${PRESIDENTE_ID}`))
                     );
-                    const token = isCapitao ? getVoterToken(`cap_${cap.id}`) : '';
-                    const voterUrl = token ? buildVoterLink(token) : '';
+                    const token = getVoterToken(
+                      isCapitao ? `cap_${cap.id}` : `pres_${cap.id}`
+                    );
+                    const isInviteSynced = Boolean(token && syncedSet.has(token));
+                    const voterUrl = isCapitao && token ? buildVoterLink(token) : '';
                     const key = `auto_${activeRodada}_${cap.id}`;
 
                     return (
@@ -2449,11 +2665,26 @@ export function VotacaoCapitaesTab({
                                 </span>
                               )}
                             </div>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                              {isCapitao && time
-                                ? time.nomeTime
-                                : 'Eleitor automático · 1 voto'}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {isCapitao && time
+                                  ? time.nomeTime
+                                  : 'Eleitor automático · 1 voto'}
+                              </p>
+                              {isFirebaseAdmin && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                    isInviteSynced
+                                      ? 'bg-emerald-500/15 text-[#65A30D] dark:text-[#A3E635]'
+                                      : 'bg-red-500/15 text-red-500'
+                                  }`}
+                                >
+                                  {isInviteSynced
+                                    ? 'Convite ativo ✔'
+                                    : 'Convite NÃO sincronizado ✖'}
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           <span
@@ -2462,9 +2693,7 @@ export function VotacaoCapitaesTab({
                             }`}
                           >
                             {voto ? (
-                              <>
-                                <span>✔ Votou · {formatDateTimePtBr(voto.enviadoEm)}</span>
-                              </>
+                              <span>✔ Votou · {formatDateTimePtBr(voto.enviadoEm)}</span>
                             ) : (
                               <>
                                 <Clock className="w-3 h-3" />
@@ -2474,22 +2703,20 @@ export function VotacaoCapitaesTab({
                           </span>
                         </div>
 
-                        {isPresidente ? (
-                          statusPrazo.aberta && !voto && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={openPresidentBallot}
-                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Crown className="w-3 h-3" />
-                                <span>Meu voto</span>
-                              </button>
-                            </div>
-                          )
-                        ) : (
-                          voterUrl && (
-                            <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isPresidente && statusPrazo.aberta && !voto && (
+                            <button
+                              type="button"
+                              onClick={openPresidentBallot}
+                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Crown className="w-3 h-3" />
+                              <span>Meu voto</span>
+                            </button>
+                          )}
+
+                          {!isPresidente && voterUrl && (
+                            <>
                               <button
                                 type="button"
                                 onClick={() => void copyLink(key, voterUrl)}
@@ -2518,9 +2745,28 @@ export function VotacaoCapitaesTab({
                                 <MessageCircle className="w-3 h-3" />
                                 <span>{voto ? 'Enviar pelo WhatsApp' : 'Lembrar pelo WhatsApp'}</span>
                               </a>
-                            </div>
-                          )
-                        )}
+                            </>
+                          )}
+
+                          {voto && onAnnulVotoCapitao && isFirebaseAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAnnulTarget({
+                                  voto,
+                                  token: token || voto.id,
+                                  nome: cap.apelido || cap.nome,
+                                });
+                                setAnnulMotivo('');
+                                setAnnulError('');
+                              }}
+                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-500 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Ban className="w-3 h-3" />
+                              <span>Anular voto</span>
+                            </button>
+                          )}
+                        </div>
 
                         {isFinalResultRevealed && showIndividualVotes && voto && (
                           <div className="pt-1.5 border-t border-slate-200 dark:border-emerald-900/40 text-[10px] space-y-0.5 text-slate-700 dark:text-slate-300">
@@ -2570,6 +2816,7 @@ export function VotacaoCapitaesTab({
                     {roundExtras.map((extra) => {
                       const voto = roundVotes.find((v) => v.eleitorId === extra.id);
                       const token = getVoterToken(extra.id, extra.token);
+                      const isInviteSynced = Boolean(token && syncedSet.has(token));
                       const voterUrl = buildVoterLink(token);
                       const key = `extra_${extra.id}`;
 
@@ -2592,15 +2839,30 @@ export function VotacaoCapitaesTab({
                                   Convidado • só melhor jogador
                                 </span>
                               </div>
-                              <p
-                                className={`text-[10px] font-bold mt-0.5 inline-flex items-center gap-1 ${
-                                  voto ? 'text-[#65A30D] dark:text-[#A3E635]' : 'text-amber-500'
-                                }`}
-                              >
-                                {voto
-                                  ? `✔ Votou · ${formatDateTimePtBr(voto.enviadoEm)}`
-                                  : '⏳ Pendente'}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                <p
+                                  className={`text-[10px] font-bold inline-flex items-center gap-1 ${
+                                    voto ? 'text-[#65A30D] dark:text-[#A3E635]' : 'text-amber-500'
+                                  }`}
+                                >
+                                  {voto
+                                    ? `✔ Votou · ${formatDateTimePtBr(voto.enviadoEm)}`
+                                    : '⏳ Pendente'}
+                                </p>
+                                {isFirebaseAdmin && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                      isInviteSynced
+                                        ? 'bg-emerald-500/15 text-[#65A30D] dark:text-[#A3E635]'
+                                        : 'bg-red-500/15 text-red-500'
+                                    }`}
+                                  >
+                                    {isInviteSynced
+                                      ? 'Convite ativo ✔'
+                                      : 'Convite NÃO sincronizado ✖'}
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
                             {statusPrazo.aberta && (
@@ -2621,38 +2883,59 @@ export function VotacaoCapitaesTab({
                             )}
                           </div>
 
-                          {voterUrl && (
-                            <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {voterUrl && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void copyLink(key, voterUrl)}
+                                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[10px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  {copiedTokenKey === key ? (
+                                    <Check className="w-3 h-3 text-[#65A30D] dark:text-[#A3E635]" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  <span>{copiedTokenKey === key ? 'Copiado!' : 'Copiar link'}</span>
+                                </button>
+
+                                <a
+                                  href={buildWhatsAppShareUrl(
+                                    extra.nome,
+                                    extra.telefone,
+                                    voterUrl,
+                                    !voto,
+                                    true
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                                >
+                                  <MessageCircle className="w-3 h-3" />
+                                  <span>{voto ? 'Enviar pelo WhatsApp' : 'Lembrar pelo WhatsApp'}</span>
+                                </a>
+                              </>
+                            )}
+
+                            {voto && onAnnulVotoCapitao && isFirebaseAdmin && (
                               <button
                                 type="button"
-                                onClick={() => void copyLink(key, voterUrl)}
-                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[10px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                                onClick={() => {
+                                  setAnnulTarget({
+                                    voto,
+                                    token: token || voto.id,
+                                    nome: extra.nome,
+                                  });
+                                  setAnnulMotivo('');
+                                  setAnnulError('');
+                                }}
+                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-500 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                               >
-                                {copiedTokenKey === key ? (
-                                  <Check className="w-3 h-3 text-[#65A30D] dark:text-[#A3E635]" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                                <span>{copiedTokenKey === key ? 'Copiado!' : 'Copiar link'}</span>
+                                <Ban className="w-3 h-3" />
+                                <span>Anular voto</span>
                               </button>
-
-                              <a
-                                href={buildWhatsAppShareUrl(
-                                  extra.nome,
-                                  extra.telefone,
-                                  voterUrl,
-                                  !voto,
-                                  true
-                                )}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1"
-                              >
-                                <MessageCircle className="w-3 h-3" />
-                                <span>{voto ? 'Enviar pelo WhatsApp' : 'Lembrar pelo WhatsApp'}</span>
-                              </a>
-                            </div>
-                          )}
+                            )}
+                          </div>
 
                           {isFinalResultRevealed && showIndividualVotes && voto && (
                             <div className="pt-1.5 border-t border-slate-200 dark:border-emerald-900/40 text-[10px] space-y-0.5 text-slate-700 dark:text-slate-300">
@@ -2673,6 +2956,34 @@ export function VotacaoCapitaesTab({
                   </div>
                 )}
               </div>
+
+              {roundAnulacoes.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 space-y-2 text-xs">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Registro de Votos Anulados — {activeRodada}ª Rodada ({roundAnulacoes.length})
+                  </p>
+                  <div className="space-y-1.5">
+                    {roundAnulacoes.map((a) => (
+                      <div
+                        key={a.id}
+                        className="px-3 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                      >
+                        <div>
+                          <strong className="text-slate-900 dark:text-white">
+                            {a.eleitorNome}
+                          </strong>{' '}
+                          <span className="text-slate-500 dark:text-slate-400">
+                            · Motivo: {a.motivo}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
+                          Por {a.anuladoPorNome} em {formatDateTimePtBr(a.anuladoEm)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Confirmação ao remover eleitor que já votou */}
               {pendingRemoveExtra && (
@@ -3068,6 +3379,90 @@ export function VotacaoCapitaesTab({
                   </button>
                 </form>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal de Anulação de Voto (Presidente + Motivo obrigatório) */}
+      {annulTarget && isYuri && (
+        <div
+          className="fixed inset-0 z-[92] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white dark:bg-[#0C2422] border border-red-500/40 rounded-t-3xl sm:rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="space-y-1">
+              <span className="px-2.5 py-0.5 rounded-full bg-red-500/15 text-red-500 text-[10px] font-extrabold">
+                Anular Voto no Servidor
+              </span>
+              <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white">
+                Anular voto de {annulTarget.nome}?
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                O voto será removido definitivamente de <code>votos_selecao</code>, ficará registrado no histórico com o motivo informado e o eleitor voltará a poder votar pelo mesmo link.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Motivo da anulação *
+              </label>
+              <input
+                type="text"
+                value={annulMotivo}
+                onChange={(e) => {
+                  setAnnulMotivo(e.target.value);
+                  setAnnulError('');
+                }}
+                placeholder="Ex.: Eleitor solicitou correção por escolha acidental"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
+            {annulError && (
+              <p className="text-xs font-semibold text-red-500">{annulError}</p>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                disabled={isAnnullingVote}
+                onClick={() => setAnnulTarget(null)}
+                className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isAnnullingVote || !onAnnulVotoCapitao}
+                onClick={async () => {
+                  if (annulMotivo.trim().length < 3) {
+                    setAnnulError('Informe um motivo com pelo menos 3 caracteres.');
+                    return;
+                  }
+                  if (!onAnnulVotoCapitao) return;
+                  setIsAnnullingVote(true);
+                  setAnnulError('');
+                  try {
+                    const res = await onAnnulVotoCapitao(
+                      annulTarget.voto,
+                      annulTarget.token,
+                      annulMotivo.trim()
+                    );
+                    if (res.ok) {
+                      setAnnulTarget(null);
+                      setAnnulMotivo('');
+                    } else {
+                      setAnnulError(res.error || 'Falha ao anular o voto.');
+                    }
+                  } finally {
+                    setIsAnnullingVote(false);
+                  }
+                }}
+                className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+              >
+                {isAnnullingVote ? 'Anulando...' : 'Confirmar anulação'}
+              </button>
             </div>
           </div>
         </div>

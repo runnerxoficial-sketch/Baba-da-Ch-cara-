@@ -32,6 +32,7 @@ import {
   SumulaJogo,
   TimeCampeonato,
   VotacaoPrazoConfig,
+  VotoAnulacaoRegistro,
   VotoCapitaoRodada,
   VotoCraque,
 } from '../types/club';
@@ -40,9 +41,13 @@ import {
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
   calcularSelecaoRodada,
+  getRodadasCampeonato,
   obterPlacarEfetivoJogo,
 } from '../utils/tournamentEngine';
-import { SubmitVoteFirestoreResult } from '../services/firestoreSync';
+import {
+  SubmitVoteFirestoreResult,
+  SyncEleitoresResult,
+} from '../services/firestoreSync';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
 import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
@@ -55,6 +60,9 @@ interface CampeonatoAtualProps {
   isYuri: boolean;
   isFirebaseAdmin?: boolean;
   votosSelecaoSyncStatus?: VotosSelecaoSyncStatus;
+  syncedEleitorTokens?: string[];
+  eleitoresSyncStatus?: SyncEleitoresResult | null;
+  anulacoesVoto?: VotoAnulacaoRegistro[];
   campeonato: Campeonato;
   times: TimeCampeonato[];
   jogos: Jogo[];
@@ -85,10 +93,17 @@ interface CampeonatoAtualProps {
     token: string
   ) => Promise<SubmitVoteFirestoreResult>;
   onRefreshVotos?: () => Promise<void>;
+  onSyncEleitoresAgora?: () => Promise<SyncEleitoresResult>;
+  onOpenDiagnostico?: () => void;
   onConnectDirecao?: () => Promise<void>;
   onUpdateSelecaoPrazo: (rodada: number, next: VotacaoPrazoConfig) => void;
   onAddEleitorExtra: (extra: Omit<EleitorExtraRodada, 'id' | 'token' | 'criadoEm'>) => void;
   onRemoveEleitorExtra: (extraId: string, deleteVote: boolean) => void;
+  onAnnulVotoCapitao?: (
+    voto: VotoCapitaoRodada,
+    token: string,
+    motivo: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onToggleMostrarVotosIndividuais: (rodada: number, show: boolean) => void;
   onRevealRodada: (revelacao: RevelacaoRodada) => void;
   onHideRevealRodada: (rodada: number) => void;
@@ -113,6 +128,9 @@ export function CampeonatoAtual({
   isYuri,
   isFirebaseAdmin = false,
   votosSelecaoSyncStatus,
+  syncedEleitorTokens = [],
+  eleitoresSyncStatus = null,
+  anulacoesVoto = [],
   campeonato,
   times,
   jogos,
@@ -139,16 +157,34 @@ export function CampeonatoAtual({
   onUpdateDisciplinaConfig,
   onSubmitVotoCapitao,
   onRefreshVotos,
+  onSyncEleitoresAgora,
+  onOpenDiagnostico,
   onConnectDirecao,
   onUpdateSelecaoPrazo,
   onAddEleitorExtra,
   onRemoveEleitorExtra,
+  onAnnulVotoCapitao,
   onToggleMostrarVotosIndividuais,
   onRevealRodada,
   onHideRevealRodada,
   onSelectAssociado,
   onOpenCopaFacil,
 }: CampeonatoAtualProps) {
+  const dynamicRounds = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...getRodadasCampeonato(jogos),
+          ...revelacoesRodada.map((r) => r.rodada),
+          ...votosCapitaes.map((v) => v.rodada),
+          ...Object.keys(selecaoPrazos)
+            .map(Number)
+            .filter((n) => Number.isFinite(n) && n >= 1),
+        ])
+      ).sort((a, b) => a - b),
+    [jogos, revelacoesRodada, votosCapitaes, selecaoPrazos]
+  );
+
   const isRoundVisiblePublicly = (rodada: number) => {
     const rev = revelacoesRodada.some((r) => r.rodada === rodada && r.revelada);
     if (rev) return true;
@@ -156,7 +192,7 @@ export function CampeonatoAtual({
     const hasVotes = votosCapitaes.some((v) => v.rodada === rodada);
     return !status.aberta && hasVotes;
   };
-  const hasVisibleResultRound = [1, 2, 3].some((r) => isRoundVisiblePublicly(r));
+  const hasVisibleResultRound = dynamicRounds.some((r) => isRoundVisiblePublicly(r));
   const effectiveSubTab: CampeonatoSubTab =
     subTab === 'selecao' && !isYuri && !hasVisibleResultRound ? 'classificacao' : subTab;
 
@@ -1445,6 +1481,9 @@ export function CampeonatoAtual({
           isYuri={isYuri}
           isFirebaseAdmin={isFirebaseAdmin}
           votosSelecaoSyncStatus={votosSelecaoSyncStatus}
+          syncedEleitorTokens={syncedEleitorTokens}
+          eleitoresSyncStatus={eleitoresSyncStatus}
+          anulacoesVoto={anulacoesVoto}
           times={times}
           jogos={jogos}
           associados={associados}
@@ -1458,10 +1497,13 @@ export function CampeonatoAtual({
           mostrarVotosIndividuaisPorRodada={mostrarVotosIndividuaisPorRodada}
           onSubmitVotoCapitao={onSubmitVotoCapitao}
           onRefreshVotos={onRefreshVotos}
+          onSyncEleitoresAgora={onSyncEleitoresAgora}
+          onOpenDiagnostico={onOpenDiagnostico}
           onConnectDirecao={onConnectDirecao}
           onUpdateSelecaoPrazo={onUpdateSelecaoPrazo}
           onAddEleitorExtra={onAddEleitorExtra}
           onRemoveEleitorExtra={onRemoveEleitorExtra}
+          onAnnulVotoCapitao={onAnnulVotoCapitao}
           onToggleMostrarVotosIndividuais={onToggleMostrarVotosIndividuais}
           onRevealRodada={onRevealRodada}
           onHideRevealRodada={onHideRevealRodada}
@@ -1475,7 +1517,7 @@ export function CampeonatoAtual({
 
       {/* SUB-ABA 6: VENCEDORES / TIME IDEAL */}
       {effectiveSubTab === 'selecao' && (isYuri || hasVisibleResultRound) && (() => {
-        const availableRounds = [1, 2, 3].filter(
+        const availableRounds = dynamicRounds.filter(
           (r) => isYuri || isRoundVisiblePublicly(r)
         );
         const activeRodada = availableRounds.includes(rodadaSelecao)

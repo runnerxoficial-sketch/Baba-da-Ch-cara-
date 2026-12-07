@@ -48,11 +48,16 @@ import { auth, loginDirecaoGoogle, testFirestoreConnection } from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
+  annulVotoSelecaoByDirector,
+  deleteEleitorAndVoteFromFirestore,
   fetchStandaloneVotingContextFromFirestore,
   flushOfflineQueue,
   forceFetchVotosSelecaoFromServer,
+  generateStrongVoterToken,
+  getAllVotacaoRounds,
   getOfflineQueueCount,
   mergeAssociadosContacts,
+  migrateAndEnsureVotacaoPrivadaTokens,
   migrateLegacyVotesToFirestoreOnce,
   pushFinanceiroConfigToFirestore,
   pushFinanceiroMovimentoToFirestore,
@@ -62,9 +67,11 @@ import {
   pushPrivateFinanceToFirestore,
   pushPublicStateToFirestore,
   pushVotoCraqueToFirestore,
+  saveVotacaoPrivadaTransaction,
   submitVotoSelecaoToFirestore,
   SubmitVoteFirestoreResult,
   subscribeRealtimeClubData,
+  SyncEleitoresResult,
   syncVotacaoRodadasToFirestore,
   verifyIsFirebaseAdmin,
   VOTES_MIGRATION_SENTINEL_KEY,
@@ -118,6 +125,7 @@ import {
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
   getJogadoresQueAtuaramNaRodada,
+  getRodadasCampeonato,
 } from './utils/tournamentEngine';
 
 const STORAGE_KEY_V2 = 'baba_chacara_store_v2';
@@ -350,6 +358,7 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
       parsed.eleitoresTokens && typeof parsed.eleitoresTokens === 'object'
         ? parsed.eleitoresTokens
         : {},
+    anulacoesVoto: Array.isArray(parsed.anulacoesVoto) ? parsed.anulacoesVoto : [],
     selecaoPrazos:
       parsed.selecaoPrazos && typeof parsed.selecaoPrazos === 'object'
         ? parsed.selecaoPrazos
@@ -411,37 +420,6 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
   };
 }
 
-function generateVoterToken(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-  }
-  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function ensureCaptainTokens(
-  times: TimeCampeonato[],
-  associados: Associado[],
-  existingTokens: Record<string, string>
-): Record<string, string> {
-  const captains = getCapitaesObrigatoriosDosTimes(times, associados);
-  let changed = false;
-  const next = { ...existingTokens };
-  for (const rodada of [1, 2, 3]) {
-    const presKey = `r${rodada}_pres_assoc-of-01`;
-    if (!next[presKey]) {
-      next[presKey] = generateVoterToken();
-      changed = true;
-    }
-    for (const { associado } of captains) {
-      const key = `r${rodada}_cap_${associado.id}`;
-      if (!next[key]) {
-        next[key] = generateVoterToken();
-        changed = true;
-      }
-    }
-  }
-  return changed ? next : existingTokens;
-}
 
 function loadInitialStore(): ClubStoreState {
   try {
@@ -517,6 +495,8 @@ export default function App() {
     status: 'needs_direcao_auth',
     lastUpdatedAtMs: null,
   });
+  const [syncedEleitorTokens, setSyncedEleitorTokens] = useState<string[]>([]);
+  const [eleitoresSyncStatus, setEleitoresSyncStatus] = useState<SyncEleitoresResult | null>(null);
   const [voteNotifications, setVoteNotifications] = useState<VoteNotificationItem[]>(() => {
     try {
       const raw = localStorage.getItem(PRESIDENT_NOTIFS_KEY);
@@ -649,11 +629,19 @@ export default function App() {
     }
   }, [theme]);
 
-  // Persiste store localmente (sem armazenar votosCapitaes após migração para o Firestore) e notifica outras abas
+  // Persiste store localmente (sem armazenar votosCapitaes após migração e sem tokens privados para não-Direção) e notifica outras abas
   useEffect(() => {
     try {
       const migrated = Boolean(localStorage.getItem(VOTES_MIGRATION_SENTINEL_KEY));
-      const storeToPersist = migrated ? { ...store, votosCapitaes: [] } : store;
+      const baseStore = migrated ? { ...store, votosCapitaes: [] } : store;
+      const storeToPersist = isDiretoriaAtiva
+        ? baseStore
+        : {
+            ...baseStore,
+            eleitoresTokens: {},
+            eleitoresExtras: [],
+            anulacoesVoto: [],
+          };
       localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(storeToPersist));
       if (!applyingRemoteRef.current && typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
@@ -663,7 +651,7 @@ export default function App() {
     } catch {
       // Ignora cota
     }
-  }, [store]);
+  }, [store, isDiretoriaAtiva]);
 
   // Escuta atualizações em tempo real de outras abas (ex: Yuri liberando cadastro)
   useEffect(() => {
@@ -773,7 +761,7 @@ export default function App() {
 
     const captains = getCapitaesObrigatoriosDosTimes(currentStore.times, currentStore.associados);
     if (captains.length > 0) {
-      for (const r of [1, 2, 3]) {
+      for (const r of getAllVotacaoRounds(currentStore)) {
         const alreadyAllCaps = seenAllCapsRoundsRef.current.has(r);
         const isRevealed = (currentStore.revelacoesRodada || []).some(
           (rev) => rev.rodada === r && rev.revelada
@@ -866,13 +854,25 @@ export default function App() {
               }
             }
           }
-          const manterFinanceiroPrivado =
+        const manterFinanceiroPrivado =
             isFirebaseAdminRef.current || isGestorFinanceiroRef.current;
+          const isDirecaoPriv = isFirebaseAdminRef.current;
+          const safePayload = { ...payload } as Partial<ClubStoreState>;
+          delete safePayload.eleitoresTokens;
+          delete safePayload.eleitoresExtras;
+          delete safePayload.anulacoesVoto;
           return hydrateStore({
             ...prev,
-            ...payload,
+            ...safePayload,
             associados: mergedAssocs,
             financeiroResumoPublico: payload.financeiroResumoPublico,
+            ...(isDirecaoPriv
+              ? {}
+              : {
+                  eleitoresTokens: {},
+                  eleitoresExtras: [],
+                  anulacoesVoto: [],
+                }),
             ...(manterFinanceiroPrivado
               ? {}
               : {
@@ -907,6 +907,21 @@ export default function App() {
         setTimeout(() => {
           applyingRemoteRef.current = false;
         }, 50);
+      },
+      onVotacaoPrivada: (priv) => {
+        applyingRemoteRef.current = true;
+        setStore((prev) => ({
+          ...prev,
+          eleitoresTokens: priv.eleitoresTokens,
+          eleitoresExtras: priv.eleitoresExtras,
+          anulacoesVoto: priv.anulacoesVoto,
+        }));
+        setTimeout(() => {
+          applyingRemoteRef.current = false;
+        }, 50);
+      },
+      onEleitoresVotacao: (docs) => {
+        setSyncedEleitorTokens(docs.map((d) => d.token));
       },
       onPresencas: (presencas) => {
         setStore((prev) => ({ ...prev, presencas }));
@@ -1044,9 +1059,9 @@ export default function App() {
     }
   }, []);
 
-  // Migração única automática de votos antigos (/tmp e localStorage) para o Firestore
+  // Migração única automática de votos antigos para o Firestore (qualquer Direção conectada)
   useEffect(() => {
-    if (standaloneParams || !isYuri || !isFirebaseAdmin || !isOnline) return;
+    if (standaloneParams || !isFirebaseAdmin || !isOnline) return;
     let cancelled = false;
     void migrateLegacyVotesToFirestoreOnce(storeRef.current).then(({ migratedCount }) => {
       if (!cancelled && migratedCount > 0) {
@@ -1056,7 +1071,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [standaloneParams, isYuri, isFirebaseAdmin, isOnline, handleRefreshVotosSelecao]);
+  }, [standaloneParams, isFirebaseAdmin, isOnline, handleRefreshVotosSelecao]);
 
   // Flush automático da fila offline ao voltar a conexão
   useEffect(() => {
@@ -1164,20 +1179,6 @@ export default function App() {
     }
   };
 
-  // Garante tokens persistentes para os 5 capitães obrigatórios
-  useEffect(() => {
-    if (standaloneParams) return;
-    setStore((prev) => {
-      const nextTokens = ensureCaptainTokens(
-        prev.times,
-        prev.associados,
-        prev.eleitoresTokens || {}
-      );
-      if (nextTokens === prev.eleitoresTokens) return prev;
-      return { ...prev, eleitoresTokens: nextTokens };
-    });
-  }, [standaloneParams, store.times, store.associados]);
-
   // Carrega contexto de votação por link individual (?votarRodada=R&token=T) direto do Firestore
   const loadStandaloneVotingContext = useCallback(async () => {
     if (!standaloneParams) return;
@@ -1199,7 +1200,7 @@ export default function App() {
         loading: false,
         error:
           res.error ||
-          'Não foi possível validar seu link de votação no Firestore.',
+          'Link não encontrado. Peça um novo link ao Presidente.',
         voter: null,
         existingVote: null,
         snapshot: null,
@@ -1212,27 +1213,103 @@ export default function App() {
     void loadStandaloneVotingContext();
   }, [standaloneParams, loadStandaloneVotingContext]);
 
-  // Sincroniza eleitores_votacao (tokens, prazos e jogadores do dia) diretamente no Firestore
+  const lastMigrationKeyRef = useRef<string>('');
+  const lastEleitoresSyncFingerprintRef = useRef<string>('');
+
+  const runSyncEleitoresNow = useCallback(
+    async (targetStore?: ClubStoreState): Promise<SyncEleitoresResult> => {
+      const stateToSync = targetStore || storeRef.current;
+      const res = await syncVotacaoRodadasToFirestore(stateToSync);
+      setEleitoresSyncStatus(res);
+      if (res.tokensAtivos.length > 0 || res.ok) {
+        setSyncedEleitorTokens(res.tokensAtivos);
+      }
+      return res;
+    },
+    []
+  );
+
+  const votacaoRoundsKey = useMemo(
+    () => getAllVotacaoRounds(store).join(','),
+    [store.jogos, store.selecaoPrazos, store.eleitoresExtras, store.votosCapitaes, store.revelacoesRodada]
+  );
+
+  const votacaoCaptainsKey = useMemo(
+    () =>
+      getCapitaesObrigatoriosDosTimes(store.times, store.associados)
+        .map((c) => `${c.time.id}:${c.associado.id}`)
+        .join(','),
+    [store.times, store.associados]
+  );
+
+  // Migração única + geração segura de tokens APENAS pela Direção autenticada em votacao_privada/main
   useEffect(() => {
-    if (standaloneParams || !isYuri || !isFirebaseAdmin) return;
+    if (standaloneParams || !isFirebaseAdmin || !isOnline) return;
+    const migKey = `${votacaoRoundsKey}|${votacaoCaptainsKey}`;
+    if (lastMigrationKeyRef.current === migKey) return;
+    lastMigrationKeyRef.current = migKey;
+
+    let cancelled = false;
+    void migrateAndEnsureVotacaoPrivadaTokens(storeRef.current).then(async (res) => {
+      if (cancelled || !res.ok) return;
+      const nextStore: ClubStoreState = {
+        ...storeRef.current,
+        eleitoresTokens: res.data.eleitoresTokens,
+        eleitoresExtras: res.data.eleitoresExtras,
+        anulacoesVoto: res.data.anulacoesVoto,
+      };
+      applyingRemoteRef.current = true;
+      setStore((prev) => ({
+        ...prev,
+        eleitoresTokens: res.data.eleitoresTokens,
+        eleitoresExtras: res.data.eleitoresExtras,
+        anulacoesVoto: res.data.anulacoesVoto,
+      }));
+      window.setTimeout(() => {
+        applyingRemoteRef.current = false;
+      }, 50);
+      await runSyncEleitoresNow(nextStore);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [standaloneParams, isFirebaseAdmin, isOnline, votacaoRoundsKey, votacaoCaptainsKey, runSyncEleitoresNow]);
+
+  // Sincroniza eleitores_votacao (tokens, prazos e jogadores do dia) para QUALQUER Direção conectada
+  const eleitoresSyncFingerprint = useMemo(
+    () =>
+      JSON.stringify({
+        r: votacaoRoundsKey,
+        c: votacaoCaptainsKey,
+        t: store.eleitoresTokens || {},
+        e: store.eleitoresExtras || [],
+        p: store.selecaoPrazos || {},
+        j: store.jogos.map((j) => `${j.id}:${j.rodada}:${j.status}`),
+        s: store.sumulas.map((s) => `${s.jogoId}:${s.escalacaoMandanteIds.length}:${s.escalacaoVisitanteIds.length}`),
+        ev: store.eventos.length,
+      }),
+    [
+      votacaoRoundsKey,
+      votacaoCaptainsKey,
+      store.eleitoresTokens,
+      store.eleitoresExtras,
+      store.selecaoPrazos,
+      store.jogos,
+      store.sumulas,
+      store.eventos.length,
+    ]
+  );
+
+  useEffect(() => {
+    if (standaloneParams || !isFirebaseAdmin || !isOnline) return;
+    if (lastEleitoresSyncFingerprintRef.current === eleitoresSyncFingerprint) return;
     const timeout = window.setTimeout(() => {
-      void syncVotacaoRodadasToFirestore(store);
+      lastEleitoresSyncFingerprintRef.current = eleitoresSyncFingerprint;
+      void runSyncEleitoresNow(storeRef.current);
     }, 350);
 
     return () => window.clearTimeout(timeout);
-  }, [
-    standaloneParams,
-    isYuri,
-    isFirebaseAdmin,
-    store.times,
-    store.associados,
-    store.eleitoresExtras,
-    store.eleitoresTokens,
-    store.selecaoPrazos,
-    store.jogos,
-    store.sumulas,
-    store.eventos,
-  ]);
+  }, [standaloneParams, isFirebaseAdmin, isOnline, eleitoresSyncFingerprint, runSyncEleitoresNow]);
 
   // Busca homenagens do mural do Memorial enviadas pelo servidor relay
   useEffect(() => {
@@ -1318,7 +1395,14 @@ export default function App() {
   const melhoresPorJogador = useMemo(() => {
     const counts: Record<string, number> = {};
     const now = Date.now();
-    for (const r of [1, 2, 3]) {
+    const dynamicRounds = Array.from(
+      new Set([
+        ...getRodadasCampeonato(store.jogos),
+        ...(store.revelacoesRodada || []).map((r) => r.rodada),
+        ...(store.votosCapitaes || []).map((v) => v.rodada),
+      ])
+    ).sort((a, b) => a - b);
+    for (const r of dynamicRounds) {
       const rev = (store.revelacoesRodada || []).find((x) => x.rodada === r && x.revelada);
       let winnerId = rev?.melhorJogadorId;
       if (!winnerId) {
@@ -1793,13 +1877,63 @@ export default function App() {
 
   const handleUpdateSelecaoPrazo = (rodada: number, next: VotacaoPrazoConfig) => {
     if (!isYuri) return;
-    commitStore((prev) => ({
-      ...prev,
-      selecaoPrazos: {
-        ...(prev.selecaoPrazos || {}),
-        [rodada]: next,
-      },
-    }));
+    const encerradoAgora = Boolean(
+      next.encerrada || (next.encerraEm && Date.parse(next.encerraEm) <= Date.now())
+    );
+    let updatedStore: ClubStoreState | null = null;
+
+    commitStore((prev) => {
+      let nextRevelacoes = prev.revelacoesRodada || [];
+      if (encerradoAgora) {
+        const rVotes = (prev.votosCapitaes || []).filter((v) => v.rodada === rodada);
+        if (rVotes.length > 0) {
+          const computed = calcularResultadoSelecaoLivre({
+            rodada,
+            votos: rVotes,
+            associados: prev.associados,
+            jogos: prev.jogos,
+            eventos: prev.eventos,
+            sumulas: prev.sumulas,
+          });
+          if (
+            computed.melhorJogadorId ||
+            (computed.goleiroId && computed.linhaIds.length === 6)
+          ) {
+            const existingRev = nextRevelacoes.find((x) => x.rodada === rodada);
+            const aggregatedRev: RevelacaoRodada = {
+              rodada,
+              revelada: next.encerrada ? true : existingRev?.revelada ?? true,
+              reveladaEm: existingRev?.reveladaEm || new Date().toISOString(),
+              melhorJogadorId: computed.melhorJogadorId,
+              goleiroId: computed.goleiroId,
+              linhaIds: computed.linhaIds,
+              linhaEscalacao: computed.linhaEscalacao,
+              melhorJogadorVotos: computed.melhorJogadorVotos,
+              votosPorJogador: computed.votosPorJogador,
+              observacao: existingRev?.observacao,
+            };
+            nextRevelacoes = [
+              ...nextRevelacoes.filter((x) => x.rodada !== rodada),
+              aggregatedRev,
+            ];
+          }
+        }
+      }
+
+      updatedStore = {
+        ...prev,
+        selecaoPrazos: {
+          ...(prev.selecaoPrazos || {}),
+          [rodada]: next,
+        },
+        revelacoesRodada: nextRevelacoes,
+      };
+      return updatedStore;
+    });
+
+    if (updatedStore && isFirebaseAdmin && isOnline) {
+      void runSyncEleitoresNow(updatedStore);
+    }
   };
 
   const handleAddEleitorExtra = (
@@ -1807,32 +1941,123 @@ export default function App() {
   ) => {
     if (!isYuri) return;
     const id = `extra-${extra.rodada}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const token = generateVoterToken();
+    const token = generateStrongVoterToken();
     const record: EleitorExtraRodada = {
       ...extra,
       id,
       token,
       criadoEm: new Date().toISOString(),
     };
-    commitStore((prev) => ({
-      ...prev,
-      eleitoresExtras: [...(prev.eleitoresExtras || []), record],
-      eleitoresTokens: {
-        ...(prev.eleitoresTokens || {}),
-        [`r${extra.rodada}_${id}`]: token,
-      },
-    }));
+    const tokenKey = `r${extra.rodada}_${id}`;
+
+    let updatedStore: ClubStoreState | null = null;
+    setStore((prev) => {
+      updatedStore = {
+        ...prev,
+        eleitoresExtras: [...(prev.eleitoresExtras || []), record],
+        eleitoresTokens: {
+          ...(prev.eleitoresTokens || {}),
+          [tokenKey]: token,
+        },
+      };
+      return updatedStore;
+    });
+
+    if (isFirebaseAdmin && isOnline) {
+      void saveVotacaoPrivadaTransaction((curr) => ({
+        ...curr,
+        eleitoresExtras: [...curr.eleitoresExtras.filter((e) => e.id !== id), record],
+        eleitoresTokens: {
+          ...curr.eleitoresTokens,
+          [tokenKey]: token,
+        },
+      })).then(() => {
+        if (updatedStore) void runSyncEleitoresNow(updatedStore);
+      });
+    }
   };
 
   const handleRemoveEleitorExtra = (extraId: string, deleteVote: boolean) => {
     if (!isYuri) return;
-    commitStore((prev) => ({
+    const current = storeRef.current;
+    const extraTarget = (current.eleitoresExtras || []).find((e) => e.id === extraId);
+    const tokenKey = extraTarget ? `r${extraTarget.rodada}_${extraId}` : '';
+    const token =
+      extraTarget?.token ||
+      (tokenKey ? current.eleitoresTokens?.[tokenKey] || '' : '');
+
+    let updatedStore: ClubStoreState | null = null;
+    setStore((prev) => {
+      const nextTokens = { ...(prev.eleitoresTokens || {}) };
+      if (tokenKey) delete nextTokens[tokenKey];
+      updatedStore = {
+        ...prev,
+        eleitoresExtras: (prev.eleitoresExtras || []).filter((e) => e.id !== extraId),
+        eleitoresTokens: nextTokens,
+        votosCapitaes: deleteVote
+          ? (prev.votosCapitaes || []).filter((v) => v.eleitorId !== extraId)
+          : prev.votosCapitaes,
+      };
+      return updatedStore;
+    });
+
+    if (isFirebaseAdmin && isOnline) {
+      void saveVotacaoPrivadaTransaction((curr) => {
+        const nextTokens = { ...curr.eleitoresTokens };
+        if (tokenKey) delete nextTokens[tokenKey];
+        return {
+          ...curr,
+          eleitoresExtras: curr.eleitoresExtras.filter((e) => e.id !== extraId),
+          eleitoresTokens: nextTokens,
+        };
+      }).then(async () => {
+        if (token) {
+          await deleteEleitorAndVoteFromFirestore(token, deleteVote);
+        }
+        if (updatedStore) void runSyncEleitoresNow(updatedStore);
+      });
+    }
+  };
+
+  const handleAnnulVotoCapitao = async (
+    voto: VotoCapitaoRodada,
+    token: string,
+    motivo: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isYuri) {
+      return { ok: false, error: 'Apenas o Presidente pode anular votos.' };
+    }
+    const res = await annulVotoSelecaoByDirector({
+      token,
+      voto,
+      anuladoPorNome:
+        loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente,
+      anuladoPorUid: firebaseUser?.uid,
+      motivo,
+    });
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+
+    setStore((prev) => ({
       ...prev,
-      eleitoresExtras: (prev.eleitoresExtras || []).filter((e) => e.id !== extraId),
-      votosCapitaes: deleteVote
-        ? (prev.votosCapitaes || []).filter((v) => v.eleitorId !== extraId)
-        : prev.votosCapitaes,
+      votosCapitaes: (prev.votosCapitaes || []).filter(
+        (v) =>
+          !(
+            v.rodada === voto.rodada &&
+            (v.id === voto.id ||
+              (v.eleitorId && voto.eleitorId && v.eleitorId === voto.eleitorId) ||
+              (v.capitaoAssociadoId &&
+                voto.capitaoAssociadoId &&
+                v.capitaoAssociadoId === voto.capitaoAssociadoId))
+          )
+      ),
+      anulacoesVoto: res.registro
+        ? [res.registro, ...(prev.anulacoesVoto || [])].slice(0, 200)
+        : prev.anulacoesVoto,
     }));
+    void handleRefreshVotosSelecao();
+    return { ok: true };
   };
 
   const handleToggleMostrarVotosIndividuais = (rodada: number, show: boolean) => {
@@ -1867,6 +2092,23 @@ export default function App() {
   };
 
   const handleUpdateTime = (timeId: string, patch: Partial<TimeCampeonato>) => {
+    const baseStore = storeRef.current;
+    const predictedTimes = baseStore.times.map((t) => (t.id === timeId ? { ...t, ...patch } : t));
+    const predictedCaptainIds = new Set(
+      predictedTimes.map((t) => t.capitaoAssociadoId).filter((id): id is string => Boolean(id))
+    );
+    const nextUpdated: ClubStoreState = {
+      ...baseStore,
+      times: predictedTimes,
+      associados:
+        'capitaoAssociadoId' in patch
+          ? baseStore.associados.map((a) => ({
+              ...a,
+              ehCapitao: predictedCaptainIds.has(a.id),
+            }))
+          : baseStore.associados,
+    };
+
     commitStore((prev) => {
       const nextTimes = prev.times.map((t) => (t.id === timeId ? { ...t, ...patch } : t));
       const captainIds = new Set(
@@ -1879,18 +2121,35 @@ export default function App() {
               ehCapitao: captainIds.has(a.id),
             }))
           : prev.associados;
-      const nextTokens = ensureCaptainTokens(
-        nextTimes,
-        nextAssocs,
-        prev.eleitoresTokens || {}
-      );
       return {
         ...prev,
         times: nextTimes,
         associados: nextAssocs,
-        eleitoresTokens: nextTokens,
       };
     });
+
+    if ('capitaoAssociadoId' in patch && isFirebaseAdmin && isOnline) {
+      void migrateAndEnsureVotacaoPrivadaTokens(nextUpdated).then(async (res) => {
+        if (!res.ok) return;
+        const withTokens: ClubStoreState = {
+          ...nextUpdated,
+          eleitoresTokens: res.data.eleitoresTokens,
+          eleitoresExtras: res.data.eleitoresExtras,
+          anulacoesVoto: res.data.anulacoesVoto,
+        };
+        applyingRemoteRef.current = true;
+        setStore((prev) => ({
+          ...prev,
+          eleitoresTokens: res.data.eleitoresTokens,
+          eleitoresExtras: res.data.eleitoresExtras,
+          anulacoesVoto: res.data.anulacoesVoto,
+        }));
+        window.setTimeout(() => {
+          applyingRemoteRef.current = false;
+        }, 50);
+        await runSyncEleitoresNow(withTokens);
+      });
+    }
   };
 
   const handleUpdateParticipacao = (
@@ -2677,6 +2936,9 @@ export default function App() {
                   isYuri={isYuri}
                   isFirebaseAdmin={isFirebaseAdmin}
                   votosSelecaoSyncStatus={votosSelecaoSyncStatus}
+                  syncedEleitorTokens={syncedEleitorTokens}
+                  eleitoresSyncStatus={eleitoresSyncStatus}
+                  anulacoesVoto={store.anulacoesVoto || []}
                   campeonato={store.campeonatoAtual}
                   times={store.times}
                   jogos={store.jogos}
@@ -2728,10 +2990,13 @@ export default function App() {
                   }
                   onSubmitVotoCapitao={handleSubmitVotoCapitao}
                   onRefreshVotos={handleRefreshVotosSelecao}
+                  onSyncEleitoresAgora={() => runSyncEleitoresNow(storeRef.current)}
+                  onOpenDiagnostico={isDiretoriaAtiva ? () => setDiagModalOpen(true) : undefined}
                   onConnectDirecao={handleConnectDirecao}
                   onUpdateSelecaoPrazo={handleUpdateSelecaoPrazo}
                   onAddEleitorExtra={handleAddEleitorExtra}
                   onRemoveEleitorExtra={handleRemoveEleitorExtra}
+                  onAnnulVotoCapitao={handleAnnulVotoCapitao}
                   onToggleMostrarVotosIndividuais={handleToggleMostrarVotosIndividuais}
                   onRevealRodada={handleRevealRodada}
                   onHideRevealRodada={handleHideRevealRodada}
@@ -3195,6 +3460,17 @@ export default function App() {
         open={diagModalOpen}
         onClose={() => setDiagModalOpen(false)}
         isDirecao={isDiretoriaAtiva}
+        expectedEleitoresCount={
+          (() => {
+            const rounds = getAllVotacaoRounds(store);
+            const caps = getCapitaesObrigatoriosDosTimes(store.times, store.associados);
+            const isPresCap = caps.some((c) => c.associado.id === 'assoc-of-01');
+            const autoPerRound = caps.length + (isPresCap ? 0 : 1);
+            return rounds.length * autoPerRound + (store.eleitoresExtras || []).length;
+          })()
+        }
+        onSyncEleitoresAgora={() => runSyncEleitoresNow(storeRef.current)}
+        publicStoreForRepair={store}
       />
 
       <ImportarCopaFacilModal

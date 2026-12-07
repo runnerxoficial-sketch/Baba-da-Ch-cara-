@@ -296,6 +296,18 @@
         "enviadoEm": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "rodada", "eleitorDocId", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "token", "melhorJogadorId", "voterUid", "enviadoEm"]
+    },
+    "VotacaoPrivadaDocument": {
+      "title": "VotacaoPrivadaDocument",
+      "description": "Direção-only private voting tokens, extra guest voter roster, and vote annulment audit log.",
+      "type": "object",
+      "properties": {
+        "eleitoresTokens": { "type": "object" },
+        "eleitoresExtras": { "type": "array" },
+        "anulacoesVoto": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      }
     }
   },
   "firestore": {
@@ -346,6 +358,10 @@
     "/votos_selecao/{votoId}": {
       "schema": { "$ref": "#/entities/VotoSelecao" },
       "description": "Round selection and Melhor Jogador votes readable only by Direção."
+    },
+    "/votacao_privada/{docId}": {
+      "schema": { "$ref": "#/entities/VotacaoPrivadaDocument" },
+      "description": "Direção-only private voter tokens, guest list, and vote annulment audit records."
     }
   }
 }

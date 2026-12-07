@@ -41,8 +41,8 @@ const TABLES_OVERVIEW = [
     purpose: 'Memorial Vinícius "Bolt" Moreira e mural de homenagens moderado pela Direção.',
   },
   {
-    name: 'eleitores_votacao & votos_selecao',
-    purpose: 'Votação separada por tipo: Capitães/Presidente (Time do Dia + Melhor) e Convidados (só Melhor Jogador).',
+    name: 'eleitores_votacao, votos_selecao & anulações',
+    purpose: 'Tokens privados por eleitor, votos definitivos separados por tipo e trilha de anulação da Direção.',
   },
 ];
 

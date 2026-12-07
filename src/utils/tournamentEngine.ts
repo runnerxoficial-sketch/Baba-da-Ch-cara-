@@ -746,6 +746,24 @@ export interface JogadoresRodadaResumo {
   roundStats: Record<string, EstatisticaJogador>;
 }
 
+export function getRodadasCampeonato(jogos: Jogo[] = []): number[] {
+  const nonFinalSet = new Set<number>();
+  const allSet = new Set<number>();
+
+  for (const j of jogos) {
+    const r = Math.trunc(Number(j.rodada));
+    if (!Number.isFinite(r) || r < 1 || r > 50) continue;
+    allSet.add(r);
+    if (j.fase !== 'final') {
+      nonFinalSet.add(r);
+    }
+  }
+
+  const chosen = nonFinalSet.size > 0 ? nonFinalSet : allSet;
+  if (chosen.size === 0) return [1];
+  return Array.from(chosen).sort((a, b) => a - b);
+}
+
 export function getJogadoresQueAtuaramNaRodada(params: {
   rodada: number;
   jogos: Jogo[];

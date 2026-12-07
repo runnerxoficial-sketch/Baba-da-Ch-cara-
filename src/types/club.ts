@@ -182,6 +182,19 @@ export interface VotoCapitaoRodada {
   enviadoEm: string;
 }
 
+export interface VotoAnulacaoRegistro {
+  id: string;
+  rodada: number;
+  token: string;
+  eleitorId: string;
+  eleitorNome: string;
+  eleitorTipo: TipoEleitorVotacao;
+  anuladoPorNome: string;
+  anuladoPorUid?: string;
+  anuladoEm: string;
+  motivo?: string;
+}
+
 export interface RevelacaoRodada {
   rodada: number;
   revelada: boolean;
@@ -573,6 +586,7 @@ export interface ClubStoreState {
   votacaoRodadasLiberadas?: number[];
   eleitoresExtras?: EleitorExtraRodada[];
   eleitoresTokens?: Record<string, string>;
+  anulacoesVoto?: VotoAnulacaoRegistro[];
   selecaoPrazos?: Record<number, VotacaoPrazoConfig>;
   presencaPrazos?: Record<string, VotacaoPrazoConfig>;
   mostrarVotosIndividuaisPorRodada?: Record<number, boolean>;

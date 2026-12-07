@@ -378,6 +378,17 @@ CREATE TABLE votos_selecao (
   )
 );
 
+CREATE TABLE votos_selecao_anulacoes (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  rodada              SMALLINT NOT NULL CHECK (rodada >= 1),
+  eleitor_doc_id      UUID REFERENCES eleitores_votacao(id) ON DELETE SET NULL,
+  eleitor_nome        VARCHAR(120) NOT NULL,
+  eleitor_tipo        VARCHAR(20) NOT NULL CHECK (eleitor_tipo IN ('capitao', 'presidente', 'convidado')),
+  anulado_por_nome    VARCHAR(120) NOT NULL,
+  motivo              TEXT NOT NULL,
+  anulado_em          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ============================================================================
 -- SEED OFICIAL: 28 ASSOCIADOS OFICIAIS + 22 CONVIDADOS + 11ª/12ª EDICOES + RECOPA
 -- ============================================================================

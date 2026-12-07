@@ -8,6 +8,7 @@
 5. Financial cash ledger (`/financeiro_movimentos/{movId}` and `/financeiro_config/{docId}`) strictly requires `isDirecao()` for both reads and writes; deletions are permanently denied (`allow delete: if false`) so reversals remain auditable via `estornoDe`.
 6. Every document ID path variable is validated via `isValidId(id)` on single-document operations.
 7. Round voting (`/eleitores_votacao/{token}` and `/votos_selecao/{token}`) keys both voter record and ballot by the private random `token`, requires `isSignedIn()` (including anonymous auth for link voters) with `voterUid == request.auth.uid`, separates voter roles (`capitao`/`presidente` vs `convidado`), enforces `aberta == true` and `request.time <= encerraEmTs`, allows ONLY `create` on `/votos_selecao/{token}` for voters, and denies `update`/`delete`/`list` for anyone other than `isDirecao()`.
+8. Private voting tokens (`eleitoresTokens`), extra voter definitions (`eleitoresExtras`), and annulment audit history (`anulacoesVoto`) are stored exclusively in `/votacao_privada/main` (`allow get/list/create/update/delete: if isDirecao()`), and are NEVER exposed in `/clube_publico/main` (`revelacoesRodada` only persists aggregated round winners).
 
 ## 2. Dirty Dozen Attack Payloads (Expected: PERMISSION_DENIED)
 1. Unauthenticated write to `/clube_publico/main` (`create`/`update`/`delete`).
@@ -25,3 +26,4 @@
 13. Guest (`eleitorTipo: "convidado"`) submitting `goleiroId` or `linhaIds` in `/votos_selecao/{token}`.
 14. Non-admin attempting to `list` `/eleitores_votacao` or `/votos_selecao`, or attempting `update`/`delete` on `/votos_selecao/{token}` to change a submitted vote.
 15. Voter submitting `/votos_selecao/{token}` after `encerraEmTs` or when `aberta == false`.
+16. Non-admin reading or writing `/votacao_privada/main` to enumerate voter tokens.
