@@ -1,13 +1,27 @@
+import { signInAnonymously, signOut } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
+  getCountFromServer,
   getDoc,
+  getDocFromServer,
+  getDocsFromServer,
   onSnapshot,
   setDoc,
   Timestamp,
   Unsubscribe,
+  waitForPendingWrites,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  ensureAnonymousFirebaseAuth,
+  FIREBASE_CONSOLE_GUIDE,
+  getDiagnosticFirebaseInstances,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import {
   Associado,
   ClubStoreState,
@@ -127,28 +141,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     return { ...ex, tipo: 'convidado' };
   });
 
-  const normalizedVotosCapitaes: VotoCapitaoRodada[] = (state.votosCapitaes || []).map((v) => {
-    const rawTipo = v.eleitorTipo as string | undefined;
-    const isGuest =
-      rawTipo === 'convidado' ||
-      rawTipo === 'associado' ||
-      (!rawTipo && Boolean(v.eleitorId?.startsWith('extra-')));
-    if (isGuest) {
-      return {
-        id: v.id,
-        rodada: v.rodada,
-        capitaoAssociadoId: v.capitaoAssociadoId,
-        eleitorId: v.eleitorId,
-        eleitorNome: v.eleitorNome,
-        eleitorTipo: 'convidado',
-        timeId: v.timeId || '',
-        melhorJogadorId: v.melhorJogadorId,
-        enviadoEm: v.enviadoEm,
-      };
-    }
-    return v;
-  });
-
+  // Votos da Seleção/Melhor Jogador vivem exclusivamente em votos_selecao/{token} (não no clube_publico/main).
   return {
     configuracoes: state.configuracoes,
     campeonatoAtual: state.campeonatoAtual,
@@ -167,7 +160,6 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     recopas: state.recopas,
     disciplinaConfig: state.disciplinaConfig,
     calendarioPresencas: state.calendarioPresencas || [],
-    votosCapitaes: normalizedVotosCapitaes,
     revelacoesRodada: state.revelacoesRodada || [],
     votacaoRodadasLiberadas: state.votacaoRodadasLiberadas || [],
     eleitoresExtras: normalizedExtras,
@@ -527,6 +519,29 @@ export async function flushOfflineQueue(): Promise<{ flushed: number; remaining:
   return { flushed, remaining: remaining.length };
 }
 
+function parseVotoSelecaoDoc(raw: Record<string, unknown>, docId: string): VotoCapitaoRodada {
+  const eleitorTipo = raw.eleitorTipo as 'capitao' | 'presidente' | 'convidado';
+  const base: VotoCapitaoRodada = {
+    id: docId,
+    rodada: Number(raw.rodada) || 1,
+    capitaoAssociadoId: String(raw.capitaoAssociadoId || raw.eleitorId || ''),
+    eleitorId: String(raw.eleitorId || ''),
+    eleitorNome: String(raw.eleitorNome || ''),
+    eleitorTipo,
+    timeId: String(raw.timeId || ''),
+    melhorJogadorId: String(raw.melhorJogadorId || ''),
+    enviadoEm: String(raw.enviadoEm || new Date().toISOString()),
+  };
+  if (eleitorTipo !== 'convidado') {
+    base.goleiroId = typeof raw.goleiroId === 'string' ? raw.goleiroId : undefined;
+    base.linhaIds = Array.isArray(raw.linhaIds) ? (raw.linhaIds as string[]) : undefined;
+    base.linhaEscalacao = Array.isArray(raw.linhaEscalacao)
+      ? (raw.linhaEscalacao as VotoCapitaoRodada['linhaEscalacao'])
+      : undefined;
+  }
+  return base;
+}
+
 export async function syncVotacaoRodadasToFirestore(state: ClubStoreState): Promise<void> {
   if (!navigator.onLine || !auth.currentUser) return;
   const captains = getCapitaesObrigatoriosDosTimes(state.times, state.associados);
@@ -552,7 +567,6 @@ export async function syncVotacaoRodadasToFirestore(state: ClubStoreState): Prom
     });
 
     const roundVoters: Array<{
-      docId: string;
       eleitorId: string;
       tipo: 'capitao' | 'presidente' | 'convidado';
       ehAssociado?: boolean;
@@ -565,9 +579,8 @@ export async function syncVotacaoRodadasToFirestore(state: ClubStoreState): Prom
     if (!isPresCap && presAssoc) {
       const eleitorId = 'pres_assoc-of-01';
       const token = tokensMap[`r${rodada}_${eleitorId}`];
-      if (token) {
+      if (token && token.length >= 12) {
         roundVoters.push({
-          docId: `r${rodada}_${eleitorId}`,
           eleitorId,
           tipo: 'presidente',
           associadoId: 'assoc-of-01',
@@ -581,9 +594,8 @@ export async function syncVotacaoRodadasToFirestore(state: ClubStoreState): Prom
     for (const { associado } of captains) {
       const eleitorId = `cap_${associado.id}`;
       const token = tokensMap[`r${rodada}_${eleitorId}`];
-      if (token) {
+      if (token && token.length >= 12) {
         roundVoters.push({
-          docId: `r${rodada}_${eleitorId}`,
           eleitorId,
           tipo: 'capitao',
           associadoId: associado.id,
@@ -595,9 +607,8 @@ export async function syncVotacaoRodadasToFirestore(state: ClubStoreState): Prom
     }
 
     for (const ex of extras.filter((e) => e.rodada === rodada)) {
-      if (!ex.token) continue;
+      if (!ex.token || ex.token.length < 12) continue;
       roundVoters.push({
-        docId: `r${rodada}_${ex.id}`,
         eleitorId: ex.id,
         tipo: 'convidado',
         ehAssociado: Boolean(ex.ehAssociado ?? ex.associadoId),
@@ -610,7 +621,7 @@ export async function syncVotacaoRodadasToFirestore(state: ClubStoreState): Prom
 
     for (const voter of roundVoters) {
       const body: Record<string, unknown> = {
-        id: voter.docId,
+        id: voter.token,
         rodada,
         eleitorId: voter.eleitorId,
         tipo: voter.tipo,
@@ -625,51 +636,787 @@ export async function syncVotacaoRodadasToFirestore(state: ClubStoreState): Prom
       if (typeof voter.ehAssociado === 'boolean') body.ehAssociado = voter.ehAssociado;
       if (voter.associadoId) body.associadoId = voter.associadoId;
       try {
-        await setDoc(doc(db, 'eleitores_votacao', voter.docId), body);
+        await setDoc(doc(db, 'eleitores_votacao', voter.token), body);
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `eleitores_votacao/${voter.docId}`);
+        handleFirestoreError(err, OperationType.WRITE, `eleitores_votacao/${voter.token}`);
+      }
+    }
+  }
+}
+
+export interface StandaloneFirestoreLoadResult {
+  ok: boolean;
+  error?: string;
+  anonymousDisabled?: boolean;
+  offline?: boolean;
+  voter?: {
+    rodada: number;
+    token: string;
+    eleitorId: string;
+    nome: string;
+    tipo: 'capitao' | 'presidente' | 'convidado';
+    ehAssociado?: boolean;
+    associadoId?: string;
+    aberta?: boolean;
+    encerraEm?: string | null;
+  };
+  existingVote?: VotoCapitaoRodada | null;
+  snapshot?: Partial<ClubStoreState> | null;
+}
+
+export async function fetchStandaloneVotingContextFromFirestore(
+  rodada: number,
+  token: string
+): Promise<StandaloneFirestoreLoadResult> {
+  const cleanToken = token.trim();
+  if (!cleanToken) {
+    return { ok: false, error: 'Token de votação ausente no link.' };
+  }
+
+  const authRes = await ensureAnonymousFirebaseAuth();
+  if (!authRes.ok) {
+    return {
+      ok: false,
+      error: authRes.message || 'Falha ao autenticar no Firebase.',
+      anonymousDisabled: authRes.anonymousDisabled,
+      offline: authRes.offline,
+    };
+  }
+
+  try {
+    let eleitorSnap;
+    try {
+      eleitorSnap = await getDocFromServer(doc(db, 'eleitores_votacao', cleanToken));
+    } catch {
+      eleitorSnap = await getDoc(doc(db, 'eleitores_votacao', cleanToken));
+    }
+
+    if (!eleitorSnap.exists()) {
+      return {
+        ok: false,
+        error:
+          'Link de votação não encontrado no banco. Peça ao Presidente para abrir a votação ou reenviar o link atualizado.',
+      };
+    }
+
+    const eleitorData = eleitorSnap.data() as Record<string, unknown>;
+    const eleitorRodada = Number(eleitorData.rodada) || 0;
+    if (eleitorRodada !== rodada) {
+      return {
+        ok: false,
+        error: `Este link pertence à ${eleitorRodada}ª Rodada, não à ${rodada}ª Rodada.`,
+      };
+    }
+
+    let publicSnap = null;
+    try {
+      publicSnap = await getDocFromServer(doc(db, 'clube_publico', 'main'));
+    } catch {
+      try {
+        publicSnap = await getDoc(doc(db, 'clube_publico', 'main'));
+      } catch {
+        publicSnap = null;
+      }
+    }
+    const publicPayload = publicSnap?.exists()
+      ? ((publicSnap.data() as { payload?: Partial<ClubStoreState> })?.payload ?? null)
+      : null;
+
+    let existingVote: VotoCapitaoRodada | null = null;
+    try {
+      const voteSnap = await getDocFromServer(doc(db, 'votos_selecao', cleanToken));
+      if (voteSnap.exists()) {
+        existingVote = parseVotoSelecaoDoc(voteSnap.data() as Record<string, unknown>, voteSnap.id);
+      }
+    } catch {
+      try {
+        const cachedVote = await getDoc(doc(db, 'votos_selecao', cleanToken));
+        if (cachedVote.exists()) {
+          existingVote = parseVotoSelecaoDoc(
+            cachedVote.data() as Record<string, unknown>,
+            cachedVote.id
+          );
+        }
+      } catch {
+        existingVote = null;
       }
     }
 
-    const roundVotes = (state.votosCapitaes || []).filter((v) => v.rodada === rodada);
-    for (const v of roundVotes) {
-      const matchedVoter = roundVoters.find(
-        (rv) =>
-          rv.eleitorId === v.eleitorId ||
-          (rv.associadoId && rv.associadoId === v.capitaoAssociadoId)
+    const rawTipo = String(eleitorData.tipo || 'convidado');
+    const tipo =
+      rawTipo === 'capitao' || rawTipo === 'presidente' || rawTipo === 'convidado'
+        ? rawTipo
+        : 'convidado';
+
+    return {
+      ok: true,
+      voter: {
+        rodada: eleitorRodada,
+        token: cleanToken,
+        eleitorId: String(eleitorData.eleitorId || cleanToken),
+        nome: String(eleitorData.nome || 'Eleitor'),
+        tipo,
+        ehAssociado:
+          typeof eleitorData.ehAssociado === 'boolean' ? eleitorData.ehAssociado : undefined,
+        associadoId:
+          typeof eleitorData.associadoId === 'string' ? eleitorData.associadoId : undefined,
+        aberta: typeof eleitorData.aberta === 'boolean' ? eleitorData.aberta : true,
+        encerraEm:
+          typeof eleitorData.encerraEm === 'string' ? eleitorData.encerraEm : null,
+      },
+      existingVote,
+      snapshot: publicPayload,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const offline =
+      msg.toLowerCase().includes('offline') || (typeof navigator !== 'undefined' && !navigator.onLine);
+    return {
+      ok: false,
+      offline,
+      error: offline
+        ? 'Sem conexão com a internet para carregar a votação.'
+        : `Erro ao consultar o Firestore (${msg}).`,
+    };
+  }
+}
+
+export async function checkVoteExistsOnServerByToken(
+  token: string
+): Promise<VotoCapitaoRodada | null> {
+  const cleanToken = token.trim();
+  if (!cleanToken) return null;
+  const authRes = await ensureAnonymousFirebaseAuth();
+  if (!authRes.ok) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'votos_selecao', cleanToken));
+    if (snap.exists()) {
+      return parseVotoSelecaoDoc(snap.data() as Record<string, unknown>, snap.id);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export type SubmitVoteFirestoreResult =
+  | {
+      ok: true;
+      status: 'confirmed';
+      voto: VotoCapitaoRodada;
+    }
+  | {
+      ok: false;
+      status: 'pending_offline';
+      voto: VotoCapitaoRodada;
+      message: string;
+      waitForServerConfirm: () => Promise<{ confirmed: boolean; error?: string }>;
+    }
+  | {
+      ok: false;
+      status: 'already_voted';
+      existingVote: VotoCapitaoRodada | null;
+      message: string;
+    }
+  | {
+      ok: false;
+      status: 'auth_error' | 'permission_denied' | 'error';
+      anonymousDisabled?: boolean;
+      message: string;
+    };
+
+export async function submitVotoSelecaoToFirestore(params: {
+  token: string;
+  voto: VotoCapitaoRodada;
+  isGuest: boolean;
+}): Promise<SubmitVoteFirestoreResult> {
+  const token = params.token.trim();
+  if (!token || token.length < 12) {
+    return {
+      ok: false,
+      status: 'error',
+      message: 'Token de eleitor ausente ou inválido. Peça ao Presidente para atualizar o link.',
+    };
+  }
+
+  const authRes = await ensureAnonymousFirebaseAuth();
+  if (!authRes.ok || !authRes.uid) {
+    return {
+      ok: false,
+      status: 'auth_error',
+      anonymousDisabled: authRes.anonymousDisabled,
+      message: authRes.message || 'Falha na autenticação do Firebase.',
+    };
+  }
+
+  const isGuest = params.isGuest;
+  const body: Record<string, unknown> = {
+    id: token,
+    rodada: params.voto.rodada,
+    eleitorDocId: token,
+    eleitorId: params.voto.eleitorId,
+    eleitorNome: (params.voto.eleitorNome || 'Eleitor').slice(0, 120),
+    eleitorTipo: isGuest
+      ? 'convidado'
+      : params.voto.eleitorTipo === 'presidente'
+      ? 'presidente'
+      : 'capitao',
+    capitaoAssociadoId: params.voto.capitaoAssociadoId || params.voto.eleitorId,
+    timeId: params.voto.timeId || '',
+    token,
+    melhorJogadorId: params.voto.melhorJogadorId,
+    voterUid: authRes.uid,
+    enviadoEm: params.voto.enviadoEm || new Date().toISOString(),
+  };
+
+  if (!isGuest) {
+    body.goleiroId = params.voto.goleiroId;
+    body.linhaIds = params.voto.linhaIds;
+    if (Array.isArray(params.voto.linhaEscalacao)) {
+      body.linhaEscalacao = params.voto.linhaEscalacao.slice(0, 6);
+    }
+  }
+
+  const voteRef = doc(db, 'votos_selecao', token);
+
+  // Se estiver sem internet, enfileira no cache persistente do Firestore e aguarda reconexão
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const queuedPromise = setDoc(voteRef, body);
+    return {
+      ok: false,
+      status: 'pending_offline',
+      voto: { ...params.voto, id: token },
+      message: 'Aguardando envio… (sem conexão)',
+      waitForServerConfirm: async () => {
+        try {
+          await queuedPromise;
+          await waitForPendingWrites(db);
+          const verifySnap = await getDocFromServer(voteRef);
+          return { confirmed: verifySnap.exists() };
+        } catch (err) {
+          return {
+            confirmed: false,
+            error: err instanceof Error ? err.message : 'Falha ao confirmar envio.',
+          };
+        }
+      },
+    };
+  }
+
+  // Checa antes se já existe voto confirmado no servidor (impede duplicação / explica amigavelmente)
+  try {
+    const existingSnap = await getDocFromServer(voteRef);
+    if (existingSnap.exists()) {
+      const existingVote = parseVotoSelecaoDoc(
+        existingSnap.data() as Record<string, unknown>,
+        existingSnap.id
       );
-      if (!matchedVoter || !v.melhorJogadorId) continue;
-      const votoDocId = `voto_r${rodada}_${matchedVoter.token}`;
-      const isGuest = matchedVoter.tipo === 'convidado';
+      return {
+        ok: false,
+        status: 'already_voted',
+        existingVote,
+        message: 'Você já votou ✔',
+      };
+    }
+  } catch {
+    // Segue para tentativa de gravação e trata erros lá
+  }
+
+  try {
+    await setDoc(voteRef, body);
+    await waitForPendingWrites(db);
+    const verifySnap = await getDocFromServer(voteRef);
+    if (!verifySnap.exists()) {
+      return {
+        ok: false,
+        status: 'error',
+        message: 'O servidor não confirmou a gravação do voto. Tente novamente.',
+      };
+    }
+    return {
+      ok: true,
+      status: 'confirmed',
+      voto: parseVotoSelecaoDoc(verifySnap.data() as Record<string, unknown>, verifySnap.id),
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+
+    handleFirestoreError(err, OperationType.CREATE, `votos_selecao/${token}`);
+
+    if (code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission')) {
+      try {
+        const existingSnap = await getDocFromServer(voteRef);
+        if (existingSnap.exists()) {
+          return {
+            ok: false,
+            status: 'already_voted',
+            existingVote: parseVotoSelecaoDoc(
+              existingSnap.data() as Record<string, unknown>,
+              existingSnap.id
+            ),
+            message: 'Você já votou ✔',
+          };
+        }
+      } catch {
+        // ignore
+      }
+      return {
+        ok: false,
+        status: 'permission_denied',
+        message:
+          'Sem permissão para gravar o voto. Confirme se a votação ainda está aberta, se o link é válido e se as regras do Firestore foram publicadas.',
+      };
+    }
+
+    if (
+      code === 'unavailable' ||
+      msg.toLowerCase().includes('offline') ||
+      msg.toLowerCase().includes('network')
+    ) {
+      return {
+        ok: false,
+        status: 'error',
+        message: 'Sem conexão com o servidor no momento. Tente novamente.',
+      };
+    }
+
+    return {
+      ok: false,
+      status: 'error',
+      message: `Não foi possível registrar seu voto (${code || msg}).`,
+    };
+  }
+}
+
+export async function forceFetchVotosSelecaoFromServer(): Promise<{
+  ok: boolean;
+  votos?: VotoCapitaoRodada[];
+  fetchedAtMs?: number;
+  permissionDenied?: boolean;
+  message?: string;
+}> {
+  if (!auth.currentUser) {
+    return {
+      ok: false,
+      permissionDenied: true,
+      message: 'Entre como Direção para ver os votos',
+    };
+  }
+  try {
+    const snap = await getDocsFromServer(collection(db, 'votos_selecao'));
+    const votos = snap.docs.map((d) =>
+      parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id)
+    );
+    return { ok: true, votos, fetchedAtMs: Date.now() };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const permissionDenied =
+      code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+    handleFirestoreError(err, OperationType.LIST, 'votos_selecao');
+    return {
+      ok: false,
+      permissionDenied,
+      message: permissionDenied
+        ? 'Sem permissão para ler votos_selecao. Verifique se você entrou com o e-mail da Direção e se as regras do Firestore foram publicadas.'
+        : `Erro ao atualizar votos (${code || msg}).`,
+    };
+  }
+}
+
+export const VOTES_MIGRATION_SENTINEL_KEY = 'baba_votes_migrated_firestore_v1';
+
+export async function migrateLegacyVotesToFirestoreOnce(
+  state: ClubStoreState
+): Promise<{ migratedCount: number; alreadyDone: boolean }> {
+  try {
+    if (localStorage.getItem(VOTES_MIGRATION_SENTINEL_KEY)) {
+      return { migratedCount: 0, alreadyDone: true };
+    }
+  } catch {
+    // continue
+  }
+
+  if (!auth.currentUser || !navigator.onLine) {
+    return { migratedCount: 0, alreadyDone: false };
+  }
+
+  await syncVotacaoRodadasToFirestore(state);
+
+  const collected: VotoCapitaoRodada[] = [...(state.votosCapitaes || [])];
+  try {
+    const res = await fetch('/api/votacao/state');
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        votesByRound?: Record<string, VotoCapitaoRodada[]>;
+      };
+      if (data.ok && data.votesByRound) {
+        const relayVotes = Object.values(data.votesByRound).flat();
+        for (const rv of relayVotes) {
+          const exists = collected.some(
+            (v) =>
+              v.rodada === rv.rodada &&
+              (v.eleitorId === rv.eleitorId ||
+                (rv.capitaoAssociadoId && v.capitaoAssociadoId === rv.capitaoAssociadoId))
+          );
+          if (!exists) collected.push(rv);
+        }
+      }
+    }
+  } catch {
+    // ignore relay fetch errors
+  }
+
+  let migratedCount = 0;
+  const tokensMap = state.eleitoresTokens || {};
+  const extras = state.eleitoresExtras || [];
+
+  for (const v of collected) {
+    if (!v.melhorJogadorId) continue;
+    let token = '';
+    const extraMatch = extras.find((e) => e.rodada === v.rodada && e.id === v.eleitorId);
+    if (extraMatch?.token) {
+      token = extraMatch.token;
+    } else if (v.eleitorId) {
+      token = tokensMap[`r${v.rodada}_${v.eleitorId}`] || '';
+    }
+    if (!token && v.capitaoAssociadoId) {
+      token =
+        tokensMap[`r${v.rodada}_cap_${v.capitaoAssociadoId}`] ||
+        tokensMap[`r${v.rodada}_pres_${v.capitaoAssociadoId}`] ||
+        '';
+    }
+    if (!token || token.length < 12) continue;
+
+    try {
+      const existingSnap = await getDocFromServer(doc(db, 'votos_selecao', token));
+      if (existingSnap.exists()) continue;
+
+      const rawTipo = String(v.eleitorTipo || '');
+      const isGuest =
+        rawTipo === 'convidado' ||
+        rawTipo === 'associado' ||
+        Boolean(extraMatch) ||
+        v.eleitorId?.startsWith('extra-');
       if (!isGuest && (!v.goleiroId || !Array.isArray(v.linhaIds) || v.linhaIds.length !== 6)) {
         continue;
       }
-      const votoBody: Record<string, unknown> = {
-        id: votoDocId,
-        rodada,
-        eleitorDocId: matchedVoter.docId,
-        eleitorId: matchedVoter.eleitorId,
-        eleitorNome: (v.eleitorNome || matchedVoter.nome).slice(0, 120),
-        eleitorTipo: matchedVoter.tipo,
-        capitaoAssociadoId: v.capitaoAssociadoId || matchedVoter.associadoId || matchedVoter.eleitorId,
+
+      const body: Record<string, unknown> = {
+        id: token,
+        rodada: v.rodada,
+        eleitorDocId: token,
+        eleitorId: v.eleitorId || extraMatch?.id || `cap_${v.capitaoAssociadoId}`,
+        eleitorNome: (v.eleitorNome || extraMatch?.nome || 'Eleitor').slice(0, 120),
+        eleitorTipo: isGuest
+          ? 'convidado'
+          : rawTipo === 'presidente'
+          ? 'presidente'
+          : 'capitao',
+        capitaoAssociadoId: v.capitaoAssociadoId || v.eleitorId,
         timeId: v.timeId || '',
-        token: matchedVoter.token,
+        token,
         melhorJogadorId: v.melhorJogadorId,
+        voterUid: auth.currentUser.uid,
         enviadoEm: v.enviadoEm || new Date().toISOString(),
       };
       if (!isGuest) {
-        votoBody.goleiroId = v.goleiroId;
-        votoBody.linhaIds = v.linhaIds;
+        body.goleiroId = v.goleiroId;
+        body.linhaIds = v.linhaIds;
         if (Array.isArray(v.linhaEscalacao)) {
-          votoBody.linhaEscalacao = v.linhaEscalacao.slice(0, 6);
+          body.linhaEscalacao = v.linhaEscalacao.slice(0, 6);
         }
       }
-      try {
-        await setDoc(doc(db, 'votos_selecao', votoDocId), votoBody);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `votos_selecao/${votoDocId}`);
-      }
+      await setDoc(doc(db, 'votos_selecao', token), body);
+      migratedCount++;
+    } catch {
+      // ignore individual migration failure
     }
+  }
+
+  try {
+    localStorage.setItem(VOTES_MIGRATION_SENTINEL_KEY, new Date().toISOString());
+  } catch {
+    // ignore
+  }
+  return { migratedCount, alreadyDone: false };
+}
+
+export interface DiagnosticoOverview {
+  projectId: string;
+  databaseId: string;
+  appOrigin: string;
+  direcaoConectada: boolean;
+  direcaoEmail: string | null;
+  direcaoEmailVerificado: boolean;
+  anonymousAuthOk: boolean;
+  anonymousAuthError?: string;
+  eleitoresCount: number | null;
+  votosCount: number | null;
+  countsError?: string;
+}
+
+export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOverview> {
+  const user = auth.currentUser;
+  const overview: DiagnosticoOverview = {
+    projectId: FIREBASE_CONSOLE_GUIDE.projectId,
+    databaseId: FIREBASE_CONSOLE_GUIDE.databaseId,
+    appOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+    direcaoConectada: Boolean(user && !user.isAnonymous && user.emailVerified),
+    direcaoEmail: user?.email ?? null,
+    direcaoEmailVerificado: Boolean(user?.emailVerified),
+    anonymousAuthOk: false,
+    eleitoresCount: null,
+    votosCount: null,
+  };
+
+  // Testa login anônimo em instância secundária isolada para não deslogar a Direção
+  try {
+    const { diagAuth } = getDiagnosticFirebaseInstances();
+    if (!diagAuth.currentUser) {
+      await signInAnonymously(diagAuth);
+    }
+    overview.anonymousAuthOk = Boolean(diagAuth.currentUser);
+    try {
+      await signOut(diagAuth);
+    } catch {
+      // ignore
+    }
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    overview.anonymousAuthOk = false;
+    overview.anonymousAuthError =
+      code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation'
+        ? 'Login anônimo DESATIVADO no Console (Authentication > Método de login > Anônimo).'
+        : `${code || msg}`;
+  }
+
+  // Conta documentos nas coleções usando a sessão da Direção
+  try {
+    const [elCountSnap, voCountSnap] = await Promise.all([
+      getCountFromServer(collection(db, 'eleitores_votacao')),
+      getCountFromServer(collection(db, 'votos_selecao')),
+    ]);
+    overview.eleitoresCount = elCountSnap.data().count;
+    overview.votosCount = voCountSnap.data().count;
+  } catch (err: unknown) {
+    try {
+      const [elDocs, voDocs] = await Promise.all([
+        getDocsFromServer(collection(db, 'eleitores_votacao')),
+        getDocsFromServer(collection(db, 'votos_selecao')),
+      ]);
+      overview.eleitoresCount = elDocs.size;
+      overview.votosCount = voDocs.size;
+    } catch (innerErr: unknown) {
+      overview.countsError =
+        innerErr instanceof Error
+          ? innerErr.message
+          : err instanceof Error
+          ? err.message
+          : String(innerErr);
+    }
+  }
+
+  return overview;
+}
+
+export async function runTestarGravacaoDirecao(): Promise<{ ok: boolean; details: string }> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous || !user.emailVerified) {
+    return {
+      ok: false,
+      details: 'Conecte primeiro a conta Google da Direção (e-mail verificado) para testar gravação.',
+    };
+  }
+  const testToken = `diag_dir_${Date.now()}`;
+  const eleitorRef = doc(db, 'eleitores_votacao', testToken);
+  const votoRef = doc(db, 'votos_selecao', testToken);
+
+  try {
+    await setDoc(eleitorRef, {
+      id: testToken,
+      rodada: 1,
+      eleitorId: 'diag_direcao',
+      tipo: 'convidado',
+      ehAssociado: false,
+      nome: 'Teste Diagnostico Direcao',
+      token: testToken,
+      aberta: true,
+      encerraEm: null,
+      encerraEmTs: null,
+      jogadoresDoDiaIds: [],
+      criadoEm: new Date().toISOString(),
+    });
+    await setDoc(votoRef, {
+      id: testToken,
+      rodada: 1,
+      eleitorDocId: testToken,
+      eleitorId: 'diag_direcao',
+      eleitorNome: 'Teste Diagnostico Direcao',
+      eleitorTipo: 'convidado',
+      capitaoAssociadoId: 'diag_direcao',
+      timeId: '',
+      token: testToken,
+      melhorJogadorId: 'assoc-of-02',
+      voterUid: user.uid,
+      enviadoEm: new Date().toISOString(),
+    });
+    await waitForPendingWrites(db);
+    const snap = await getDocFromServer(votoRef);
+    const exists = snap.exists();
+    await deleteDoc(votoRef);
+    await deleteDoc(eleitorRef);
+    return {
+      ok: exists,
+      details: exists
+        ? 'Sucesso: gravou, confirmou leitura do servidor (getDocFromServer) e apagou os documentos de teste.'
+        : 'O documento foi enviado, mas getDocFromServer não confirmou existência.',
+    };
+  } catch (err: unknown) {
+    try {
+      await deleteDoc(votoRef);
+    } catch {
+      // ignore
+    }
+    try {
+      await deleteDoc(eleitorRef);
+    } catch {
+      // ignore
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, details: `Erro no teste de gravação: ${msg}` };
+  }
+}
+
+export async function runTestarComoEleitorAnonimo(): Promise<{
+  ok: boolean;
+  details: string;
+}> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous || !user.emailVerified) {
+    return {
+      ok: false,
+      details:
+        'Conecte primeiro a conta Google da Direção para criar e limpar o eleitor de teste temporário.',
+    };
+  }
+
+  const testToken = `diag_eleitor_${Date.now()}`;
+  const adminEleitorRef = doc(db, 'eleitores_votacao', testToken);
+  const adminVotoRef = doc(db, 'votos_selecao', testToken);
+  const { diagAuth, diagDb } = getDiagnosticFirebaseInstances();
+
+  try {
+    // 1. Direção cria eleitor de teste temporário
+    await setDoc(adminEleitorRef, {
+      id: testToken,
+      rodada: 1,
+      eleitorId: 'diag_eleitor_test',
+      tipo: 'convidado',
+      ehAssociado: false,
+      nome: 'Eleitor Simulado',
+      token: testToken,
+      aberta: true,
+      encerraEm: null,
+      encerraEmTs: null,
+      jogadoresDoDiaIds: [],
+      criadoEm: new Date().toISOString(),
+    });
+    await waitForPendingWrites(db);
+
+    // 2. Simula eleitor anônimo real em outra instância Auth/Firestore
+    const cred = await signInAnonymously(diagAuth);
+    const anonUid = cred.user.uid;
+    const anonVotoRef = doc(diagDb, 'votos_selecao', testToken);
+
+    const votePayload = {
+      id: testToken,
+      rodada: 1,
+      eleitorDocId: testToken,
+      eleitorId: 'diag_eleitor_test',
+      eleitorNome: 'Eleitor Simulado',
+      eleitorTipo: 'convidado',
+      capitaoAssociadoId: 'diag_eleitor_test',
+      timeId: '',
+      token: testToken,
+      melhorJogadorId: 'assoc-of-02',
+      voterUid: anonUid,
+      enviadoEm: new Date().toISOString(),
+    };
+
+    await setDoc(anonVotoRef, votePayload);
+    await waitForPendingWrites(diagDb);
+    const verifySnap = await getDocFromServer(anonVotoRef);
+    if (!verifySnap.exists()) {
+      throw new Error('Voto simulado não foi confirmado pelo servidor.');
+    }
+
+    // 3. Confirma que as regras bloqueiam alteração/segundo voto (UPDATE)
+    let updateBlocked = false;
+    try {
+      await setDoc(anonVotoRef, { ...votePayload, melhorJogadorId: 'assoc-of-03' });
+    } catch {
+      updateBlocked = true;
+    }
+
+    await signOut(diagAuth);
+    await deleteDoc(adminVotoRef);
+    await deleteDoc(adminEleitorRef);
+
+    return {
+      ok: updateBlocked,
+      details: updateBlocked
+        ? 'Sucesso total: login anônimo funcionou, o eleitor conseguiu gravar o voto nas regras atuais e a tentativa de alterar/duplicar o voto foi bloqueada conforme esperado.'
+        : 'Atenção: o eleitor conseguiu gravar o voto, mas a segunda gravação (alteração) NÃO foi bloqueada. Publique o firestore.rules atualizado!',
+    };
+  } catch (err: unknown) {
+    try {
+      await signOut(diagAuth);
+    } catch {
+      // ignore
+    }
+    try {
+      await deleteDoc(adminVotoRef);
+    } catch {
+      // ignore
+    }
+    try {
+      await deleteDoc(adminEleitorRef);
+    } catch {
+      // ignore
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
+      return {
+        ok: false,
+        details:
+          'Login anônimo está desativado no Firebase Console (Authentication > Método de login > Anônimo). Ative-o e tente novamente.',
+      };
+    }
+    if (code === 'permission-denied' || msg.includes('PERMISSION_DENIED')) {
+      return {
+        ok: false,
+        details:
+          'As regras do Firestore negaram a gravação pelo eleitor anônimo. Publique o firestore.rules atualizado e tente novamente.',
+      };
+    }
+    return { ok: false, details: `Falha na simulação de eleitor (${code || msg}).` };
   }
 }
 
@@ -681,7 +1428,11 @@ export interface RealtimeSubscriptionsCallbacks {
   }) => void;
   onPresencas: (presencas: PresencaRegistro[]) => void;
   onVotos: (votos: VotoCraque[]) => void;
-  onVotosSelecao?: (votos: VotoCapitaoRodada[]) => void;
+  onVotosSelecao?: (
+    votos: VotoCapitaoRodada[],
+    meta: { fromCache: boolean; updatedAtMs: number }
+  ) => void;
+  onVotosSelecaoError?: (info: { permissionDenied: boolean; message: string }) => void;
   onParticipacoes: (participacoes: ParticipacaoMensal[]) => void;
   onFinanceiroConfig?: (cfg: FinanceiroConfig) => void;
   onFinanceiroMovimentos?: (movs: FinanceiroMovimento[]) => void;
@@ -736,39 +1487,34 @@ export function subscribeRealtimeClubData(
     unsubs.push(
       onSnapshot(
         collection(db, 'votos_selecao'),
+        { includeMetadataChanges: true },
         (snap) => {
           if (!callbacks.onVotosSelecao) return;
-          const list: VotoCapitaoRodada[] = snap.docs.map((d) => {
-            const raw = d.data() as Record<string, unknown>;
-            const eleitorTipo = raw.eleitorTipo as 'capitao' | 'presidente' | 'convidado';
-            const base: VotoCapitaoRodada = {
-              id: `voto-sel-r${raw.rodada}-${raw.eleitorId}`,
-              rodada: Number(raw.rodada) || 1,
-              capitaoAssociadoId: String(raw.capitaoAssociadoId || raw.eleitorId || ''),
-              eleitorId: String(raw.eleitorId || ''),
-              eleitorNome: String(raw.eleitorNome || ''),
-              eleitorTipo,
-              timeId: String(raw.timeId || ''),
-              melhorJogadorId: String(raw.melhorJogadorId || ''),
-              enviadoEm: String(raw.enviadoEm || new Date().toISOString()),
-            };
-            if (eleitorTipo !== 'convidado') {
-              base.goleiroId = typeof raw.goleiroId === 'string' ? raw.goleiroId : undefined;
-              base.linhaIds = Array.isArray(raw.linhaIds)
-                ? (raw.linhaIds as string[])
-                : undefined;
-              base.linhaEscalacao = Array.isArray(raw.linhaEscalacao)
-                ? (raw.linhaEscalacao as VotoCapitaoRodada['linhaEscalacao'])
-                : undefined;
-            }
-            return base;
+          const list: VotoCapitaoRodada[] = snap.docs.map((d) =>
+            parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id)
+          );
+          callbacks.onVotosSelecao(list, {
+            fromCache: snap.metadata.fromCache,
+            updatedAtMs: Date.now(),
           });
-          if (list.length > 0) {
-            callbacks.onVotosSelecao(list);
-          }
         },
-        (err) => {
+        (err: unknown) => {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code || '')
+              : '';
+          const msg = err instanceof Error ? err.message : String(err);
+          const permissionDenied =
+            code === 'permission-denied' ||
+            msg.includes('PERMISSION_DENIED') ||
+            msg.includes('permission');
           handleFirestoreError(err, OperationType.LIST, 'votos_selecao');
+          callbacks.onVotosSelecaoError?.({
+            permissionDenied,
+            message: permissionDenied
+              ? 'Sem permissão para ler votos_selecao. Confira se você entrou com a conta da Direção (e-mail verificado) e se as regras do Firestore foram publicadas.'
+              : `Falha ao escutar votos_selecao (${code || msg}).`,
+          });
         }
       )
     );

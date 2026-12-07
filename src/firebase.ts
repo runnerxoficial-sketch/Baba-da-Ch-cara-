@@ -1,9 +1,10 @@
-import { initializeApp } from 'firebase/app';
+import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -107,6 +108,72 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; offline?
     const offline = message.toLowerCase().includes('offline') || (typeof navigator !== 'undefined' && !navigator.onLine);
     return { ok: false, offline, error: message };
   }
+}
+
+export interface EnsureAuthResult {
+  ok: boolean;
+  uid?: string;
+  isAnonymous?: boolean;
+  anonymousDisabled?: boolean;
+  offline?: boolean;
+  code?: string;
+  message?: string;
+}
+
+export async function ensureAnonymousFirebaseAuth(): Promise<EnsureAuthResult> {
+  if (auth.currentUser) {
+    return {
+      ok: true,
+      uid: auth.currentUser.uid,
+      isAnonymous: auth.currentUser.isAnonymous,
+    };
+  }
+  try {
+    const cred = await signInAnonymously(auth);
+    return {
+      ok: true,
+      uid: cred.user.uid,
+      isAnonymous: cred.user.isAnonymous,
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const anonymousDisabled =
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/admin-restricted-operation' ||
+      msg.includes('operation-not-allowed') ||
+      msg.includes('admin-restricted-operation');
+    const offline =
+      code === 'auth/network-request-failed' ||
+      msg.toLowerCase().includes('network') ||
+      (typeof navigator !== 'undefined' && !navigator.onLine);
+    return {
+      ok: false,
+      anonymousDisabled,
+      offline,
+      code,
+      message: anonymousDisabled
+        ? 'Login anônimo desativado no Firebase Console. Ative em Authentication > Método de login > Anônimo.'
+        : offline
+        ? 'Sem conexão com a internet para autenticar no Firebase.'
+        : `Falha no login anônimo (${code || msg}).`,
+    };
+  }
+}
+
+export function getDiagnosticFirebaseInstances(): {
+  diagApp: FirebaseApp;
+  diagAuth: ReturnType<typeof getAuth>;
+  diagDb: Firestore;
+} {
+  const existing = getApps().find((a) => a.name === 'diag-anon-probe');
+  const diagApp = existing ?? initializeApp(firebaseConfig, 'diag-anon-probe');
+  const diagAuth = getAuth(diagApp);
+  const diagDb = getFirestore(diagApp, firebaseConfig.firestoreDatabaseId);
+  return { diagApp, diagAuth, diagDb };
 }
 
 export async function loginDirecaoGoogle(): Promise<User> {

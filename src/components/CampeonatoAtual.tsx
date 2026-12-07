@@ -42,8 +42,9 @@ import {
   calcularSelecaoRodada,
   obterPlacarEfetivoJogo,
 } from '../utils/tournamentEngine';
+import { SubmitVoteFirestoreResult } from '../services/firestoreSync';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
-import { VotacaoCapitaesTab } from './VotacaoCapitaesTab';
+import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 
 interface CampeonatoAtualProps {
@@ -52,6 +53,8 @@ interface CampeonatoAtualProps {
   nivelAcesso: NivelAcesso;
   loggedAssociado: Associado | null;
   isYuri: boolean;
+  isFirebaseAdmin?: boolean;
+  votosSelecaoSyncStatus?: VotosSelecaoSyncStatus;
   campeonato: Campeonato;
   times: TimeCampeonato[];
   jogos: Jogo[];
@@ -77,7 +80,12 @@ interface CampeonatoAtualProps {
   onRegenerarTabela: () => void;
   onOpenSumula: (jogoId: string) => void;
   onUpdateDisciplinaConfig: (patch: Partial<DisciplinaConfig>) => void;
-  onSubmitVotoCapitao: (voto: VotoCapitaoRodada) => void;
+  onSubmitVotoCapitao: (
+    voto: VotoCapitaoRodada,
+    token: string
+  ) => Promise<SubmitVoteFirestoreResult>;
+  onRefreshVotos?: () => Promise<void>;
+  onConnectDirecao?: () => Promise<void>;
   onUpdateSelecaoPrazo: (rodada: number, next: VotacaoPrazoConfig) => void;
   onAddEleitorExtra: (extra: Omit<EleitorExtraRodada, 'id' | 'token' | 'criadoEm'>) => void;
   onRemoveEleitorExtra: (extraId: string, deleteVote: boolean) => void;
@@ -103,6 +111,8 @@ export function CampeonatoAtual({
   nivelAcesso,
   loggedAssociado,
   isYuri,
+  isFirebaseAdmin = false,
+  votosSelecaoSyncStatus,
   campeonato,
   times,
   jogos,
@@ -128,6 +138,8 @@ export function CampeonatoAtual({
   onOpenSumula,
   onUpdateDisciplinaConfig,
   onSubmitVotoCapitao,
+  onRefreshVotos,
+  onConnectDirecao,
   onUpdateSelecaoPrazo,
   onAddEleitorExtra,
   onRemoveEleitorExtra,
@@ -1431,6 +1443,8 @@ export function CampeonatoAtual({
           nivelAcesso={nivelAcesso}
           loggedAssociado={loggedAssociado}
           isYuri={isYuri}
+          isFirebaseAdmin={isFirebaseAdmin}
+          votosSelecaoSyncStatus={votosSelecaoSyncStatus}
           times={times}
           jogos={jogos}
           associados={associados}
@@ -1443,6 +1457,8 @@ export function CampeonatoAtual({
           eleitoresTokens={eleitoresTokens}
           mostrarVotosIndividuaisPorRodada={mostrarVotosIndividuaisPorRodada}
           onSubmitVotoCapitao={onSubmitVotoCapitao}
+          onRefreshVotos={onRefreshVotos}
+          onConnectDirecao={onConnectDirecao}
           onUpdateSelecaoPrazo={onUpdateSelecaoPrazo}
           onAddEleitorExtra={onAddEleitorExtra}
           onRemoveEleitorExtra={onRemoveEleitorExtra}

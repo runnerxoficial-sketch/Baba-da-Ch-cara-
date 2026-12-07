@@ -180,13 +180,14 @@ service cloud.firestore {
           'jogadoresDoDiaIds', 'criadoEm'
         ]) &&
         isValidId(data.id) &&
+        data.id == data.token &&
         data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
         isValidId(data.eleitorId) &&
         data.tipo in ['capitao', 'presidente', 'convidado'] &&
         (!('ehAssociado' in data) || data.ehAssociado is bool) &&
         (!('associadoId' in data) || isValidId(data.associadoId)) &&
         data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 120 &&
-        data.token is string && data.token.size() >= 6 && data.token.size() <= 128 &&
+        isValidId(data.token) && data.token.size() >= 12 && data.token.size() <= 128 &&
         data.aberta is bool &&
         (!('encerraEm' in data) || data.encerraEm == null || (data.encerraEm is string && data.encerraEm.size() <= 64)) &&
         (!('encerraEmTs' in data) || data.encerraEmTs == null || data.encerraEmTs is timestamp) &&
@@ -197,14 +198,16 @@ service cloud.firestore {
     function isValidVotoSelecao(data) {
       return data.keys().hasAll([
           'id', 'rodada', 'eleitorDocId', 'eleitorId', 'eleitorNome',
-          'eleitorTipo', 'capitaoAssociadoId', 'token', 'melhorJogadorId', 'enviadoEm'
+          'eleitorTipo', 'capitaoAssociadoId', 'token', 'melhorJogadorId', 'voterUid', 'enviadoEm'
         ]) &&
         data.keys().hasOnly([
           'id', 'rodada', 'eleitorDocId', 'eleitorId', 'eleitorNome',
           'eleitorTipo', 'capitaoAssociadoId', 'timeId', 'token',
-          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao', 'enviadoEm'
+          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao', 'voterUid', 'enviadoEm'
         ]) &&
         isValidId(data.id) &&
+        data.id == data.token &&
+        data.eleitorDocId == data.token &&
         data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
         isValidId(data.eleitorDocId) &&
         isValidId(data.eleitorId) &&
@@ -212,8 +215,9 @@ service cloud.firestore {
         data.eleitorTipo in ['capitao', 'presidente', 'convidado'] &&
         isValidId(data.capitaoAssociadoId) &&
         (!('timeId' in data) || (data.timeId is string && data.timeId.size() <= 128)) &&
-        isValidId(data.token) && data.token.size() >= 6 &&
+        isValidId(data.token) && data.token.size() >= 12 &&
         isValidId(data.melhorJogadorId) &&
+        data.voterUid is string && data.voterUid == request.auth.uid && data.voterUid.size() <= 128 &&
         data.enviadoEm is string && data.enviadoEm.size() <= 64 &&
         (
           (
@@ -248,8 +252,9 @@ service cloud.firestore {
           eleitor.jogadoresDoDiaIds.size() == 0 ||
           data.melhorJogadorId in eleitor.jogadoresDoDiaIds
         ) &&
-        votoId == ('voto_r' + string(data.rodada) + '_' + data.token) &&
-        data.id == votoId;
+        votoId == data.token &&
+        data.id == votoId &&
+        data.eleitorDocId == votoId;
     }
 
     function isMatchingEleitorForVote(votoId, data) {
@@ -369,43 +374,40 @@ service cloud.firestore {
       allow delete: if isValidId(msgId) && isDirecao();
     }
 
-    // Eleitores autorizados da Seleção da Rodada / Melhor Jogador (tokens privados para Direção)
+    // Eleitores autorizados da Seleção da Rodada / Melhor Jogador (chaveados pelo token privado)
     match /eleitores_votacao/{eleitorDocId} {
-      allow get: if isValidId(eleitorDocId) && isDirecao();
+      allow get: if isValidId(eleitorDocId) && (
+        isDirecao() || (isSignedIn() && eleitorDocId.size() >= 12)
+      );
       allow list: if isDirecao();
       allow create: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecao() &&
-        incoming().id == eleitorDocId;
+        incoming().id == eleitorDocId && incoming().token == eleitorDocId;
       allow update: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecao() &&
-        incoming().id == eleitorDocId;
+        incoming().id == eleitorDocId && incoming().token == eleitorDocId;
       allow delete: if isValidId(eleitorDocId) && isDirecao();
     }
 
-    // Votos individuais (leitura restrita à Direção; validação estrita por tipo de eleitor)
+    // Votos individuais (votos_selecao/{token}: apenas CREATE para eleitores; UPDATE/DELETE/LIST apenas Direção)
     match /votos_selecao/{votoId} {
-      allow get: if isValidId(votoId) && isDirecao();
+      allow get: if isValidId(votoId) && (
+        isDirecao() ||
+        (isSignedIn() && votoId.size() >= 12 && exists(/databases/$(database)/documents/eleitores_votacao/$(votoId)))
+      );
       allow list: if isDirecao();
-      allow create: if isValidId(votoId) && isValidVotoSelecao(incoming()) && (
+      allow create: if isValidId(votoId) && isSignedIn() && isValidVotoSelecao(incoming()) && (
         (
           isDirecao() &&
-          votoId == ('voto_r' + string(incoming().rodada) + '_' + incoming().token) &&
-          incoming().id == votoId
+          votoId == incoming().token &&
+          incoming().id == votoId &&
+          incoming().eleitorDocId == votoId
         ) ||
-        (
-          isVerifiedUser() &&
-          isMatchingEleitorForVote(votoId, incoming())
-        )
+        isMatchingEleitorForVote(votoId, incoming())
       );
-      allow update: if isValidId(votoId) && isValidVotoSelecao(incoming()) && (
-        (
-          isDirecao() &&
-          votoId == ('voto_r' + string(incoming().rodada) + '_' + incoming().token) &&
-          incoming().id == votoId
-        ) ||
-        (
-          isVerifiedUser() &&
-          isMatchingEleitorForVote(votoId, incoming())
-        )
-      );
+      allow update: if isValidId(votoId) && isDirecao() && isValidVotoSelecao(incoming()) &&
+        votoId == incoming().token &&
+        incoming().id == votoId &&
+        incoming().token == existing().token &&
+        incoming().eleitorId == existing().eleitorId;
       allow delete: if isValidId(votoId) && isDirecao();
     }
   }

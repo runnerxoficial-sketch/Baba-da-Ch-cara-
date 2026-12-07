@@ -3,7 +3,9 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Award,
+  Bell,
   Calendar,
+  CheckCircle2,
   Download,
   Home,
   Moon,
@@ -18,6 +20,7 @@ import {
   Wallet,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { AssociadosTab } from './components/AssociadosTab';
 import { AssociadoPerfilModal } from './components/AssociadoPerfilModal';
@@ -26,6 +29,7 @@ import { AccessSession, AuthGate } from './components/AuthGate';
 import { CalendarioTab } from './components/CalendarioTab';
 import { CampeonatoAtual } from './components/CampeonatoAtual';
 import { CampeoesHistoria } from './components/CampeoesHistoria';
+import { DiagnosticoFirebaseModal } from './components/DiagnosticoFirebaseModal';
 import { FinanceiroTab } from './components/FinanceiroTab';
 import { HubInicio } from './components/HubInicio';
 import { ImportarCopaFacilModal } from './components/ImportarCopaFacilModal';
@@ -33,16 +37,23 @@ import { MaisMenuModal } from './components/MaisMenuModal';
 import { MemorialSection } from './components/MemorialSection';
 import { SqlSchemaModal } from './components/SqlSchemaModal';
 import { SumulaModal } from './components/SumulaModal';
-import { StandaloneVoterContext, VotacaoCapitaesTab } from './components/VotacaoCapitaesTab';
+import {
+  StandaloneVoterContext,
+  VotacaoCapitaesTab,
+  VotosSelecaoSyncStatus,
+} from './components/VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './components/VotacaoPrazoControls';
 import { gerarTabelaTurnoReturno, INITIAL_STATE } from './data/initialData';
-import { auth, testFirestoreConnection } from './firebase';
+import { auth, loginDirecaoGoogle, testFirestoreConnection } from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
+  fetchStandaloneVotingContextFromFirestore,
   flushOfflineQueue,
+  forceFetchVotosSelecaoFromServer,
   getOfflineQueueCount,
   mergeAssociadosContacts,
+  migrateLegacyVotesToFirestoreOnce,
   pushFinanceiroConfigToFirestore,
   pushFinanceiroMovimentoToFirestore,
   pushMemorialHomenagemToFirestore,
@@ -51,9 +62,12 @@ import {
   pushPrivateFinanceToFirestore,
   pushPublicStateToFirestore,
   pushVotoCraqueToFirestore,
+  submitVotoSelecaoToFirestore,
+  SubmitVoteFirestoreResult,
   subscribeRealtimeClubData,
   syncVotacaoRodadasToFirestore,
   verifyIsFirebaseAdmin,
+  VOTES_MIGRATION_SENTINEL_KEY,
 } from './services/firestoreSync';
 import {
   ADMIN_CELULAR,
@@ -111,6 +125,16 @@ const STORAGE_KEY_V1 = 'baba_chacara_store_v1';
 const THEME_STORAGE_KEY = 'baba_chacara_theme';
 const SESSION_STORAGE_KEY = 'baba_chacara_access_session_v2';
 const BROADCAST_CHANNEL_NAME = 'baba_chacara_sync_v1';
+const PRESIDENT_SEEN_VOTES_KEY = 'baba_president_seen_votes_v1';
+const PRESIDENT_NOTIFS_KEY = 'baba_president_vote_notifs_v1';
+
+interface VoteNotificationItem {
+  id: string;
+  rodada: number;
+  message: string;
+  timestampIso: string;
+  read: boolean;
+}
 
 const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: 'inicio', label: 'Início' },
@@ -485,9 +509,26 @@ export default function App() {
   const [sqlModalOpen, setSqlModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [maisModalOpen, setMaisModalOpen] = useState(false);
+  const [diagModalOpen, setDiagModalOpen] = useState(false);
   const [copaFacilOpen, setCopaFacilOpen] = useState(false);
   const [copaBackupStore, setCopaBackupStore] = useState<ClubStoreState | null>(null);
   const [iosGuideToast, setIosGuideToast] = useState(false);
+  const [votosSelecaoSyncStatus, setVotosSelecaoSyncStatus] = useState<VotosSelecaoSyncStatus>({
+    status: 'needs_direcao_auth',
+    lastUpdatedAtMs: null,
+  });
+  const [voteNotifications, setVoteNotifications] = useState<VoteNotificationItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(PRESIDENT_NOTIFS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 40) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeVoteToasts, setActiveVoteToasts] = useState<VoteNotificationItem[]>([]);
+  const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
 
   // Detecção de link individual de votação (?votarRodada=R&token=T) sem exigir login
   const standaloneParams = useMemo(() => {
@@ -517,6 +558,20 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const { isInstalled: pwaInstalled, triggerInstall } = usePWAInstall();
   const applyingRemoteRef = useRef(false);
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const seenVoteKeysRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = localStorage.getItem(PRESIDENT_SEEN_VOTES_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
+  const seenAllCapsRoundsRef = useRef<Set<number>>(new Set());
 
   const loggedAssociado = useMemo(
     () =>
@@ -594,13 +649,15 @@ export default function App() {
     }
   }, [theme]);
 
-  // Persiste store localmente e notifica outras abas em tempo real
+  // Persiste store localmente (sem armazenar votosCapitaes após migração para o Firestore) e notifica outras abas
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(store));
+      const migrated = Boolean(localStorage.getItem(VOTES_MIGRATION_SENTINEL_KEY));
+      const storeToPersist = migrated ? { ...store, votosCapitaes: [] } : store;
+      localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(storeToPersist));
       if (!applyingRemoteRef.current && typeof BroadcastChannel !== 'undefined') {
         const bc = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-        bc.postMessage({ type: 'store_update', store });
+        bc.postMessage({ type: 'store_update', store: storeToPersist });
         bc.close();
       }
     } catch {
@@ -669,8 +726,118 @@ export default function App() {
     return () => unsubAuth();
   }, []);
 
+  const isYuriRef = useRef(isYuri);
+  isYuriRef.current = isYuri;
+
+  // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
+  const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {
+    if (!isYuriRef.current) return;
+    const currentStore = storeRef.current;
+    const newItems: VoteNotificationItem[] = [];
+    let seenChanged = false;
+
+    for (const v of incomingVotes) {
+      const key = `${v.rodada}:${v.eleitorId || v.capitaoAssociadoId || v.id}`;
+      if (seenVoteKeysRef.current.has(key)) continue;
+      seenVoteKeysRef.current.add(key);
+      seenChanged = true;
+
+      const assoc = v.capitaoAssociadoId
+        ? currentStore.associados.find((a) => a.id === v.capitaoAssociadoId)
+        : undefined;
+      const nome = v.eleitorNome || assoc?.apelido || assoc?.nome || 'Eleitor';
+      let roleLabel = 'Convidado';
+      if (v.eleitorTipo === 'presidente') {
+        roleLabel = 'Presidente';
+      } else if (v.eleitorTipo !== 'convidado') {
+        const team = currentStore.times.find(
+          (t) =>
+            (v.timeId && t.id === v.timeId) ||
+            (v.capitaoAssociadoId && t.capitaoAssociadoId === v.capitaoAssociadoId)
+        );
+        roleLabel = team ? `Capitão do ${team.nomeTime}` : 'Capitão';
+      }
+
+      newItems.push({
+        id: `notif-${key}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        rodada: v.rodada,
+        message: `✔ ${nome} votou (${roleLabel}) · ${v.rodada}ª Rodada`,
+        timestampIso: v.enviadoEm || new Date().toISOString(),
+        read: false,
+      });
+    }
+
+    const captains = getCapitaesObrigatoriosDosTimes(currentStore.times, currentStore.associados);
+    if (captains.length > 0) {
+      for (const r of [1, 2, 3]) {
+        const alreadyAllCaps = seenAllCapsRoundsRef.current.has(r);
+        const isRevealed = (currentStore.revelacoesRodada || []).some(
+          (rev) => rev.rodada === r && rev.revelada
+        );
+        if (alreadyAllCaps || isRevealed) continue;
+
+        const rVotes = incomingVotes.filter((v) => v.rodada === r);
+        const allVoted = captains.every(({ associado }) =>
+          rVotes.some(
+            (v) =>
+              v.eleitorTipo !== 'convidado' &&
+              (v.capitaoAssociadoId === associado.id || v.eleitorId === `cap_${associado.id}`)
+          )
+        );
+        if (allVoted) {
+          seenAllCapsRoundsRef.current.add(r);
+          if (newItems.some((item) => item.rodada === r)) {
+            newItems.push({
+              id: `notif-allcaps-r${r}-${Date.now()}`,
+              rodada: r,
+              message: `Todos os capitães já votaram na ${r}ª Rodada. Você já pode encerrar a votação.`,
+              timestampIso: new Date().toISOString(),
+              read: false,
+            });
+          }
+        }
+      }
+    }
+
+    if (seenChanged) {
+      try {
+        localStorage.setItem(
+          PRESIDENT_SEEN_VOTES_KEY,
+          JSON.stringify(Array.from(seenVoteKeysRef.current).slice(-200))
+        );
+      } catch {
+        // ignore
+      }
+    }
+
+    if (newItems.length > 0) {
+      setVoteNotifications((prev) => {
+        const next = [...newItems.reverse(), ...prev].slice(0, 40);
+        try {
+          localStorage.setItem(PRESIDENT_NOTIFS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setActiveVoteToasts((prev) => [...prev, ...newItems].slice(-4));
+      for (const item of newItems) {
+        window.setTimeout(() => {
+          setActiveVoteToasts((prev) => prev.filter((t) => t.id !== item.id));
+        }, 6500);
+      }
+    }
+  }, []);
+
   // Subscrições em tempo real do Firestore
   useEffect(() => {
+    if (!isFirebaseAdmin) {
+      setVotosSelecaoSyncStatus({
+        status: 'needs_direcao_auth',
+        lastUpdatedAtMs: null,
+      });
+    }
+
     const unsub = subscribeRealtimeClubData(isFirebaseAdmin, {
       onPublicPayload: (payload, updatedAt) => {
         applyingRemoteRef.current = true;
@@ -729,10 +896,24 @@ export default function App() {
       onVotos: (votosCraque) => {
         setStore((prev) => ({ ...prev, votosCraque }));
       },
-      onVotosSelecao: (incoming) => {
+      onVotosSelecao: (incoming, meta) => {
+        setVotosSelecaoSyncStatus({
+          status: 'live',
+          lastUpdatedAtMs: meta.updatedAtMs,
+          fromCache: meta.fromCache,
+          errorMessage: undefined,
+        });
         setStore((prev) => {
+          let migrated = false;
+          try {
+            migrated = Boolean(localStorage.getItem(VOTES_MIGRATION_SENTINEL_KEY));
+          } catch {
+            migrated = false;
+          }
+          if (migrated) {
+            return { ...prev, votosCapitaes: incoming };
+          }
           const current = prev.votosCapitaes || [];
-          let changed = false;
           const merged = [...current];
           for (const inc of incoming) {
             const idx = merged.findIndex(
@@ -742,15 +923,18 @@ export default function App() {
                   (inc.capitaoAssociadoId && v.capitaoAssociadoId === inc.capitaoAssociadoId) ||
                   v.id === inc.id)
             );
-            if (idx === -1) {
-              merged.push(inc);
-              changed = true;
-            } else if (Date.parse(inc.enviadoEm) > Date.parse(merged[idx].enviadoEm)) {
-              merged[idx] = inc;
-              changed = true;
-            }
+            if (idx === -1) merged.push(inc);
+            else merged[idx] = inc;
           }
-          return changed ? { ...prev, votosCapitaes: merged } : prev;
+          return { ...prev, votosCapitaes: merged };
+        });
+        processPresidentVoteNotifications(incoming);
+      },
+      onVotosSelecaoError: ({ permissionDenied, message }) => {
+        setVotosSelecaoSyncStatus({
+          status: permissionDenied ? 'permission_denied' : 'error',
+          lastUpdatedAtMs: null,
+          errorMessage: message,
         });
       },
       onParticipacoes: (participacoesMensais) => {
@@ -805,7 +989,56 @@ export default function App() {
       },
     });
     return () => unsub();
-  }, [isFirebaseAdmin]);
+  }, [isFirebaseAdmin, processPresidentVoteNotifications]);
+
+  const handleRefreshVotosSelecao = useCallback(async () => {
+    if (!isFirebaseAdmin) {
+      setVotosSelecaoSyncStatus({
+        status: 'needs_direcao_auth',
+        lastUpdatedAtMs: null,
+      });
+      return;
+    }
+    const res = await forceFetchVotosSelecaoFromServer();
+    if (res.ok && res.votos) {
+      setVotosSelecaoSyncStatus({
+        status: 'live',
+        lastUpdatedAtMs: res.fetchedAtMs || Date.now(),
+        fromCache: false,
+        errorMessage: undefined,
+      });
+      setStore((prev) => ({ ...prev, votosCapitaes: res.votos! }));
+      processPresidentVoteNotifications(res.votos);
+    } else {
+      setVotosSelecaoSyncStatus({
+        status: res.permissionDenied ? 'permission_denied' : 'error',
+        lastUpdatedAtMs: null,
+        errorMessage: res.message,
+      });
+    }
+  }, [isFirebaseAdmin, processPresidentVoteNotifications]);
+
+  const handleConnectDirecao = useCallback(async () => {
+    try {
+      await loginDirecaoGoogle();
+    } catch {
+      setAuthModalOpen(true);
+    }
+  }, []);
+
+  // Migração única automática de votos antigos (/tmp e localStorage) para o Firestore
+  useEffect(() => {
+    if (standaloneParams || !isYuri || !isFirebaseAdmin || !isOnline) return;
+    let cancelled = false;
+    void migrateLegacyVotesToFirestoreOnce(storeRef.current).then(({ migratedCount }) => {
+      if (!cancelled && migratedCount > 0) {
+        void handleRefreshVotosSelecao();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [standaloneParams, isYuri, isFirebaseAdmin, isOnline, handleRefreshVotosSelecao]);
 
   // Flush automático da fila offline ao voltar a conexão
   useEffect(() => {
@@ -927,223 +1160,45 @@ export default function App() {
     });
   }, [standaloneParams, store.times, store.associados]);
 
-  // Carrega contexto de votação por link individual (?votarRodada=R&token=T)
-  useEffect(() => {
+  // Carrega contexto de votação por link individual (?votarRodada=R&token=T) direto do Firestore
+  const loadStandaloneVotingContext = useCallback(async () => {
     if (!standaloneParams) return;
-    let active = true;
-    const loadStandalone = async () => {
-      try {
-        const res = await fetch(
-          `/api/votacao/state?rodada=${standaloneParams.rodada}&token=${encodeURIComponent(
-            standaloneParams.token
-          )}`
-        );
-        const data = (await res.json()) as {
-          ok?: boolean;
-          message?: string;
-          voter?: StandaloneVoterContext;
-          existingVote?: VotoCapitaoRodada | null;
-          snapshot?: Partial<ClubStoreState> | null;
-        };
-        if (active && res.ok && data.ok && data.voter) {
-          const normalizedTipo =
-            (data.voter.tipo as string) === 'associado' ? 'convidado' : data.voter.tipo;
-          setStandaloneState({
-            loading: false,
-            error: '',
-            voter: { ...data.voter, tipo: normalizedTipo },
-            existingVote: data.existingVote ?? null,
-            snapshot: data.snapshot ?? null,
-          });
-          return;
-        }
-        // Fallback local (mesmo navegador antes do sync)
-        const localExtra = (store.eleitoresExtras || []).find(
-          (e) => e.rodada === standaloneParams.rodada && e.token === standaloneParams.token
-        );
-        if (localExtra && active) {
-          const exVote =
-            (store.votosCapitaes || []).find(
-              (v) => v.rodada === standaloneParams.rodada && v.eleitorId === localExtra.id
-            ) ?? null;
-          setStandaloneState({
-            loading: false,
-            error: '',
-            voter: {
-              rodada: standaloneParams.rodada,
-              token: standaloneParams.token,
-              eleitorId: localExtra.id,
-              nome: localExtra.nome,
-              tipo: 'convidado',
-              ehAssociado: Boolean(localExtra.ehAssociado ?? localExtra.associadoId),
-              associadoId: localExtra.associadoId,
-            },
-            existingVote: exVote,
-            snapshot: null,
-          });
-          return;
-        }
-        const caps = getCapitaesObrigatoriosDosTimes(store.times, store.associados);
-        const matchedCap = caps.find(
-          ({ associado }) =>
-            (store.eleitoresTokens || {})[
-              `r${standaloneParams.rodada}_cap_${associado.id}`
-            ] === standaloneParams.token
-        );
-        if (matchedCap && active) {
-          const eleitorId = `cap_${matchedCap.associado.id}`;
-          const exVote =
-            (store.votosCapitaes || []).find(
-              (v) =>
-                v.rodada === standaloneParams.rodada &&
-                (v.eleitorId === eleitorId || v.capitaoAssociadoId === matchedCap.associado.id)
-            ) ?? null;
-          setStandaloneState({
-            loading: false,
-            error: '',
-            voter: {
-              rodada: standaloneParams.rodada,
-              token: standaloneParams.token,
-              eleitorId,
-              nome: matchedCap.associado.apelido || matchedCap.associado.nome,
-              tipo: 'capitao',
-              associadoId: matchedCap.associado.id,
-            },
-            existingVote: exVote,
-            snapshot: null,
-          });
-          return;
-        }
-        if (active) {
-          setStandaloneState({
-            loading: false,
-            error: data.message || 'Link de votação inválido ou removido.',
-            voter: null,
-            existingVote: null,
-            snapshot: null,
-          });
-        }
-      } catch {
-        if (active) {
-          setStandaloneState({
-            loading: false,
-            error: 'Não foi possível validar seu link de votação no servidor.',
-            voter: null,
-            existingVote: null,
-            snapshot: null,
-          });
-        }
-      }
-    };
-    void loadStandalone();
-    return () => {
-      active = false;
-    };
+    setStandaloneState((prev) => ({ ...prev, loading: true, error: '' }));
+    const res = await fetchStandaloneVotingContextFromFirestore(
+      standaloneParams.rodada,
+      standaloneParams.token
+    );
+    if (res.ok && res.voter) {
+      setStandaloneState({
+        loading: false,
+        error: '',
+        voter: res.voter,
+        existingVote: res.existingVote ?? null,
+        snapshot: res.snapshot ?? null,
+      });
+    } else {
+      setStandaloneState({
+        loading: false,
+        error:
+          res.error ||
+          'Não foi possível validar seu link de votação no Firestore.',
+        voter: null,
+        existingVote: null,
+        snapshot: null,
+      });
+    }
   }, [standaloneParams]);
 
-  // Sincroniza eleitores, tokens, jogadores do dia e prazos com o servidor (e Firestore)
   useEffect(() => {
-    if (standaloneParams || !isYuri) return;
+    if (!standaloneParams) return;
+    void loadStandaloneVotingContext();
+  }, [standaloneParams, loadStandaloneVotingContext]);
+
+  // Sincroniza eleitores_votacao (tokens, prazos e jogadores do dia) diretamente no Firestore
+  useEffect(() => {
+    if (standaloneParams || !isYuri || !isFirebaseAdmin) return;
     const timeout = window.setTimeout(() => {
-      const votersByRound: Record<
-        string,
-        Array<{
-          rodada: number;
-          token: string;
-          eleitorId: string;
-          nome: string;
-          tipo: string;
-          ehAssociado?: boolean;
-          associadoId?: string;
-        }>
-      > = {};
-      const captains = getCapitaesObrigatoriosDosTimes(store.times, store.associados);
-      const tokensMap = store.eleitoresTokens || {};
-      const extras = store.eleitoresExtras || [];
-      const jogadoresDoDiaByRound: Record<string, string[]> = {};
-
-      for (const rodada of [1, 2, 3]) {
-        const list: Array<{
-          rodada: number;
-          token: string;
-          eleitorId: string;
-          nome: string;
-          tipo: string;
-          ehAssociado?: boolean;
-          associadoId?: string;
-        }> = [];
-        for (const { associado } of captains) {
-          const eleitorId = `cap_${associado.id}`;
-          const token = tokensMap[`r${rodada}_cap_${associado.id}`];
-          if (token) {
-            list.push({
-              rodada,
-              token,
-              eleitorId,
-              nome: associado.apelido || associado.nome,
-              tipo: 'capitao',
-              associadoId: associado.id,
-            });
-          }
-        }
-        for (const ex of extras.filter((e) => e.rodada === rodada)) {
-          list.push({
-            rodada,
-            token: ex.token,
-            eleitorId: ex.id,
-            nome: ex.nome,
-            tipo: 'convidado',
-            ehAssociado: Boolean(ex.ehAssociado ?? ex.associadoId),
-            associadoId: ex.associadoId,
-          });
-        }
-        votersByRound[String(rodada)] = list;
-        jogadoresDoDiaByRound[String(rodada)] = getJogadoresQueAtuaramNaRodada({
-          rodada,
-          jogos: store.jogos,
-          sumulas: store.sumulas,
-          eventos: store.eventos,
-          associados: store.associados,
-          times: store.times,
-        }).ids;
-      }
-
-      const votesByRound: Record<string, VotoCapitaoRodada[]> = {};
-      for (const rodada of [1, 2, 3]) {
-        votesByRound[String(rodada)] = (store.votosCapitaes || []).filter(
-          (v) => v.rodada === rodada
-        );
-      }
-
-      void fetch('/api/votacao/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          votersByRound,
-          votesByRound,
-          snapshot: {
-            campeonatoAtual: store.campeonatoAtual,
-            times: store.times,
-            associados: store.associados.map((a) => ({
-              ...a,
-              telefone: '',
-              email: '',
-              senhaHash: undefined,
-            })),
-            jogos: store.jogos,
-            sumulas: store.sumulas,
-            eventos: store.eventos,
-            jogadoresDoDiaByRound,
-            selecaoPrazos: store.selecaoPrazos || {},
-            eleitoresExtras: store.eleitoresExtras || [],
-            revelacoesRodada: store.revelacoesRodada || [],
-          },
-        }),
-      }).catch(() => {});
-
-      if (isFirebaseAdmin) {
-        void syncVotacaoRodadasToFirestore(store);
-      }
+      void syncVotacaoRodadasToFirestore(store);
     }, 350);
 
     return () => window.clearTimeout(timeout);
@@ -1156,67 +1211,10 @@ export default function App() {
     store.eleitoresExtras,
     store.eleitoresTokens,
     store.selecaoPrazos,
-    store.revelacoesRodada,
-    store.votosCapitaes,
     store.jogos,
     store.sumulas,
     store.eventos,
-    store.campeonatoAtual,
   ]);
-
-  // Busca votos externos recebidos pelos links individuais periodicamente
-  useEffect(() => {
-    if (standaloneParams) return;
-    let active = true;
-    const pullRelayVotes = async () => {
-      try {
-        const res = await fetch('/api/votacao/state');
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          ok?: boolean;
-          votesByRound?: Record<string, VotoCapitaoRodada[]>;
-        };
-        if (!active || !data.ok || !data.votesByRound) return;
-        const incoming = Object.values(data.votesByRound).flat();
-        if (incoming.length === 0) return;
-
-        setStore((prev) => {
-          const current = prev.votosCapitaes || [];
-          let changed = false;
-          const merged = [...current];
-          for (const inc of incoming) {
-            const idx = merged.findIndex(
-              (v) =>
-                v.rodada === inc.rodada &&
-                ((v.eleitorId && inc.eleitorId && v.eleitorId === inc.eleitorId) ||
-                  (inc.capitaoAssociadoId && v.capitaoAssociadoId === inc.capitaoAssociadoId) ||
-                  v.id === inc.id)
-            );
-            if (idx === -1) {
-              merged.push(inc);
-              changed = true;
-            } else if (Date.parse(inc.enviadoEm) > Date.parse(merged[idx].enviadoEm)) {
-              merged[idx] = inc;
-              changed = true;
-            }
-          }
-          return changed ? { ...prev, votosCapitaes: merged } : prev;
-        });
-      } catch {
-        // ignore
-      }
-    };
-
-    void pullRelayVotes();
-    const id = window.setInterval(pullRelayVotes, 15000);
-    const onFocus = () => void pullRelayVotes();
-    window.addEventListener('focus', onFocus);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [standaloneParams]);
 
   // Busca homenagens do mural do Memorial enviadas pelo servidor relay
   useEffect(() => {
@@ -1646,8 +1644,18 @@ export default function App() {
     );
   };
 
-  const handleSubmitVotoCapitao = (voto: VotoCapitaoRodada) => {
-    if (nivelAcesso === 'convidado') return;
+  const handleSubmitVotoCapitao = async (
+    voto: VotoCapitaoRodada,
+    token: string
+  ): Promise<SubmitVoteFirestoreResult> => {
+    if (nivelAcesso === 'convidado') {
+      return {
+        ok: false,
+        status: 'permission_denied',
+        message: 'Visitantes não podem registrar voto nesta votação.',
+      };
+    }
+
     const rawTipo = voto.eleitorTipo as string | undefined;
     const isGuestVote =
       rawTipo === 'convidado' ||
@@ -1656,7 +1664,13 @@ export default function App() {
 
     let sanitizedVote: VotoCapitaoRodada;
     if (isGuestVote) {
-      if (!voto.melhorJogadorId) return;
+      if (!voto.melhorJogadorId) {
+        return {
+          ok: false,
+          status: 'error',
+          message: 'Selecione o melhor jogador antes de confirmar.',
+        };
+      }
       const { ids } = getJogadoresQueAtuaramNaRodada({
         rodada: voto.rodada,
         jogos: store.jogos,
@@ -1665,9 +1679,15 @@ export default function App() {
         associados: store.associados,
         times: store.times,
       });
-      if (ids.length > 0 && !ids.includes(voto.melhorJogadorId)) return;
+      if (ids.length > 0 && !ids.includes(voto.melhorJogadorId)) {
+        return {
+          ok: false,
+          status: 'error',
+          message: 'O jogador escolhido não atuou nesta rodada.',
+        };
+      }
       sanitizedVote = {
-        id: voto.id,
+        id: token || voto.id,
         rodada: voto.rodada,
         capitaoAssociadoId: voto.capitaoAssociadoId,
         eleitorId: voto.eleitorId,
@@ -1687,30 +1707,70 @@ export default function App() {
         !voto.melhorJogadorId ||
         !uniquePlayers.has(voto.melhorJogadorId)
       ) {
-        return;
+        return {
+          ok: false,
+          status: 'error',
+          message: 'Monte 1 goleiro + 6 jogadores de linha e escolha o melhor entre eles.',
+        };
       }
       sanitizedVote = {
         ...voto,
+        id: token || voto.id,
         eleitorTipo: rawTipo === 'presidente' ? 'presidente' : 'capitao',
         linhaIds,
       };
     }
 
-    commitStore((prev) => {
-      const list = prev.votosCapitaes || [];
-      const filtered = list.filter(
-        (v) =>
-          !(
-            v.rodada === sanitizedVote.rodada &&
-            ((v.eleitorId && sanitizedVote.eleitorId && v.eleitorId === sanitizedVote.eleitorId) ||
-              v.capitaoAssociadoId === sanitizedVote.capitaoAssociadoId)
-          )
-      );
-      return {
-        ...prev,
-        votosCapitaes: [...filtered, sanitizedVote],
-      };
+    const upsertVoteLocal = (saved: VotoCapitaoRodada) => {
+      setStore((prev) => {
+        const list = prev.votosCapitaes || [];
+        const filtered = list.filter(
+          (v) =>
+            !(
+              v.rodada === saved.rodada &&
+              ((v.eleitorId && saved.eleitorId && v.eleitorId === saved.eleitorId) ||
+                v.capitaoAssociadoId === saved.capitaoAssociadoId ||
+                v.id === saved.id)
+            )
+        );
+        return {
+          ...prev,
+          votosCapitaes: [...filtered, saved],
+        };
+      });
+    };
+
+    const res = await submitVotoSelecaoToFirestore({
+      token,
+      voto: sanitizedVote,
+      isGuest: isGuestVote,
     });
+
+    if (res.ok && res.status === 'confirmed') {
+      upsertVoteLocal(res.voto);
+      return res;
+    }
+
+    if (!res.ok && res.status === 'already_voted' && res.existingVote) {
+      upsertVoteLocal(res.existingVote);
+      return res;
+    }
+
+    if (!res.ok && res.status === 'pending_offline') {
+      const originalWait = res.waitForServerConfirm;
+      return {
+        ...res,
+        waitForServerConfirm: async () => {
+          const confirmRes = await originalWait();
+          if (confirmRes.confirmed) {
+            upsertVoteLocal(res.voto);
+          }
+          return confirmRes;
+        },
+      };
+    }
+
+    return res;
   };
 
   const handleUpdateSelecaoPrazo = (rodada: number, next: VotacaoPrazoConfig) => {
@@ -2113,19 +2173,28 @@ export default function App() {
         <main className="max-w-5xl mx-auto px-3 sm:px-6 py-5">
           {standaloneState.loading ? (
             <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-8 text-center text-xs text-slate-500 dark:text-slate-300">
-              Validando seu link individual de votação...
+              Conectando ao Firestore e validando seu link individual de votação...
             </div>
           ) : standaloneState.error || !standaloneState.voter ? (
-            <div className="bg-white dark:bg-[#0C2422] border border-red-500/40 rounded-2xl p-8 text-center space-y-3">
+            <div className="bg-white dark:bg-[#0C2422] border border-red-500/40 rounded-2xl p-8 text-center space-y-4">
               <p className="font-display text-base font-bold text-slate-900 dark:text-white">
                 {standaloneState.error || 'Link de votação inválido ou removido.'}
               </p>
-              <a
-                href="/"
-                className="inline-flex min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold items-center"
-              >
-                Abrir aplicativo principal
-              </a>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadStandaloneVotingContext()}
+                  className="inline-flex min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-800/70 text-slate-700 dark:text-slate-200 text-xs font-bold items-center cursor-pointer"
+                >
+                  Tentar de novo
+                </button>
+                <a
+                  href="/"
+                  className="inline-flex min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold items-center"
+                >
+                  Abrir aplicativo principal
+                </a>
+              </div>
             </div>
           ) : (
             <VotacaoCapitaesTab
@@ -2144,41 +2213,31 @@ export default function App() {
               eleitoresTokens={store.eleitoresTokens || {}}
               mostrarVotosIndividuaisPorRodada={{}}
               standaloneVoter={standaloneState.voter}
-              onSubmitVotoCapitao={async (voto) => {
-                try {
-                  const res = await fetch('/api/votacao/voto', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      rodada: standaloneParams.rodada,
-                      token: standaloneParams.token,
-                      voto,
-                    }),
-                  });
-                  const data = (await res.json()) as {
-                    ok?: boolean;
-                    voto?: VotoCapitaoRodada;
+              onSubmitVotoCapitao={async (voto, token) => {
+                const isGuestVote = standaloneState.voter?.tipo === 'convidado';
+                const res = await submitVotoSelecaoToFirestore({
+                  token: token || standaloneParams.token,
+                  voto,
+                  isGuest: isGuestVote,
+                });
+                if (res.ok && res.status === 'confirmed') {
+                  setStandaloneState((prev) => ({ ...prev, existingVote: res.voto }));
+                } else if (!res.ok && res.status === 'already_voted' && res.existingVote) {
+                  setStandaloneState((prev) => ({ ...prev, existingVote: res.existingVote }));
+                } else if (!res.ok && res.status === 'pending_offline') {
+                  const originalWait = res.waitForServerConfirm;
+                  return {
+                    ...res,
+                    waitForServerConfirm: async () => {
+                      const confirmRes = await originalWait();
+                      if (confirmRes.confirmed) {
+                        setStandaloneState((prev) => ({ ...prev, existingVote: res.voto }));
+                      }
+                      return confirmRes;
+                    },
                   };
-                  if (!res.ok || !data.ok) return;
-                  const savedVote = data.voto || voto;
-                  setStandaloneState((prev) => ({ ...prev, existingVote: savedVote }));
-                  setStore((prev) => ({
-                    ...prev,
-                    votosCapitaes: [
-                      ...(prev.votosCapitaes || []).filter(
-                        (v) =>
-                          !(
-                            v.rodada === savedVote.rodada &&
-                            v.eleitorId === savedVote.eleitorId
-                          )
-                      ),
-                      savedVote,
-                    ],
-                  }));
-                } catch {
-                  // fallback local somente quando offline
-                  setStandaloneState((prev) => ({ ...prev, existingVote: voto }));
                 }
+                return res;
               }}
               onUpdateSelecaoPrazo={() => {}}
               onAddEleitorExtra={() => {}}
@@ -2320,6 +2379,109 @@ export default function App() {
                 </button>
               )}
 
+              {isYuri && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setNotifDropdownOpen((prev) => !prev)}
+                    aria-label="Notificações da votação"
+                    className="relative min-h-[36px] min-w-[36px] rounded-xl bg-slate-100 dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 flex items-center justify-center cursor-pointer"
+                  >
+                    <Bell className="w-4 h-4" />
+                    {voteNotifications.some((n) => !n.read) && (
+                      <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#A3E635] text-[#071716] text-[10px] font-extrabold flex items-center justify-center">
+                        {voteNotifications.filter((n) => !n.read).length}
+                      </span>
+                    )}
+                  </button>
+
+                  {notifDropdownOpen && (
+                    <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-24px)] rounded-2xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-800/70 shadow-2xl z-40 overflow-hidden">
+                      <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-emerald-900/60 flex items-center justify-between gap-2">
+                        <span className="font-display text-xs font-extrabold text-slate-900 dark:text-white">
+                          Notificações da Votação
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {voteNotifications.some((n) => !n.read) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVoteNotifications((prev) => {
+                                  const next = prev.map((n) => ({ ...n, read: true }));
+                                  try {
+                                    localStorage.setItem(PRESIDENT_NOTIFS_KEY, JSON.stringify(next));
+                                  } catch {
+                                    // ignore
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className="text-[11px] font-bold text-[#65A30D] dark:text-[#A3E635] cursor-pointer"
+                            >
+                              Marcar lidas
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setNotifDropdownOpen(false)}
+                            aria-label="Fechar notificações"
+                            className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-emerald-900/40">
+                        {voteNotifications.length === 0 ? (
+                          <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                            Nenhum voto registrado ainda.
+                          </div>
+                        ) : (
+                          voteNotifications.map((n) => (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => {
+                                setVoteNotifications((prev) => {
+                                  const next = prev.map((item) =>
+                                    item.id === n.id ? { ...item, read: true } : item
+                                  );
+                                  try {
+                                    localStorage.setItem(PRESIDENT_NOTIFS_KEY, JSON.stringify(next));
+                                  } catch {
+                                    // ignore
+                                  }
+                                  return next;
+                                });
+                                setActiveTab('campeonato');
+                                setCampSubTab('votacao');
+                                setNotifDropdownOpen(false);
+                              }}
+                              className={`w-full text-left px-3.5 py-2.5 text-xs transition-colors cursor-pointer hover:bg-slate-50 dark:hover:bg-[#112E2B] ${
+                                n.read ? 'opacity-75' : 'bg-[#A3E635]/5'
+                              }`}
+                            >
+                              <p className="font-semibold text-slate-900 dark:text-white leading-snug">
+                                {n.message}
+                              </p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {new Date(n.timestampIso).toLocaleString('pt-BR', {
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </p>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
@@ -2372,6 +2534,43 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        {isYuri && activeVoteToasts.length > 0 && (
+          <div className="fixed top-16 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-32px)] pointer-events-none">
+            {activeVoteToasts.map((toast) => (
+              <div
+                key={toast.id}
+                className="pointer-events-auto rounded-2xl bg-[#0C2422] border border-[#A3E635]/60 text-white px-4 py-3 shadow-2xl flex items-start gap-2.5"
+              >
+                <CheckCircle2 className="w-4 h-4 text-[#A3E635] shrink-0 mt-0.5" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-bold leading-snug">{toast.message}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('campeonato');
+                      setCampSubTab('votacao');
+                      setActiveVoteToasts((prev) => prev.filter((t) => t.id !== toast.id));
+                    }}
+                    className="text-[11px] font-bold text-[#A3E635] mt-1 cursor-pointer"
+                  >
+                    Abrir painel da votação →
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveVoteToasts((prev) => prev.filter((t) => t.id !== toast.id))
+                  }
+                  aria-label="Fechar aviso"
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {iosGuideToast && (
           <div className="max-w-6xl mx-auto w-full px-4 pt-3">
@@ -2450,6 +2649,8 @@ export default function App() {
                   nivelAcesso={nivelAcesso}
                   loggedAssociado={loggedAssociado}
                   isYuri={isYuri}
+                  isFirebaseAdmin={isFirebaseAdmin}
+                  votosSelecaoSyncStatus={votosSelecaoSyncStatus}
                   campeonato={store.campeonatoAtual}
                   times={store.times}
                   jogos={store.jogos}
@@ -2500,6 +2701,8 @@ export default function App() {
                     }))
                   }
                   onSubmitVotoCapitao={handleSubmitVotoCapitao}
+                  onRefreshVotos={handleRefreshVotosSelecao}
+                  onConnectDirecao={handleConnectDirecao}
                   onUpdateSelecaoPrazo={handleUpdateSelecaoPrazo}
                   onAddEleitorExtra={handleAddEleitorExtra}
                   onRemoveEleitorExtra={handleRemoveEleitorExtra}
@@ -2927,6 +3130,7 @@ export default function App() {
         }}
         onOpenSql={() => setSqlModalOpen(true)}
         onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenDiagnostico={isDiretoriaAtiva ? () => setDiagModalOpen(true) : undefined}
         onOpenMemorial={
           nivelAcesso !== 'convidado'
             ? () => {
@@ -2938,6 +3142,12 @@ export default function App() {
         onOpenCopaFacil={isDiretoriaAtiva ? () => setCopaFacilOpen(true) : undefined}
         onTriggerPWAInstall={handleTriggerPWA}
         pwaInstalled={pwaInstalled}
+      />
+
+      <DiagnosticoFirebaseModal
+        open={diagModalOpen}
+        onClose={() => setDiagModalOpen(false)}
+        isDirecao={isDiretoriaAtiva}
       />
 
       <ImportarCopaFacilModal

@@ -7,7 +7,7 @@
 4. Community interactive collections (`presencas`, `votos_craque`, `participacoes_mensais`, `memorial_homenagens`) enforce strict key allowlists (`hasAll`/`hasOnly`), ID regex guards, string length bounds, and enum checks; associates cannot escalate privileges, self-mark `pago`, or approve tribute messages directly.
 5. Financial cash ledger (`/financeiro_movimentos/{movId}` and `/financeiro_config/{docId}`) allows signed-in reads and strictly requires `isDirecao()` for writes; deletions are permanently denied (`allow delete: if false`) so reversals remain auditable via `estornoDe`.
 6. Every document ID path variable is validated via `isValidId(id)` on single-document operations.
-7. Round voting (`/eleitores_votacao/{eleitorDocId}` and `/votos_selecao/{votoId}`) separates voter roles: only `capitao` and `presidente` ballots may include `goleiroId`/`linhaIds`/`linhaEscalacao`; `convidado` ballots must contain only `melhorJogadorId` (no `goleiroId`/`linhaIds`), are limited to players who participated on that round, are blocked after `encerraEmTs` or `aberta == false`, and individual votes are readable only by `isDirecao()`.
+7. Round voting (`/eleitores_votacao/{token}` and `/votos_selecao/{token}`) keys both voter record and ballot by the private random `token`, requires `isSignedIn()` (including anonymous auth for link voters) with `voterUid == request.auth.uid`, separates voter roles (`capitao`/`presidente` vs `convidado`), enforces `aberta == true` and `request.time <= encerraEmTs`, allows ONLY `create` on `/votos_selecao/{token}` for voters, and denies `update`/`delete`/`list` for anyone other than `isDirecao()`.
 
 ## 2. Dirty Dozen Attack Payloads (Expected: PERMISSION_DENIED)
 1. Unauthenticated write to `/clube_publico/main` (`create`/`update`/`delete`).
@@ -22,6 +22,6 @@
 10. Non-admin attempting to write/delete `/financeiro_movimentos/{id}` or delete audit entries.
 11. Associate attempting to create a pre-approved tribute (`status: "aprovado"`) in `/memorial_homenagens/{id}`.
 12. Unlisted collection read/write (caught by global catch-all deny rule).
-13. Guest (`eleitorTipo: "convidado"`) submitting `goleiroId` or `linhaIds` in `/votos_selecao/{votoId}`.
-14. Non-admin attempting to read `/eleitores_votacao/{id}` (token scraping) or `/votos_selecao/{votoId}`.
-15. Voter submitting `/votos_selecao/{votoId}` after `encerraEmTs` or when `aberta == false`.
+13. Guest (`eleitorTipo: "convidado"`) submitting `goleiroId` or `linhaIds` in `/votos_selecao/{token}`.
+14. Non-admin attempting to `list` `/eleitores_votacao` or `/votos_selecao`, or attempting `update`/`delete` on `/votos_selecao/{token}` to change a submitted vote.
+15. Voter submitting `/votos_selecao/{token}` after `encerraEmTs` or when `aberta == false`.

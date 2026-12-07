@@ -289,9 +289,10 @@
         "goleiroId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "linhaIds": { "type": "array" },
         "linhaEscalacao": { "type": "array" },
+        "voterUid": { "type": "string", "maxLength": 128 },
         "enviadoEm": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "rodada", "eleitorDocId", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "token", "melhorJogadorId", "enviadoEm"]
+      "required": ["id", "rodada", "eleitorDocId", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "token", "melhorJogadorId", "voterUid", "enviadoEm"]
     }
   },
   "firestore": {

@@ -25,6 +25,7 @@ interface MaisMenuModalProps {
   onOpenAuth: () => void;
   onOpenMemorial?: () => void;
   onOpenCopaFacil?: () => void;
+  onOpenDiagnostico?: () => void;
   onTriggerPWAInstall: () => Promise<void>;
   pwaInstalled: boolean;
 }
@@ -40,6 +41,7 @@ export function MaisMenuModal({
   onOpenAuth,
   onOpenMemorial,
   onOpenCopaFacil,
+  onOpenDiagnostico,
   onTriggerPWAInstall,
   pwaInstalled,
 }: MaisMenuModalProps) {
@@ -233,6 +235,27 @@ export function MaisMenuModal({
                   </div>
                 </div>
               </button>
+
+              {onOpenDiagnostico && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenDiagnostico();
+                  }}
+                  className="w-full min-h-[50px] px-4 py-3 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 flex items-center gap-3 text-left cursor-pointer"
+                >
+                  <Flame className="w-5 h-5 text-amber-500 shrink-0" />
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      Diagnóstico Firebase e Votação
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Testar gravação, Auth anônimo, eleitores e regras do Firestore
+                    </div>
+                  </div>
+                </button>
+              )}
 
               <button
                 type="button"
