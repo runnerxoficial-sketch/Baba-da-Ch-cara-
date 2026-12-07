@@ -10,6 +10,7 @@ import {
   Copy,
   Download,
   Edit3,
+  Eye,
   FileText,
   Image as ImageIcon,
   Lock,
@@ -681,6 +682,473 @@ export function FinanceiroTab({
     { id: 'extrato', label: 'Extrato' },
   ];
 
+  // ================= VISÃO RESTRITA DO ASSOCIADO =================
+  if (!isGestorFinanceiro) {
+    const meusPagamentosTodos = loggedAssociado
+      ? pagamentos.filter((p) => p.associadoId === loggedAssociado.id)
+      : [];
+    const meusPendentes = meusPagamentosTodos.filter(
+      (p) => p.status === 'pendente' || p.status === 'atrasado'
+    );
+    const meusPagos = meusPagamentosTodos.filter((p) => p.status === 'pago');
+
+    const minhasParticipacoes = loggedAssociado
+      ? participacoesMensais.filter((p) => p.associadoId === loggedAssociado.id)
+      : [];
+    const minhaPartAtiva = compAtiva
+      ? minhasParticipacoes.find((p) => p.competenciaId === compAtiva.id)
+      : undefined;
+    const mensalidadeAtivaEmAberto = Boolean(
+      loggedAssociado &&
+        compAtiva &&
+        (!minhaPartAtiva ||
+          minhaPartAtiva.status === 'pendente' ||
+          minhaPartAtiva.status === 'participando')
+    );
+
+    const mensalidadesPagasPart = minhasParticipacoes.filter((p) => p.status === 'pago');
+
+    const showTranspCaixa = Boolean(financeiroResumoPublico?.mostrarCaixaEGastos);
+    const showTranspReceb = Boolean(financeiroResumoPublico?.mostrarRecebimentos);
+    const showTranspNomes = Boolean(financeiroResumoPublico?.mostrarNomes);
+    const temTransparenciaAtiva = Boolean(
+      financeiroResumoPublico && (showTranspCaixa || showTranspReceb)
+    );
+
+    return (
+      <div className="space-y-5">
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div>
+            <h1 className="font-display text-xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Wallet className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635]" />
+              <span>Meus pagamentos</span>
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Acompanhe apenas suas cobranças, pagamentos confirmados e a chave PIX do clube.
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-[#A3E635]/10 border border-[#A3E635]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#65A30D] dark:text-[#A3E635]">
+                {configuracoes.tipoChavePix}
+              </p>
+              <p className="font-mono text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                {configuracoes.chavePix}
+              </p>
+              {compAtiva && (
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                  Mensalidade {compAtiva.mesAno}:{' '}
+                  <strong>{formatBRL(compAtiva.valorMensal)}</strong> ({compAtiva.qtdSabados} sáb. ·{' '}
+                  {compAtiva.campoLocal})
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyPix}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              {copiedPix ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              <span>{copiedPix ? 'PIX Copiado!' : 'Copiar Chave PIX'}</span>
+            </button>
+          </div>
+        </div>
+
+        {!loggedAssociado ? (
+          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 flex items-start gap-3 text-xs text-slate-600 dark:text-slate-300">
+            <Lock className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold text-slate-900 dark:text-white">
+                Extrato individual protegido por privacidade
+              </p>
+              <p>
+                Você entrou pelo acesso rápido geral de Associado. Para preservar a privacidade dos atletas, valores devidos e comprovantes individuais de outros associados não ficam expostos aqui. Em caso de dúvida sobre suas mensalidades, fale com a Presidência ou copie a chave PIX acima.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Minhas cobranças pendentes / atrasadas */}
+              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  Minhas cobranças em aberto
+                </h2>
+                {!mensalidadeAtivaEmAberto && meusPendentes.length === 0 ? (
+                  <p className="text-xs text-emerald-700 dark:text-[#A3E635] py-4">
+                    Nenhuma cobrança pendente no momento.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-200 dark:divide-emerald-900/40">
+                    {mensalidadeAtivaEmAberto && compAtiva && (
+                      <div className="py-2.5 flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            Mensalidade {compAtiva.mesAno}
+                          </p>
+                          <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                            Competência em aberto ({compAtiva.campoLocal})
+                          </p>
+                        </div>
+                        <span className="font-display text-sm font-extrabold text-amber-600 dark:text-amber-300 tabular-nums">
+                          {formatBRL(compAtiva.valorMensal)}
+                        </span>
+                      </div>
+                    )}
+                    {meusPendentes.map((pag) => (
+                      <div
+                        key={pag.id}
+                        className="py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            {pag.referencia}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Vencimento: {formatDataBR(pag.dataVencimento)} ·{' '}
+                            <span className="font-semibold text-amber-600 dark:text-amber-300">
+                              {pag.status === 'atrasado' ? 'Atrasado' : 'Pendente'}
+                            </span>
+                          </p>
+                        </div>
+                        <span className="font-display text-sm font-extrabold text-amber-600 dark:text-amber-300 tabular-nums">
+                          {formatBRL(pag.valor)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Meus pagamentos realizados */}
+              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  Meus pagamentos realizados
+                </h2>
+                {meusPagos.length === 0 && mensalidadesPagasPart.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
+                    Nenhum pagamento registrado ainda no seu histórico.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-200 dark:divide-emerald-900/40">
+                    {mensalidadesPagasPart.map((part) => {
+                      const comp = competencias.find((c) => c.id === part.competenciaId);
+                      return (
+                        <div
+                          key={part.id}
+                          className="py-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div>
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">
+                              Mensalidade {comp?.mesAno || part.competenciaId}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Pago {part.dataPagamento ? `em ${formatDataBR(part.dataPagamento)}` : ''}
+                            </p>
+                          </div>
+                          <span className="font-display text-sm font-extrabold text-emerald-600 dark:text-[#A3E635] tabular-nums">
+                            {formatBRL(comp?.valorMensal ?? 0)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {meusPagos.map((pag) => (
+                      <div
+                        key={pag.id}
+                        className="py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            {pag.referencia}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Pago {pag.dataPagamento ? `em ${formatDataBR(pag.dataPagamento)}` : ''}
+                          </p>
+                        </div>
+                        <span className="font-display text-sm font-extrabold text-emerald-600 dark:text-[#A3E635] tabular-nums">
+                          {formatBRL(pag.valor)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {compAtiva && minhaPartAtiva?.status !== 'desistiu_mes' && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onUpdateParticipacao(compAtiva.id, loggedAssociado.id, {
+                    status: 'desistiu_mes',
+                    motivoDesistencia: motivoDesistencia.trim() || 'Pausa informada pelo associado',
+                    dataAviso: getTodayIsoLocal(),
+                  });
+                  setAvisoMsg('Desistência do mês registrada.');
+                  setMotivoDesistencia('');
+                  setTimeout(() => setAvisoMsg(''), 4000);
+                }}
+                className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex items-center gap-2">
+                  <UserX className="w-4 h-4 text-amber-500" />
+                  <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    Não vai jogar este mês? Avisar Desistência ({compAtiva.mesAno})
+                  </h2>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    value={motivoDesistencia}
+                    onChange={(e) => setMotivoDesistencia(e.target.value)}
+                    placeholder="Motivo (opcional: viagem, lesão...)"
+                    className="flex-1 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold cursor-pointer"
+                  >
+                    Registrar Desistência
+                  </button>
+                </div>
+                {avisoMsg && (
+                  <p className="text-xs font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                    {avisoMsg}
+                  </p>
+                )}
+              </form>
+            )}
+          </>
+        )}
+
+        {/* Transparência do clube (somente leitura, controlada exclusivamente pelo Presidente) */}
+        {temTransparenciaAtiva && financeiroResumoPublico && (
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                <h2 className="font-display text-base font-extrabold text-slate-900 dark:text-white">
+                  Transparência do clube
+                </h2>
+              </div>
+
+              {showTranspCaixa && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-2xl bg-[#071716] text-white border border-emerald-900/60">
+                      <div className="text-[11px] text-[#A3E635] font-bold uppercase">
+                        Caixa Atual
+                      </div>
+                      <div className="font-display text-2xl font-extrabold tabular-nums mt-1">
+                        {formatBRL(financeiroResumoPublico.caixaAtual ?? 0)}
+                      </div>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/60">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Saldo inicial{' '}
+                        {financeiroResumoPublico.saldoInicialData
+                          ? `(${formatDataBR(financeiroResumoPublico.saldoInicialData)})`
+                          : ''}
+                      </div>
+                      <div className="font-display text-xl font-extrabold text-slate-900 dark:text-white tabular-nums mt-1">
+                        {formatBRL(financeiroResumoPublico.saldoInicial ?? 0)}
+                      </div>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/60">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Total gasto
+                      </div>
+                      <div className="font-display text-xl font-extrabold text-red-500 tabular-nums mt-1">
+                        {formatBRL(financeiroResumoPublico.totalSaidasGeral ?? 0)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(financeiroResumoPublico.gastosPorCategoria || []).length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Gastos por categoria
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(financeiroResumoPublico.gastosPorCategoria || []).map((c) => (
+                          <div
+                            key={c.categoria}
+                            className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between text-xs"
+                          >
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">
+                              {c.categoria}
+                            </span>
+                            <span className="font-mono font-bold text-red-500 tabular-nums">
+                              {formatBRL(c.total)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(financeiroResumoPublico.saidasPublicas || []).length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Saídas registradas
+                      </h3>
+                      <div className="divide-y divide-slate-200 dark:divide-emerald-900/40 border border-slate-200 dark:border-emerald-900/50 rounded-2xl px-3">
+                        {(financeiroResumoPublico.saidasPublicas || []).map((s) => (
+                          <div
+                            key={s.id}
+                            className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 dark:text-white truncate">
+                                {s.descricao}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {formatDataBR(s.data)} · {s.categoria} · {s.formaPagamento}
+                                {showTranspNomes && s.quemPagou ? ` · ${s.quemPagou}` : ''}
+                              </p>
+                            </div>
+                            <span className="font-mono font-bold text-red-500 tabular-nums shrink-0">
+                              -{formatBRL(s.valor)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {showTranspReceb && (
+                <div className="space-y-4 pt-2 border-t border-slate-200 dark:border-emerald-900/50">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/60">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Total recebido
+                      </div>
+                      <div className="font-display text-xl font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums mt-1">
+                        {formatBRL(
+                          financeiroResumoPublico.totalEntradasGeral ??
+                            financeiroResumoPublico.totalEntradasAssociados ??
+                            0
+                        )}
+                      </div>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/60">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pagamentos de associados
+                      </div>
+                      <div className="font-display text-xl font-extrabold text-slate-900 dark:text-white tabular-nums mt-1">
+                        {formatBRL(financeiroResumoPublico.totalEntradasAssociados ?? 0)}
+                      </div>
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-amber-400/10 border border-amber-400/35">
+                      <div className="text-[11px] text-amber-700 dark:text-amber-200">
+                        Total a receber ({financeiroResumoPublico.qtdAReceber ?? 0} pendência(s))
+                      </div>
+                      <div className="font-display text-xl font-extrabold text-amber-600 dark:text-amber-300 tabular-nums mt-1">
+                        {formatBRL(financeiroResumoPublico.totalAReceber ?? 0)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(financeiroResumoPublico.entradasPublicas || []).length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Entradas registradas
+                      </h3>
+                      <div className="divide-y divide-slate-200 dark:divide-emerald-900/40 border border-slate-200 dark:border-emerald-900/50 rounded-2xl px-3">
+                        {(financeiroResumoPublico.entradasPublicas || []).map((ent) => (
+                          <div
+                            key={ent.id}
+                            className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 dark:text-white truncate">
+                                {ent.descricao}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {formatDataBR(ent.data)} · {ent.categoria} · {ent.formaPagamento}
+                                {showTranspNomes && ent.quemPagou ? ` · ${ent.quemPagou}` : ''}
+                              </p>
+                            </div>
+                            <span className="font-mono font-bold text-emerald-600 dark:text-[#A3E635] tabular-nums shrink-0">
+                              +{formatBRL(ent.valor)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {showTranspNomes && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {(financeiroResumoPublico.pagadoresNomes || []).length > 0 && (
+                        <div className="space-y-2">
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-[#A3E635]">
+                            Pagamentos confirmados
+                          </h3>
+                          <div className="divide-y divide-slate-200 dark:divide-emerald-900/40 border border-slate-200 dark:border-emerald-900/50 rounded-2xl px-3">
+                            {(financeiroResumoPublico.pagadoresNomes || []).map((p, idx) => (
+                              <div
+                                key={`${p.nome}-${idx}`}
+                                className="py-2 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-bold text-slate-900 dark:text-white truncate">
+                                    {p.nome}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {p.referencia} · {formatDataBR(p.data)}
+                                  </p>
+                                </div>
+                                <span className="font-mono font-bold text-emerald-600 dark:text-[#A3E635] tabular-nums shrink-0">
+                                  {formatBRL(p.valor)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {(financeiroResumoPublico.devedoresNomes || []).length > 0 && (
+                        <div className="space-y-2">
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                            A receber (com nomes)
+                          </h3>
+                          <div className="divide-y divide-slate-200 dark:divide-emerald-900/40 border border-amber-400/35 rounded-2xl px-3">
+                            {(financeiroResumoPublico.devedoresNomes || []).map((d, idx) => (
+                              <div
+                                key={`${d.nome}-${idx}`}
+                                className="py-2 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-bold text-slate-900 dark:text-white truncate">
+                                    {d.nome}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {d.referencia} · Venc.: {formatDataBR(d.dataVencimento)}
+                                  </p>
+                                </div>
+                                <span className="font-mono font-bold text-amber-600 dark:text-amber-300 tabular-nums shrink-0">
+                                  {formatBRL(d.valor)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {/* Cabeçalho Financeiro + Sub-abas + Regra de Caixa */}
@@ -1172,51 +1640,113 @@ export function FinanceiroTab({
             )}
           </form>
 
-          {/* Permissões de Tesoureiro (exclusivo Presidente Yuri) */}
+          {/* Transparência para associados + Permissões de Tesoureiro (exclusivo Presidente Yuri) */}
           {isYuri && (
-            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                  Tesoureiros Autorizados (Controle de Caixa)
-                </h2>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Além da Presidência (Yuri Nogueira), escolha quais integrantes da Diretoria podem lançar entradas, gastos, estornos e gerenciar a lista A receber:
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {diretoriaMembros.map((m) => {
-                  const isPres = m.id === 'assoc-of-01';
-                  const allowed =
-                    isPres || (configuracoes.tesoureiroIds || []).includes(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      disabled={isPres}
-                      onClick={() => {
-                        const current = configuracoes.tesoureiroIds || ['assoc-of-01'];
-                        const next = allowed
-                          ? current.filter((id) => id !== m.id)
-                          : [...current, m.id];
-                        onUpdateConfig({ tesoureiroIds: next });
-                      }}
-                      className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-80 ${
-                        allowed
-                          ? 'bg-[#A3E635]/20 border-[#A3E635] text-[#65A30D] dark:text-[#A3E635]'
-                          : 'bg-slate-50 dark:bg-[#071716] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                      }`}
+            <>
+              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                  <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    Transparência para associados
+                  </h2>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-400/15 border border-amber-400/40 flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Quem tiver o app poderá ver essas informações</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      {
+                        key: 'mostrarCaixaEGastos' as const,
+                        label: 'Mostrar saldo do caixa e gastos (sem nomes)',
+                        checked: Boolean(financeiroConfig.mostrarCaixaEGastos),
+                      },
+                      {
+                        key: 'mostrarRecebimentos' as const,
+                        label: 'Mostrar total recebido e a receber (sem nomes)',
+                        checked: Boolean(financeiroConfig.mostrarRecebimentos),
+                      },
+                      {
+                        key: 'mostrarNomes' as const,
+                        label: 'Mostrar nomes junto aos valores',
+                        checked: Boolean(financeiroConfig.mostrarNomes),
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 cursor-pointer"
                     >
-                      {allowed && <Check className="w-3.5 h-3.5" />}
-                      <span>
-                        {m.apelido || m.nome}
-                        {isPres ? ' (Presidente)' : ''}
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                        {item.label}
                       </span>
-                    </button>
-                  );
-                })}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={item.checked}
+                        onClick={() =>
+                          onUpdateFinanceiroConfig({ [item.key]: !item.checked })
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                          item.checked ? 'bg-[#A3E635]' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform transition ${
+                            item.checked ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </label>
+                  ))}
+                </div>
               </div>
-            </div>
+
+              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                  <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    Tesoureiros Autorizados (Controle de Caixa)
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Além da Presidência (Yuri Nogueira), escolha quais integrantes da Diretoria podem lançar entradas, gastos, estornos e gerenciar a lista A receber:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {diretoriaMembros.map((m) => {
+                    const isPres = m.id === 'assoc-of-01';
+                    const allowed =
+                      isPres || (configuracoes.tesoureiroIds || []).includes(m.id);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={isPres}
+                        onClick={() => {
+                          const current = configuracoes.tesoureiroIds || ['assoc-of-01'];
+                          const next = allowed
+                            ? current.filter((id) => id !== m.id)
+                            : [...current, m.id];
+                          onUpdateConfig({ tesoureiroIds: next });
+                        }}
+                        className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-80 ${
+                          allowed
+                            ? 'bg-[#A3E635]/20 border-[#A3E635] text-[#65A30D] dark:text-[#A3E635]'
+                            : 'bg-slate-50 dark:bg-[#071716] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {allowed && <Check className="w-3.5 h-3.5" />}
+                        <span>
+                          {m.apelido || m.nome}
+                          {isPres ? ' (Presidente)' : ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
           )}
         </div>
       )}

@@ -440,6 +440,9 @@ export interface FinanceiroConfig {
   saldoInicial: number;
   saldoInicialData: string;
   categoriasSaida: string[];
+  mostrarCaixaEGastos?: boolean;
+  mostrarRecebimentos?: boolean;
+  mostrarNomes?: boolean;
   atualizadoPor?: string;
   atualizadoEm?: string;
 }
@@ -497,12 +500,41 @@ export interface MemorialHomenagem {
   moderadoEm?: string;
 }
 
+export interface FinanceiroMovimentoPublicoItem {
+  id: string;
+  data: string;
+  categoria: string;
+  descricao: string;
+  valor: number;
+  formaPagamento: FinanceiroFormaPagamento;
+  quemPagou?: string;
+}
+
 export interface FinanceiroResumoPublico {
+  mostrarCaixaEGastos?: boolean;
+  mostrarRecebimentos?: boolean;
+  mostrarNomes?: boolean;
+  caixaAtual?: number;
+  saldoInicial?: number;
+  saldoInicialData?: string;
+  totalSaidasGeral?: number;
+  gastosPorCategoria?: Array<{ categoria: string; total: number }>;
+  saidasPublicas?: FinanceiroMovimentoPublicoItem[];
+  totalEntradasGeral?: number;
   totalEntradasAssociados: number;
   entradasAssociadosPorMes: Record<string, number>;
   entradasAssociadosPorCampeonato: Record<string, number>;
+  entradasPublicas?: FinanceiroMovimentoPublicoItem[];
   totalAReceber: number;
   qtdAReceber: number;
+  pagadoresNomes?: Array<{ nome: string; referencia: string; valor: number; data: string }>;
+  devedoresNomes?: Array<{
+    nome: string;
+    referencia: string;
+    valor: number;
+    status: 'pendente' | 'atrasado';
+    dataVencimento: string;
+  }>;
 }
 
 export interface ClassificacaoImportadaItem {

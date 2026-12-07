@@ -971,6 +971,9 @@ export const INITIAL_FINANCEIRO_CONFIG: FinanceiroConfig = {
   saldoInicial: 0,
   saldoInicialData: '2026-12-01',
   categoriasSaida: FINANCEIRO_CATEGORIAS_SAIDA_PADRAO,
+  mostrarCaixaEGastos: false,
+  mostrarRecebimentos: false,
+  mostrarNomes: false,
   atualizadoPor: 'Yuri Nogueira',
   atualizadoEm: '2026-12-01T00:00:00.000Z',
 };

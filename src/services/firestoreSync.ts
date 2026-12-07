@@ -28,6 +28,8 @@ import {
   EleitorExtraRodada,
   FinanceiroConfig,
   FinanceiroMovimento,
+  FinanceiroMovimentoPublicoItem,
+  FinanceiroResumoPublico,
   MemorialData,
   MemorialHomenagem,
   Pagamento,
@@ -36,7 +38,10 @@ import {
   VotoCapitaoRodada,
   VotoCraque,
 } from '../types/club';
-import { buildAutoEntradasEAreceber } from '../utils/financeiroHelpers';
+import {
+  buildAutoEntradasEAreceber,
+  calcularFluxoCaixaExtrato,
+} from '../utils/financeiroHelpers';
 import { getCapitaesObrigatoriosDosTimes } from '../utils/phoneAuth';
 import { getJogadoresQueAtuaramNaRodada } from '../utils/tournamentEngine';
 
@@ -113,22 +118,6 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     };
   });
 
-  // Anonimiza nomes de quem pagou/recebeu e identificadores individuais no financeiro público
-  const sanitizedMovimentos = (state.financeiroMovimentos || []).map((m) => {
-    const copy = { ...m };
-    delete copy.quemPagou;
-    delete copy.criadoPorId;
-    return copy;
-  });
-
-  const { resumoPublico } = buildAutoEntradasEAreceber({
-    pagamentos: state.pagamentos,
-    participacoesMensais: state.participacoesMensais,
-    competencias: state.competencias,
-    associados: state.associados,
-    campeonatoAtual: state.campeonatoAtual,
-  });
-
   const publicHomenagens = (state.memorialHomenagens || []).filter(
     (h) => h.status !== 'removido'
   );
@@ -141,7 +130,115 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     return { ...ex, tipo: 'convidado' };
   });
 
+  // Transparência financeira para associados: por padrão TODOS desligados -> ZERO campos financeiros no público
+  const showCaixaEGastos = Boolean(state.financeiroConfig?.mostrarCaixaEGastos);
+  const showRecebimentos = Boolean(state.financeiroConfig?.mostrarRecebimentos);
+  const showNomes = Boolean(state.financeiroConfig?.mostrarNomes);
+
+  let publicFinanceSummary: FinanceiroResumoPublico | undefined;
+
+  if (showCaixaEGastos || showRecebimentos) {
+    const { autoEntradas, aReceber, resumoPublico } = buildAutoEntradasEAreceber({
+      pagamentos: state.pagamentos,
+      participacoesMensais: state.participacoesMensais,
+      competencias: state.competencias,
+      associados: state.associados,
+      campeonatoAtual: state.campeonatoAtual,
+    });
+
+    const movs = state.financeiroMovimentos || [];
+    const fluxo = calcularFluxoCaixaExtrato({
+      financeiroConfig: state.financeiroConfig,
+      financeiroMovimentos: movs,
+      autoEntradas,
+      resumoPublico,
+      canSeePersonalNames: showNomes,
+    });
+
+    const estornadosIds = fluxo.estornadosIds;
+
+    publicFinanceSummary = {
+      mostrarCaixaEGastos: showCaixaEGastos,
+      mostrarRecebimentos: showRecebimentos,
+      mostrarNomes: showNomes,
+      totalEntradasAssociados: showRecebimentos ? resumoPublico.totalEntradasAssociados : 0,
+      entradasAssociadosPorMes: showRecebimentos ? resumoPublico.entradasAssociadosPorMes : {},
+      entradasAssociadosPorCampeonato: showRecebimentos
+        ? resumoPublico.entradasAssociadosPorCampeonato
+        : {},
+      totalAReceber: showRecebimentos ? resumoPublico.totalAReceber : 0,
+      qtdAReceber: showRecebimentos ? resumoPublico.qtdAReceber : 0,
+    };
+
+    if (showCaixaEGastos) {
+      const catTotals = new Map<string, number>();
+      const saidasPublicas: FinanceiroMovimentoPublicoItem[] = [];
+      for (const m of movs) {
+        if (m.tipo === 'saida' && !estornadosIds.has(m.id)) {
+          catTotals.set(m.categoria, (catTotals.get(m.categoria) || 0) + m.valor);
+          saidasPublicas.push({
+            id: m.id,
+            data: m.data,
+            categoria: m.categoria,
+            descricao: m.descricao,
+            valor: m.valor,
+            formaPagamento: m.formaPagamento,
+            ...(showNomes && m.quemPagou ? { quemPagou: m.quemPagou } : {}),
+          });
+        }
+      }
+      publicFinanceSummary.caixaAtual = fluxo.caixaAtual;
+      publicFinanceSummary.saldoInicial = state.financeiroConfig?.saldoInicial || 0;
+      publicFinanceSummary.saldoInicialData = state.financeiroConfig?.saldoInicialData || '';
+      publicFinanceSummary.totalSaidasGeral = fluxo.totalSaidasGeral;
+      publicFinanceSummary.gastosPorCategoria = Array.from(catTotals.entries())
+        .map(([categoria, total]) => ({ categoria, total }))
+        .sort((a, b) => b.total - a.total);
+      publicFinanceSummary.saidasPublicas = saidasPublicas.sort((a, b) =>
+        b.data.localeCompare(a.data)
+      );
+    }
+
+    if (showRecebimentos) {
+      publicFinanceSummary.totalEntradasGeral = fluxo.totalEntradasGeral;
+      const entradasPublicas: FinanceiroMovimentoPublicoItem[] = [];
+      for (const m of movs) {
+        if (m.tipo === 'entrada' && !estornadosIds.has(m.id)) {
+          entradasPublicas.push({
+            id: m.id,
+            data: m.data,
+            categoria: m.categoria,
+            descricao: m.descricao,
+            valor: m.valor,
+            formaPagamento: m.formaPagamento,
+            ...(showNomes && m.quemPagou ? { quemPagou: m.quemPagou } : {}),
+          });
+        }
+      }
+      publicFinanceSummary.entradasPublicas = entradasPublicas.sort((a, b) =>
+        b.data.localeCompare(a.data)
+      );
+
+      if (showNomes) {
+        publicFinanceSummary.pagadoresNomes = autoEntradas.slice(0, 60).map((ae) => ({
+          nome: ae.associadoNome,
+          referencia: ae.descricao,
+          valor: ae.valor,
+          data: ae.data,
+        }));
+        publicFinanceSummary.devedoresNomes = aReceber.slice(0, 60).map((r) => ({
+          nome: r.associadoNome,
+          referencia: r.referencia,
+          valor: r.valor,
+          status: r.status,
+          dataVencimento: r.dataVencimento,
+        }));
+      }
+    }
+  }
+
   // Votos da Seleção/Melhor Jogador vivem exclusivamente em votos_selecao/{token} (não no clube_publico/main).
+  // Quando os switches de transparência estão desligados, NENHUM campo financeiro é incluído no payload público.
   return {
     configuracoes: state.configuracoes,
     campeonatoAtual: state.campeonatoAtual,
@@ -172,9 +269,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
       ultimaImportacaoEm: null,
     },
     classificacaoImportada: state.classificacaoImportada ?? null,
-    financeiroConfig: state.financeiroConfig,
-    financeiroMovimentos: sanitizedMovimentos,
-    financeiroResumoPublico: resumoPublico,
+    ...(publicFinanceSummary ? { financeiroResumoPublico: publicFinanceSummary } : {}),
     memorial: state.memorial,
     memorialHomenagens: publicHomenagens,
   };
@@ -200,8 +295,10 @@ export function buildPrivateFinancePayload(state: ClubStoreState): {
   };
 }
 
+const EMAILS_DIRECAO = ['runnerxoficial@gmail.com', 'yurinog0395@gmail.com'];
+
 export async function verifyIsFirebaseAdmin(uid: string, email?: string | null): Promise<boolean> {
-  if (email === 'runnerxoficial@gmail.com') {
+  if (email && EMAILS_DIRECAO.includes(email.trim().toLowerCase())) {
     return true;
   }
   try {
@@ -350,6 +447,9 @@ export async function pushFinanceiroConfigToFirestore(cfg: FinanceiroConfig): Pr
     saldoInicial: Number(cfg.saldoInicial) || 0,
     saldoInicialData: (cfg.saldoInicialData || '2026-12-01').slice(0, 10),
     categoriasSaida: (cfg.categoriasSaida || []).slice(0, 40),
+    mostrarCaixaEGastos: Boolean(cfg.mostrarCaixaEGastos),
+    mostrarRecebimentos: Boolean(cfg.mostrarRecebimentos),
+    mostrarNomes: Boolean(cfg.mostrarNomes),
   };
   if (cfg.atualizadoPor) body.atualizadoPor = cfg.atualizadoPor.slice(0, 120);
   if (cfg.atualizadoEm) body.atualizadoEm = cfg.atualizadoEm.slice(0, 64);
@@ -1518,10 +1618,7 @@ export function subscribeRealtimeClubData(
         }
       )
     );
-  }
-
-  // Regras /financeiro_config e /financeiro_movimentos exigem isSignedIn()
-  if (auth.currentUser) {
+    // Dados financeiros privados (/financeiro_config, /financeiro_movimentos, /participacoes_mensais) — apenas Direção
     unsubs.push(
       onSnapshot(
         doc(db, 'financeiro_config', 'main'),
@@ -1544,6 +1641,19 @@ export function subscribeRealtimeClubData(
           }
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'financeiro_movimentos')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'participacoes_mensais'),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as ParticipacaoMensal);
+          if (list.length > 0) {
+            callbacks.onParticipacoes(list);
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'participacoes_mensais')
       )
     );
   }
@@ -1596,19 +1706,6 @@ export function subscribeRealtimeClubData(
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'votos_craque')
-    )
-  );
-
-  unsubs.push(
-    onSnapshot(
-      collection(db, 'participacoes_mensais'),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as ParticipacaoMensal);
-        if (list.length > 0) {
-          callbacks.onParticipacoes(list);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'participacoes_mensais')
     )
   );
 

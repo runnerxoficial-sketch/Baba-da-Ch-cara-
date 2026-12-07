@@ -1,11 +1,11 @@
 # Security Specification — Baba da Chácara Firestore Rules
 
 ## 1. Data Invariants
-1. Only verified Direção administrators (`admins/{uid}` or verified runtime admin email `runnerxoficial@gmail.com`) may write to `/clube_publico/{docId}`, `/clube_privado/{docId}`, or `/admins/{uid}`.
-2. PII (personal phone numbers, email addresses, detailed payment ledgers) lives exclusively in `/clube_privado/{docId}` and is unreadable by non-admin clients.
-3. Public collections (`/clube_publico/{docId}`, `/presencas/{presencaId}`, `/votos_craque/{votoId}`, `/participacoes_mensais/{partId}`) allow read access for live match viewing across devices without leaking PII.
-4. Community interactive collections (`presencas`, `votos_craque`, `participacoes_mensais`, `memorial_homenagens`) enforce strict key allowlists (`hasAll`/`hasOnly`), ID regex guards, string length bounds, and enum checks; associates cannot escalate privileges, self-mark `pago`, or approve tribute messages directly.
-5. Financial cash ledger (`/financeiro_movimentos/{movId}` and `/financeiro_config/{docId}`) allows signed-in reads and strictly requires `isDirecao()` for writes; deletions are permanently denied (`allow delete: if false`) so reversals remain auditable via `estornoDe`.
+1. Only verified Direção administrators (`admins/{uid}` or verified runtime admin emails `runnerxoficial@gmail.com`, `yurinog0395@gmail.com`) may write to `/clube_publico/{docId}`, `/clube_privado/{docId}`, or `/admins/{uid}`.
+2. PII (personal phone numbers, email addresses, detailed payment ledgers) and all club financial data (`/clube_privado/{docId}`, `/financeiro_config/{docId}`, `/financeiro_movimentos/{movId}`, `/participacoes_mensais/{partId}`) are readable and writable only by `isDirecao()` (`allow get/list: if isDirecao()`).
+3. Public collections (`/clube_publico/{docId}`, `/presencas/{presencaId}`, `/votos_craque/{votoId}`) allow read access for live match viewing across devices without leaking PII or private club financial numbers; `/clube_publico/main` omits all financial fields unless the President explicitly turns on transparency switches.
+4. Community interactive collections (`presencas`, `votos_craque`, `memorial_homenagens`) enforce strict key allowlists (`hasAll`/`hasOnly`), ID regex guards, string length bounds, and enum checks; associates cannot escalate privileges or approve tribute messages directly.
+5. Financial cash ledger (`/financeiro_movimentos/{movId}` and `/financeiro_config/{docId}`) strictly requires `isDirecao()` for both reads and writes; deletions are permanently denied (`allow delete: if false`) so reversals remain auditable via `estornoDe`.
 6. Every document ID path variable is validated via `isValidId(id)` on single-document operations.
 7. Round voting (`/eleitores_votacao/{token}` and `/votos_selecao/{token}`) keys both voter record and ballot by the private random `token`, requires `isSignedIn()` (including anonymous auth for link voters) with `voterUid == request.auth.uid`, separates voter roles (`capitao`/`presidente` vs `convidado`), enforces `aberta == true` and `request.time <= encerraEmTs`, allows ONLY `create` on `/votos_selecao/{token}` for voters, and denies `update`/`delete`/`list` for anyone other than `isDirecao()`.
 

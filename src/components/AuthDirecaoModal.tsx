@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
+  Eye,
   KeyRound,
   LogOut,
   ShieldCheck,
@@ -15,7 +17,7 @@ import {
   loginDirecaoGoogle,
   logoutFirebase,
 } from '../firebase';
-import { Associado, NivelAcesso } from '../types/club';
+import { Associado, FinanceiroConfig, NivelAcesso } from '../types/club';
 import { hashSenhaCelular, SENHA_PADRAO_UNICA } from '../utils/phoneAuth';
 
 interface AuthDirecaoModalProps {
@@ -23,6 +25,9 @@ interface AuthDirecaoModalProps {
   onClose: () => void;
   nivelAcesso: NivelAcesso;
   currentUser: Associado | null;
+  isYuri?: boolean;
+  financeiroConfig?: FinanceiroConfig;
+  onUpdateFinanceiroConfig?: (patch: Partial<FinanceiroConfig>) => void;
   firebaseUser: User | null;
   isFirebaseAdmin: boolean;
   onLogoutAccount: () => void;
@@ -34,6 +39,9 @@ export function AuthDirecaoModal({
   onClose,
   nivelAcesso,
   currentUser,
+  isYuri = false,
+  financeiroConfig,
+  onUpdateFinanceiroConfig,
   firebaseUser,
   isFirebaseAdmin,
   onLogoutAccount,
@@ -112,6 +120,10 @@ export function AuthDirecaoModal({
     onLogoutAccount();
   };
 
+  const showCaixaEGastos = Boolean(financeiroConfig?.mostrarCaixaEGastos);
+  const showRecebimentos = Boolean(financeiroConfig?.mostrarRecebimentos);
+  const showNomes = Boolean(financeiroConfig?.mostrarNomes);
+
   return (
     <div
       className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
@@ -156,10 +168,72 @@ export function AuthDirecaoModal({
               {nivelAcesso === 'convidado'
                 ? 'Acesso limitado às abas Campeonato e Calendário.'
                 : nivelAcesso === 'associado'
-                ? 'Acesso às abas Início, Campeonato, Calendário e Clube (somente leitura).'
+                ? 'Acesso às abas Início, Campeonato, Calendário, Financeiro (seus pagamentos) e Clube (somente leitura).'
                 : 'Acesso completo à súmula, placares, calendário anual, clube e pagamentos.'}
             </p>
           </div>
+
+          {isYuri && financeiroConfig && onUpdateFinanceiroConfig && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/60 space-y-3">
+              <div className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  Transparência para associados
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-amber-400/15 border border-amber-400/40 flex items-center gap-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Quem tiver o app poderá ver essas informações</span>
+              </div>
+              <div className="space-y-2">
+                {(
+                  [
+                    {
+                      key: 'mostrarCaixaEGastos' as const,
+                      label: 'Mostrar saldo do caixa e gastos (sem nomes)',
+                      checked: showCaixaEGastos,
+                    },
+                    {
+                      key: 'mostrarRecebimentos' as const,
+                      label: 'Mostrar total recebido e a receber (sem nomes)',
+                      checked: showRecebimentos,
+                    },
+                    {
+                      key: 'mostrarNomes' as const,
+                      label: 'Mostrar nomes junto aos valores',
+                      checked: showNomes,
+                    },
+                  ] as const
+                ).map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 cursor-pointer"
+                  >
+                    <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                      {item.label}
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={item.checked}
+                      onClick={() =>
+                        onUpdateFinanceiroConfig({ [item.key]: !item.checked })
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors cursor-pointer ${
+                        item.checked ? 'bg-[#A3E635]' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform transition ${
+                          item.checked ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
 
           {isDiretoria && currentUser && (
             <>

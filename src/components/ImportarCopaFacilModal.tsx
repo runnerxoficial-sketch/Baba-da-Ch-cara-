@@ -2,14 +2,16 @@ import { ChangeEvent, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  ClipboardPaste,
+  ChevronDown,
+  ChevronUp,
+  FileText,
   ImagePlus,
   Link2,
   Loader2,
   Plus,
-  RefreshCw,
   Trash2,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -203,29 +205,73 @@ function normalizeDateToIso(rawDate: string, rodada: number): string | undefined
   return undefined;
 }
 
-async function fileToImagePayload(
-  file: File
-): Promise<{ id: string; name: string; mimeType: string; dataBase64: string; previewUrl: string }> {
+const MAX_COPAFACIL_FILES = 8;
+const MAX_COPAFACIL_FILE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_COPAFACIL_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+]);
+
+interface AttachedCopaFacilFile {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  dataBase64: string;
+  previewUrl: string;
+  isPdf: boolean;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+async function fileToCopaFacilPayload(file: File): Promise<AttachedCopaFacilFile> {
+  const rawType = (file.type || '').toLowerCase();
+  const inferredMime =
+    rawType ||
+    (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png');
+
+  if (!ALLOWED_COPAFACIL_MIMES.has(inferredMime)) {
+    throw new Error(
+      `Formato não aceito em "${file.name}". Envie apenas PNG, JPG, WEBP ou PDF.`
+    );
+  }
+  if (file.size > MAX_COPAFACIL_FILE_BYTES) {
+    throw new Error(
+      `O arquivo "${file.name}" tem ${formatFileSize(file.size)} (limite de 10 MB por arquivo).`
+    );
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
       const commaIdx = dataUrl.indexOf(',');
       if (commaIdx === -1) {
-        reject(new Error('Imagem inválida'));
+        reject(new Error(`Não foi possível ler o arquivo "${file.name}".`));
         return;
       }
-      const mimeMatch = dataUrl.slice(0, commaIdx).match(/data:(image\/[a-zA-Z0-9.+-]+);base64/);
-      const mimeType = mimeMatch?.[1] || file.type || 'image/png';
+      const mimeMatch = dataUrl
+        .slice(0, commaIdx)
+        .match(/data:([a-zA-Z0-9.+/-]+);base64/);
+      const mimeType = (mimeMatch?.[1] || inferredMime).toLowerCase();
       resolve({
-        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `cf-file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: file.name,
+        sizeBytes: file.size,
         mimeType,
         dataBase64: dataUrl.slice(commaIdx + 1),
         previewUrl: dataUrl,
+        isPdf: mimeType === 'application/pdf',
       });
     };
-    reader.onerror = () => reject(new Error('Falha ao ler imagem'));
+    reader.onerror = () => reject(new Error(`Falha ao carregar "${file.name}".`));
     reader.readAsDataURL(file);
   });
 }
@@ -242,14 +288,13 @@ export function ImportarCopaFacilModal({
   const savedLink = store.copaFacilMeta?.link || store.campeonatoAtual.linkCopaFacil || '';
   const ultimaImportacao = store.copaFacilMeta?.ultimaImportacaoEm || null;
 
-  const [metodo, setMetodo] = useState<'A' | 'B'>('A');
+  const [showLinkMethod, setShowLinkMethod] = useState(false);
   const [linkInput, setLinkInput] = useState(savedLink);
   const [pasteText, setPasteText] = useState('');
-  const [images, setImages] = useState<
-    Array<{ id: string; name: string; mimeType: string; dataBase64: string; previewUrl: string }>
-  >([]);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedCopaFacilFile[]>([]);
 
   const [loading, setLoading] = useState(false);
+  const [loadingSource, setLoadingSource] = useState<'files' | 'link' | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -426,6 +471,7 @@ export function ImportarCopaFacilModal({
       return;
     }
     setLoading(true);
+    setLoadingSource('link');
     setErrorMsg('');
     setStatusMsg('');
     try {
@@ -438,7 +484,7 @@ export function ImportarCopaFacilModal({
       if (!resp.ok || !json.ok || !json.data) {
         setErrorMsg(
           json.message ||
-            'Não foi possível ler o link automaticamente. Use o Método B (colar texto ou enviar prints).'
+            'Não foi possível ler o link automaticamente. Use prints (PNG/JPG/WEBP) ou PDF no bloco principal acima.'
         );
         return;
       }
@@ -446,32 +492,52 @@ export function ImportarCopaFacilModal({
       setStatusMsg('Dados extraídos do link! Confira, ajuste nomes se necessário e confirme.');
     } catch {
       setErrorMsg(
-        'Erro de conexão com o servidor ao buscar o link. Use o Método B (colar texto ou prints).'
+        'Erro de conexão com o servidor ao buscar o link. Use prints ou PDF no bloco principal acima.'
       );
     } finally {
       setLoading(false);
+      setLoadingSource(null);
     }
   };
 
-  const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).slice(0, Math.max(0, 6 - images.length));
-    if (files.length === 0) return;
-    try {
-      const loaded = await Promise.all(files.map((f) => fileToImagePayload(f)));
-      setImages((prev) => [...prev, ...loaded].slice(0, 6));
-      setErrorMsg('');
-    } catch {
-      setErrorMsg('Não foi possível ler uma das imagens selecionadas.');
-    }
+  const handleFilesUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const incoming = Array.from(e.target.files || []);
     e.target.value = '';
+    if (incoming.length === 0) return;
+
+    const remainingSlots = Math.max(0, MAX_COPAFACIL_FILES - attachedFiles.length);
+    if (remainingSlots === 0) {
+      setErrorMsg(`Limite de ${MAX_COPAFACIL_FILES} arquivos atingido. Remova um arquivo para anexar outro.`);
+      return;
+    }
+
+    const toProcess = incoming.slice(0, remainingSlots);
+    const ignoredCount = incoming.length - toProcess.length;
+
+    try {
+      const loaded = await Promise.all(toProcess.map((f) => fileToCopaFacilPayload(f)));
+      setAttachedFiles((prev) => [...prev, ...loaded].slice(0, MAX_COPAFACIL_FILES));
+      setErrorMsg(
+        ignoredCount > 0
+          ? `Apenas os primeiros ${toProcess.length} arquivo(s) foram adicionados (máximo de ${MAX_COPAFACIL_FILES}).`
+          : ''
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar um dos arquivos selecionados.'
+      );
+    }
   };
 
-  const handleExtractMethodB = async () => {
-    if (!pasteText.trim() && images.length === 0) {
-      setErrorMsg('Cole o texto copiado do Copa Fácil ou anexe pelo menos 1 print.');
+  const handleExtractFilesAndText = async () => {
+    if (!pasteText.trim() && attachedFiles.length === 0) {
+      setErrorMsg('Anexe pelo menos 1 print ou PDF, ou cole o texto do Copa Fácil.');
       return;
     }
     setLoading(true);
+    setLoadingSource('files');
     setErrorMsg('');
     setStatusMsg('');
     try {
@@ -480,20 +546,30 @@ export function ImportarCopaFacilModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: pasteText.trim(),
-          images: images.map((im) => ({ mimeType: im.mimeType, dataBase64: im.dataBase64 })),
+          files: attachedFiles.map((f) => ({
+            name: f.name,
+            mimeType: f.mimeType,
+            dataBase64: f.dataBase64,
+          })),
         }),
       });
-      const json = (await resp.json()) as ExtractedApiResponse;
+      const json = (await resp.json().catch(() => ({ ok: false }))) as ExtractedApiResponse;
       if (!resp.ok || !json.ok || !json.data) {
-        setErrorMsg(json.message || 'Falha ao extrair os dados do texto/prints.');
+        setErrorMsg(
+          json.message ||
+            'Não foi possível extrair os dados. Verifique se as imagens ou PDF estão nítidos e tente novamente.'
+        );
         return;
       }
       populatePreviewFromApi(json.data);
-      setStatusMsg('Extração concluída! Revise cada aba antes de salvar no campeonato.');
+      setStatusMsg('Leitura concluída! Revise cada aba abaixo antes de salvar no campeonato.');
     } catch {
-      setErrorMsg('Erro de comunicação com o servidor ao extrair com IA.');
+      setErrorMsg(
+        'Falha de conexão ao enviar os arquivos para leitura. Verifique sua internet e tente novamente.'
+      );
     } finally {
       setLoading(false);
+      setLoadingSource(null);
     }
   };
 
@@ -887,182 +963,166 @@ export function ImportarCopaFacilModal({
 
         {/* Body */}
         <div className="overflow-y-auto p-5 space-y-5">
-          {/* Link salvo + Atualizar agora */}
-          {savedLink && (
-            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="min-w-0">
-                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                  Link salvo do campeonato
-                </p>
-                <p className="text-xs font-mono text-slate-900 dark:text-[#A3E635] truncate">
-                  {savedLink}
+          {/* CAMINHO PRINCIPAL: Importar por print, PDF ou texto */}
+          <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border-2 border-[#A3E635]/45 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                  <span>Importar por print, PDF ou texto</span>
+                </h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Anexe até {MAX_COPAFACIL_FILES} arquivos (prints PNG, JPG, WEBP ou PDF de até 10 MB cada) de jogos, classificação, artilharia, cartões ou penalidades — tudo é lido de uma vez.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => {
-                  setMetodo('A');
-                  setLinkInput(savedLink);
-                  void handleFetchByLink(savedLink);
-                }}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-                <span>Atualizar agora</span>
-              </button>
+              <label className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer">
+                <ImagePlus className="w-4 h-4" />
+                <span>Anexar Prints / PDF ({attachedFiles.length}/{MAX_COPAFACIL_FILES})</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,application/pdf"
+                  multiple
+                  onChange={handleFilesUpload}
+                  className="hidden"
+                />
+              </label>
             </div>
-          )}
 
-          {/* Seletor Método A / Método B */}
-          <div className="grid grid-cols-2 gap-2">
+            {attachedFiles.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {attachedFiles.map((file) => (
+                  <div
+                    key={file.id}
+                    className="relative rounded-xl overflow-hidden border border-emerald-800/50 bg-white dark:bg-[#0C2422] flex flex-col"
+                  >
+                    {file.isPdf ? (
+                      <div className="h-24 px-2.5 flex flex-col items-center justify-center text-center bg-slate-100 dark:bg-[#112E2B]/70">
+                        <FileText className="w-7 h-7 text-red-500 mb-1" />
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-red-500">
+                          PDF
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="h-24 bg-black">
+                        <img
+                          src={file.previewUrl}
+                          alt={file.name}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="px-2 py-1.5 border-t border-slate-200 dark:border-emerald-900/50">
+                      <p className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {file.name}
+                      </p>
+                      <p className="text-[10px] text-slate-400">{formatFileSize(file.sizeBytes)}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
+                      }
+                      className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/80 hover:bg-red-600 text-white text-xs font-bold flex items-center justify-center cursor-pointer"
+                      aria-label={`Remover ${file.name}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                Texto copiado do Copa Fácil (opcional)
+              </label>
+              <textarea
+                rows={4}
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                placeholder="Se preferir, cole aqui também o texto copiado de qualquer aba do Copa Fácil..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
             <button
               type="button"
-              onClick={() => {
-                setMetodo('A');
-                setErrorMsg('');
-              }}
-              className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 border cursor-pointer ${
-                metodo === 'A'
-                  ? 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
-                  : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
-              }`}
+              disabled={loading}
+              onClick={() => void handleExtractFilesAndText()}
+              className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Link2 className="w-4 h-4" />
-              <span>Método A: Por Link</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMetodo('B');
-                setErrorMsg('');
-              }}
-              className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-2 border cursor-pointer ${
-                metodo === 'B'
-                  ? 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
-                  : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
-              }`}
-            >
-              <ClipboardPaste className="w-4 h-4" />
-              <span>Método B: Texto ou Print</span>
+              {loading && loadingSource === 'files' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Lendo seus arquivos…</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  <span>Ler Arquivos e Gerar Pré-visualização</span>
+                </>
+              )}
             </button>
           </div>
 
-          {metodo === 'A' ? (
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/60 space-y-3">
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
-                Link público do campeonato no Copa Fácil
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="url"
-                  value={linkInput}
-                  onChange={(e) => setLinkInput(e.target.value)}
-                  placeholder="https://copafacil.com/12campeonatobabadachacara"
-                  className="flex-1 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs font-mono text-slate-900 dark:text-white"
-                />
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleFetchByLink()}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Link2 className="w-4 h-4" />}
-                  <span>{loading ? 'Buscando...' : 'Buscar pelo Link'}</span>
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                A busca acontece pelo servidor do aplicativo. Se o Copa Fácil exigir JavaScript dinâmico ou bloquear a leitura, use o Método B.
-              </p>
-            </div>
-          ) : (
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/60 space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                  Cole o texto copiado do Copa Fácil (jogos, classificação, artilharia, cartões, suspensos)
-                </label>
-                <textarea
-                  rows={5}
-                  value={pasteText}
-                  onChange={(e) => setPasteText(e.target.value)}
-                  placeholder="Cole aqui o conteúdo copiado de qualquer aba do Copa Fácil..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
-                />
-              </div>
+          {/* CAMINHO SECUNDÁRIO RECOLHIDO: Por link */}
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#071716]/60 border border-slate-200 dark:border-emerald-900/60 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowLinkMethod((prev) => !prev)}
+              className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-[#0C2422] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-slate-400" />
+                <span>Por link (opção secundária)</span>
+              </span>
+              {showLinkMethod ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
 
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                    Ou envie prints/capturas de tela ({images.length}/6)
-                  </label>
-                  <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-800 dark:text-white inline-flex items-center gap-1.5 cursor-pointer">
-                    <ImagePlus className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-                    <span>Anexar Prints (PNG/JPG)</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      multiple
-                      onChange={handleImageUpload}
-                      className="hidden"
-                    />
-                  </label>
+            {showLinkMethod && (
+              <div className="px-4 pb-4 pt-1 border-t border-slate-200 dark:border-emerald-900/50 space-y-3">
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-800 dark:text-amber-200">
+                  O Copa Fácil monta as tabelas pelo navegador, então a leitura por link normalmente não funciona. Use prints ou PDF.
                 </div>
-
-                {images.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {images.map((im) => (
-                      <div
-                        key={im.id}
-                        className="relative w-20 h-20 rounded-xl overflow-hidden border border-emerald-800/60 bg-black"
-                      >
-                        <img
-                          src={im.previewUrl}
-                          alt={im.name}
-                          className="w-full h-full object-cover"
-                        />
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setImages((prev) => prev.filter((item) => item.id !== im.id))
-                          }
-                          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/80 text-white text-[11px] flex items-center justify-center cursor-pointer"
-                          aria-label="Remover print"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={linkInput}
+                    onChange={(e) => setLinkInput(e.target.value)}
+                    placeholder="https://copafacil.com/12campeonatobabadachacara"
+                    className="flex-1 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void handleFetchByLink()}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 dark:bg-[#112E2B] hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {loading && loadingSource === 'link' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Lendo link…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="w-4 h-4" />
+                        <span>Tentar ler link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => void handleExtractMethodB()}
-                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ClipboardPaste className="w-4 h-4" />}
-                <span>{loading ? 'Analisando e estruturando...' : 'Extrair Dados para Pré-visualização'}</span>
-              </button>
-            </div>
-          )}
+            )}
+          </div>
 
           {errorMsg && (
-            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/50 text-xs text-amber-800 dark:text-amber-200 space-y-2">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
-              </div>
-              {metodo === 'A' && (
-                <button
-                  type="button"
-                  onClick={() => setMetodo('B')}
-                  className="px-3 py-1.5 rounded-xl bg-amber-500 text-slate-950 font-bold text-[11px] cursor-pointer"
-                >
-                  Usar Método B (Colar texto ou enviar print)
-                </button>
-              )}
+            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/50 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
             </div>
           )}
 

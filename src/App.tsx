@@ -728,6 +728,10 @@ export default function App() {
 
   const isYuriRef = useRef(isYuri);
   isYuriRef.current = isYuri;
+  const isFirebaseAdminRef = useRef(isFirebaseAdmin);
+  isFirebaseAdminRef.current = isFirebaseAdmin;
+  const isGestorFinanceiroRef = useRef(isGestorFinanceiro);
+  isGestorFinanceiroRef.current = isGestorFinanceiro;
 
   // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
   const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {
@@ -862,10 +866,24 @@ export default function App() {
               }
             }
           }
+          const manterFinanceiroPrivado =
+            isFirebaseAdminRef.current || isGestorFinanceiroRef.current;
           return hydrateStore({
             ...prev,
             ...payload,
             associados: mergedAssocs,
+            financeiroResumoPublico: payload.financeiroResumoPublico,
+            ...(manterFinanceiroPrivado
+              ? {}
+              : {
+                  pagamentos: [],
+                  participacoesMensais: [],
+                  financeiroMovimentos: [],
+                  financeiroConfig: {
+                    ...INITIAL_STATE.financeiroConfig,
+                    saldoInicial: 0,
+                  },
+                }),
           });
         });
         setLastUpdatedLabel(
@@ -2611,7 +2629,15 @@ export default function App() {
                   classificacao={classificacao}
                   associados={store.associados}
                   competenciaAtiva={competenciaAtiva}
-                  participacoesMensais={store.participacoesMensais}
+                  participacoesMensais={
+                    nivelAcesso === 'direcao'
+                      ? store.participacoesMensais
+                      : loggedAssociado
+                      ? store.participacoesMensais.filter(
+                          (p) => p.associadoId === loggedAssociado.id
+                        )
+                      : []
+                  }
                   onNavigate={handleNavigate}
                   onNavigateClubeAssociados={() => {
                     setClubeSubTab('associados');
@@ -2750,11 +2776,29 @@ export default function App() {
                   configuracoes={store.configuracoes}
                   campeonatoAtual={store.campeonatoAtual}
                   associados={store.associados}
-                  pagamentos={store.pagamentos}
+                  pagamentos={
+                    isGestorFinanceiro
+                      ? store.pagamentos
+                      : loggedAssociado
+                      ? store.pagamentos.filter((p) => p.associadoId === loggedAssociado.id)
+                      : []
+                  }
                   competencias={store.competencias}
-                  participacoesMensais={store.participacoesMensais}
-                  financeiroConfig={store.financeiroConfig}
-                  financeiroMovimentos={store.financeiroMovimentos}
+                  participacoesMensais={
+                    isGestorFinanceiro
+                      ? store.participacoesMensais
+                      : loggedAssociado
+                      ? store.participacoesMensais.filter(
+                          (p) => p.associadoId === loggedAssociado.id
+                        )
+                      : []
+                  }
+                  financeiroConfig={
+                    isGestorFinanceiro
+                      ? store.financeiroConfig
+                      : { ...INITIAL_STATE.financeiroConfig, saldoInicial: 0 }
+                  }
+                  financeiroMovimentos={isGestorFinanceiro ? store.financeiroMovimentos : []}
                   financeiroResumoPublico={store.financeiroResumoPublico}
                   onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
                     commitStore((prev) => ({
@@ -3095,6 +3139,9 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         nivelAcesso={nivelAcesso}
         currentUser={loggedAssociado}
+        isYuri={isYuri}
+        financeiroConfig={store.financeiroConfig}
+        onUpdateFinanceiroConfig={handleUpdateFinanceiroConfig}
         firebaseUser={firebaseUser}
         isFirebaseAdmin={isFirebaseAdmin}
         onLogoutAccount={() => {

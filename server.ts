@@ -3,6 +3,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -290,8 +291,8 @@ async function extractWithGemini(params: {
 
   const promptText =
     params.text && params.text.trim().length > 0
-      ? `Extraia jogos, classificação, artilharia, cartões e penalidades do conteúdo abaixo:\n\n${params.text.slice(0, 60000)}`
-      : 'Extraia jogos, classificação, artilharia, cartões e penalidades das imagens anexadas do Copa Fácil.';
+      ? `Extraia jogos, rodadas, classificação, artilharia, cartões e penalidades do conteúdo e arquivos anexados abaixo:\n\n${params.text.slice(0, 60000)}`
+      : 'Extraia jogos, rodadas, classificação, artilharia, cartões e penalidades dos arquivos (imagens e/ou PDFs) anexados do Copa Fácil.';
 
   parts.push({ text: promptText });
 
@@ -319,7 +320,26 @@ async function extractWithGemini(params: {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '120mb' }));
+
+  app.use(
+    (
+      err: { type?: string; status?: number } | null,
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+        res.status(413).json({
+          ok: false,
+          message:
+            'Os arquivos anexados ultrapassaram o limite de envio (máximo 8 arquivos de até 10 MB cada). Remova algum arquivo ou envie prints menores.',
+        });
+        return;
+      }
+      next(err);
+    }
+  );
 
   // ROTA MÉTODO A: Buscar link público do Copa Fácil no servidor
   app.post('/api/copafacil/fetch-url', async (req, res) => {
@@ -449,41 +469,101 @@ async function startServer() {
     }
   });
 
-  // ROTA MÉTODO B: Extrair texto colado e/ou prints via Gemini no servidor
+  // ROTA PRINCIPAL: Extrair prints (PNG/JPG/WEBP), PDFs e/ou texto colado via Gemini no servidor
   app.post('/api/copafacil/extract', async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
-    const rawImages = Array.isArray(req.body?.images) ? req.body.images : [];
+    const rawFiles = Array.isArray(req.body?.files)
+      ? req.body.files
+      : Array.isArray(req.body?.images)
+      ? req.body.images
+      : [];
 
-    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp']);
-    const validImages: Array<{ mimeType: string; dataBase64: string }> = [];
-
-    for (const img of rawImages.slice(0, 6)) {
-      if (
-        img &&
-        typeof img.mimeType === 'string' &&
-        allowedMimes.has(img.mimeType) &&
-        typeof img.dataBase64 === 'string' &&
-        img.dataBase64.length > 0 &&
-        img.dataBase64.length <= 6 * 1024 * 1024
-      ) {
-        validImages.push({ mimeType: img.mimeType, dataBase64: img.dataBase64 });
-      }
-    }
-
-    if (!text.trim() && validImages.length === 0) {
+    if (rawFiles.length > 8) {
       res.status(400).json({
         ok: false,
-        message: 'Cole um texto do Copa Fácil ou anexe pelo menos um print de tela.',
+        message: 'Envie no máximo 8 arquivos por vez (prints PNG/JPG/WEBP ou PDFs).',
+      });
+      return;
+    }
+
+    const allowedMimes = new Set([
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'application/pdf',
+    ]);
+    const MAX_FILE_BYTES = 10 * 1024 * 1024;
+    const validFiles: Array<{ mimeType: string; dataBase64: string }> = [];
+
+    for (const file of rawFiles) {
+      if (!file || typeof file !== 'object') continue;
+      const mimeType = typeof file.mimeType === 'string' ? file.mimeType.trim().toLowerCase() : '';
+      const dataBase64 = typeof file.dataBase64 === 'string' ? file.dataBase64.trim() : '';
+      const fileName = typeof file.name === 'string' && file.name ? file.name : 'arquivo';
+
+      if (!allowedMimes.has(mimeType)) {
+        res.status(400).json({
+          ok: false,
+          message: `Formato não suportado em "${fileName}". Use apenas PNG, JPG, WEBP ou PDF.`,
+        });
+        return;
+      }
+      if (!dataBase64) {
+        res.status(400).json({
+          ok: false,
+          message: `O arquivo "${fileName}" está vazio ou ilegível. Tente anexá-lo novamente.`,
+        });
+        return;
+      }
+
+      const approxBytes = Math.floor((dataBase64.length * 3) / 4);
+      if (approxBytes > MAX_FILE_BYTES) {
+        res.status(413).json({
+          ok: false,
+          message: `O arquivo "${fileName}" passa de 10 MB. Comprima ou envie um print/PDF menor.`,
+        });
+        return;
+      }
+
+      validFiles.push({ mimeType, dataBase64 });
+    }
+
+    if (!text.trim() && validFiles.length === 0) {
+      res.status(400).json({
+        ok: false,
+        message: 'Anexe pelo menos 1 print ou PDF, ou cole o texto do Copa Fácil.',
       });
       return;
     }
 
     try {
-      const extracted = await extractWithGemini({ text, images: validImages });
+      const extracted = await extractWithGemini({ text, images: validFiles });
+      const totalItems =
+        extracted.jogos.length +
+        extracted.classificacao.length +
+        extracted.artilharia.length +
+        extracted.cartoes.length +
+        extracted.penalidades.length;
+
+      if (totalItems === 0) {
+        res.status(422).json({
+          ok: false,
+          message:
+            'Não foi possível identificar jogos, classificação, artilharia, cartões ou penalidades nos arquivos enviados. Tente prints mais nítidos das tabelas do Copa Fácil ou cole o texto abaixo.',
+        });
+        return;
+      }
+
       res.json({ ok: true, data: extracted });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao processar dados com Gemini.';
-      res.status(500).json({ ok: false, message: msg });
+      const msg = err instanceof Error ? err.message : 'Falha ao processar os arquivos com Gemini.';
+      const isKeyMissing = msg.includes('GEMINI_API_KEY');
+      res.status(isKeyMissing ? 400 : 500).json({
+        ok: false,
+        message: isKeyMissing
+          ? msg
+          : `Não foi possível ler os arquivos: ${msg}. Tente enviar prints mais nítidos ou colar o texto.`,
+      });
     }
   });
 
@@ -759,12 +839,89 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
+
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+let lastInsertedStyle;
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]').forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return pathname + "?" + queryToInject + (search ? "&" + search.slice(1) : "") + (hash || "");
+}
+export class ErrorOverlay {}
+`);
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -774,7 +931,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Baba da Chácara server running on http://localhost:${PORT}`);
   });
 }

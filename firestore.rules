@@ -32,7 +32,10 @@ service cloud.firestore {
 
     function isDirecao() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'runnerxoficial@gmail.com' ||
+        request.auth.token.email in [
+          'runnerxoficial@gmail.com',
+          'yurinog0395@gmail.com'
+        ] ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -101,10 +104,17 @@ service cloud.firestore {
 
     function isValidFinanceiroConfig(data) {
       return data.keys().hasAll(['saldoInicial', 'saldoInicialData', 'categoriasSaida']) &&
-        data.keys().hasOnly(['saldoInicial', 'saldoInicialData', 'categoriasSaida', 'atualizadoPor', 'atualizadoEm']) &&
+        data.keys().hasOnly([
+          'saldoInicial', 'saldoInicialData', 'categoriasSaida',
+          'mostrarCaixaEGastos', 'mostrarRecebimentos', 'mostrarNomes',
+          'atualizadoPor', 'atualizadoEm'
+        ]) &&
         data.saldoInicial is number &&
         data.saldoInicialData is string && data.saldoInicialData.size() == 10 &&
         data.categoriasSaida is list && data.categoriasSaida.size() <= 40 &&
+        (!('mostrarCaixaEGastos' in data) || data.mostrarCaixaEGastos is bool) &&
+        (!('mostrarRecebimentos' in data) || data.mostrarRecebimentos is bool) &&
+        (!('mostrarNomes' in data) || data.mostrarNomes is bool) &&
         (!('atualizadoPor' in data) || (data.atualizadoPor is string && data.atualizadoPor.size() <= 120)) &&
         (!('atualizadoEm' in data) || (data.atualizadoEm is string && data.atualizadoEm.size() <= 64));
     }
@@ -319,36 +329,28 @@ service cloud.firestore {
       allow delete: if isValidId(votoId) && isDirecao();
     }
 
-    // Monthly participation & opt-out records
+    // Monthly participation & payment status (Direção only to prevent exposing who paid/owes)
     match /participacoes_mensais/{partId} {
-      allow get: if isValidId(partId);
-      allow list: if true;
-      allow create: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && (
-        isDirecao() || (isVerifiedUser() && incoming().status != 'pago')
-      );
-      allow update: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && (
-        isDirecao() || (
-          isVerifiedUser() &&
-          incoming().status != 'pago' &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'motivoDesistencia', 'atualizadoEm'])
-        )
-      );
+      allow get: if isValidId(partId) && isDirecao();
+      allow list: if isDirecao();
+      allow create: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && isDirecao();
+      allow update: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && isDirecao();
       allow delete: if isValidId(partId) && isDirecao();
     }
 
-    // Financeiro configuration (initial balance & categories — Direção writes, signed-in reads)
+    // Financeiro configuration (initial balance, categories & transparency switches — Direção only)
     match /financeiro_config/{docId} {
-      allow get: if isValidId(docId) && isSignedIn();
-      allow list: if isSignedIn();
+      allow get: if isValidId(docId) && isDirecao();
+      allow list: if isDirecao();
       allow create: if isValidId(docId) && isValidFinanceiroConfig(incoming()) && isDirecao();
       allow update: if isValidId(docId) && isValidFinanceiroConfig(incoming()) && isDirecao();
       allow delete: if false;
     }
 
-    // Financeiro cash-basis movements (append/reverse audit log — Direção writes, never delete)
+    // Financeiro cash-basis movements (append/reverse audit log — Direção only, never delete)
     match /financeiro_movimentos/{movId} {
-      allow get: if isValidId(movId) && isSignedIn();
-      allow list: if isSignedIn();
+      allow get: if isValidId(movId) && isDirecao();
+      allow list: if isDirecao();
       allow create: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && isDirecao();
       allow update: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && isDirecao();
       allow delete: if false;

@@ -179,12 +179,15 @@
     },
     "FinanceiroConfig": {
       "title": "FinanceiroConfig",
-      "description": "Club initial cash balance and expense categories (no future debts).",
+      "description": "Club initial cash balance, expense categories, and associate transparency switches (no future debts).",
       "type": "object",
       "properties": {
         "saldoInicial": { "type": "number" },
         "saldoInicialData": { "type": "string", "maxLength": 10 },
         "categoriasSaida": { "type": "array" },
+        "mostrarCaixaEGastos": { "type": "boolean" },
+        "mostrarRecebimentos": { "type": "boolean" },
+        "mostrarNomes": { "type": "boolean" },
         "atualizadoPor": { "type": "string", "maxLength": 120 },
         "atualizadoEm": { "type": "string", "maxLength": 64 }
       },
