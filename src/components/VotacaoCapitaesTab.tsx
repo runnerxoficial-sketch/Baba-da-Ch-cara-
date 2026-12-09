@@ -53,6 +53,7 @@ import {
 } from '../utils/tournamentEngine';
 import {
   checkVoteExistsOnServerByToken,
+  fetchVoterContextByTokenFromFirestore,
   SubmitVoteFirestoreResult,
   SyncEleitoresResult,
 } from '../services/firestoreSync';
@@ -279,18 +280,26 @@ export function VotacaoCapitaesTab({
     [roundVotes]
   );
 
+  const [pastedVoterContext, setPastedVoterContext] = useState<StandaloneVoterContext | null>(null);
+  const [tokenLoginInput, setTokenLoginInput] = useState('');
+  const [loadingTokenLogin, setLoadingTokenLogin] = useState(false);
+
+  const effectiveExternalVoter =
+    standaloneVoter ||
+    (pastedVoterContext && pastedVoterContext.rodada === activeRodada ? pastedVoterContext : null);
+
   const basePrazo: VotacaoPrazoConfig = selecaoPrazos[activeRodada] || {
     encerraEm: null,
     encerrada: false,
   };
-  const currentPrazo: VotacaoPrazoConfig = standaloneVoter
+  const currentPrazo: VotacaoPrazoConfig = effectiveExternalVoter
     ? {
         encerraEm:
-          standaloneVoter.encerraEm !== undefined
-            ? standaloneVoter.encerraEm
+          effectiveExternalVoter.encerraEm !== undefined
+            ? effectiveExternalVoter.encerraEm
             : basePrazo.encerraEm,
         encerrada:
-          standaloneVoter.aberta === false ? true : Boolean(basePrazo.encerrada),
+          effectiveExternalVoter.aberta === false ? true : Boolean(basePrazo.encerrada),
       }
     : basePrazo;
   const statusPrazo = getStatusPrazoVotacao(currentPrazo, nowMs);
@@ -351,20 +360,22 @@ export function VotacaoCapitaesTab({
     return list;
   }, [automaticVoters, roundExtras, captainIdSet, associadoMap]);
 
-  // Identificação automática quando usuário logado é um dos eleitores da rodada
+  // Identificação automática quando usuário abre link individual, cola código ou é Yuri conectado
   const autoLoggedVoter = useMemo(() => {
-    if (standaloneVoter) {
+    if (effectiveExternalVoter) {
       const normalizedTipo =
-        (standaloneVoter.tipo as string) === 'associado' ? 'convidado' : standaloneVoter.tipo;
+        (effectiveExternalVoter.tipo as string) === 'associado'
+          ? 'convidado'
+          : effectiveExternalVoter.tipo;
       return {
-        eleitorId: standaloneVoter.eleitorId,
-        associadoId: standaloneVoter.associadoId || standaloneVoter.eleitorId,
-        nome: standaloneVoter.nome,
+        eleitorId: effectiveExternalVoter.eleitorId,
+        associadoId: effectiveExternalVoter.associadoId || effectiveExternalVoter.eleitorId,
+        nome: effectiveExternalVoter.nome,
         tipo: normalizedTipo,
-        timeId: standaloneVoter.associadoId
-          ? associadoMap.get(standaloneVoter.associadoId)?.timeId || ''
+        timeId: effectiveExternalVoter.associadoId
+          ? associadoMap.get(effectiveExternalVoter.associadoId)?.timeId || ''
           : '',
-        isPresidente: standaloneVoter.associadoId === PRESIDENTE_ID,
+        isPresidente: effectiveExternalVoter.associadoId === PRESIDENTE_ID,
       };
     }
     if (isYuri) {
@@ -383,13 +394,14 @@ export function VotacaoCapitaesTab({
         isCapitao: isPresidentCaptain,
       };
     }
-    if (!loggedAssociado) return null;
+    if (!loggedAssociado || !isFirebaseAdmin) return null;
     const match = eligibleInAppVoters.find((v) => v.associadoId === loggedAssociado.id);
     if (!match) return null;
     return match;
   }, [
-    standaloneVoter,
+    effectiveExternalVoter,
     isYuri,
+    isFirebaseAdmin,
     loggedAssociado,
     eligibleInAppVoters,
     associadoMap,
@@ -416,9 +428,9 @@ export function VotacaoCapitaesTab({
 
   const activeVoter = useMemo(() => {
     if (autoLoggedVoter) return autoLoggedVoter;
-    if (!verifiedVoterId) return null;
+    if (!verifiedVoterId || !isFirebaseAdmin) return null;
     return eligibleInAppVoters.find((v) => v.associadoId === verifiedVoterId) ?? null;
-  }, [autoLoggedVoter, verifiedVoterId, eligibleInAppVoters]);
+  }, [autoLoggedVoter, verifiedVoterId, isFirebaseAdmin, eligibleInAppVoters]);
 
   const [showPresidentBallot, setShowPresidentBallot] = useState(false);
   const ballotSectionRef = useRef<HTMLDivElement | null>(null);
@@ -478,9 +490,9 @@ export function VotacaoCapitaesTab({
   const [copiedTokenKey, setCopiedTokenKey] = useState<string | null>(null);
   const [revealObsDraft, setRevealObsDraft] = useState('');
 
-  // Token do eleitor ativo (standalone ou autenticado dentro do app)
+  // Token do eleitor ativo (standalone, código colado no app ou autenticado como Direção)
   const activeVoterToken = useMemo(() => {
-    if (standaloneVoter?.token) return standaloneVoter.token;
+    if (effectiveExternalVoter?.token) return effectiveExternalVoter.token;
     if (!activeVoter) return '';
     if (activeVoter.tipo === 'convidado') {
       const extra = roundExtras.find((e) => e.id === activeVoter.eleitorId);
@@ -502,7 +514,7 @@ export function VotacaoCapitaesTab({
       eleitoresTokens[`r${activeRodada}_${activeVoter.eleitorId}`] ||
       ''
     );
-  }, [standaloneVoter, activeVoter, roundExtras, eleitoresTokens, activeRodada]);
+  }, [effectiveExternalVoter, activeVoter, roundExtras, eleitoresTokens, activeRodada]);
 
   // Verifica no servidor se o eleitor ativo já votou (inclusive quando não é Yuri dentro do app)
   useEffect(() => {
@@ -581,7 +593,7 @@ export function VotacaoCapitaesTab({
       associados,
       times,
     });
-    const dbIds = standaloneVoter?.jogadoresDoDiaIds;
+    const dbIds = effectiveExternalVoter?.jogadoresDoDiaIds;
     if (Array.isArray(dbIds) && dbIds.length > 0) {
       const dbSet = new Set(dbIds);
       const fromDb = associados
@@ -596,7 +608,7 @@ export function VotacaoCapitaesTab({
       }
     }
     return base;
-  }, [activeRodada, jogos, sumulas, eventos, associados, times, standaloneVoter?.jogadoresDoDiaIds]);
+  }, [activeRodada, jogos, sumulas, eventos, associados, times, effectiveExternalVoter?.jogadoresDoDiaIds]);
 
   const roundTeamsForGuest = useMemo(() => {
     const teamIdsFromGames = new Set<string>();
@@ -617,7 +629,9 @@ export function VotacaoCapitaesTab({
   const filteredGuestPlayers = useMemo(() => {
     const q = guestSearch.trim().toLowerCase();
     return jogadoresDoDia.jogadores.filter((p) => {
-      if (selectedGuestTeamId && p.timeId !== selectedGuestTeamId) return false;
+      if (selectedGuestTeamId && selectedGuestTeamId !== '__todos__' && p.timeId !== selectedGuestTeamId) {
+        return false;
+      }
       if (!q) return true;
       const apelido = (p.apelido || p.nome).toLowerCase();
       const teamName = (teamMap.get(p.timeId || '')?.nomeTime || '').toLowerCase();
@@ -766,6 +780,29 @@ export function VotacaoCapitaesTab({
       setVoterPassword('');
     } finally {
       setCheckingAuth(false);
+    }
+  };
+
+  const handleOpenTokenLogin = async () => {
+    setVoterAuthError('');
+    if (!tokenLoginInput.trim()) {
+      setVoterAuthError('Cole o link individual completo ou o código recebido do Presidente.');
+      return;
+    }
+    setLoadingTokenLogin(true);
+    try {
+      const res = await fetchVoterContextByTokenFromFirestore(tokenLoginInput);
+      if (!res.ok || !res.voter) {
+        setVoterAuthError(res.error || 'Link ou código não encontrado.');
+        return;
+      }
+      setPastedVoterContext(res.voter);
+      setSelectedRodada(res.voter.rodada);
+      setServerCheckedVote(res.existingVote ?? null);
+      setTokenLoginInput('');
+      setVoterAuthError('');
+    } finally {
+      setLoadingTokenLogin(false);
     }
   };
 
@@ -959,12 +996,13 @@ export function VotacaoCapitaesTab({
   );
 
   const handlePublishReveal = () => {
-    if (
-      !isYuri ||
-      !resultadoLivre.goleiroId ||
-      resultadoLivre.linhaIds.length !== 6 ||
-      !resultadoLivre.melhorJogadorId
-    ) {
+    const canPublish =
+      isYuri &&
+      Boolean(
+        resultadoLivre.melhorJogadorId ||
+          (resultadoLivre.goleiroId && resultadoLivre.linhaIds.length === 6)
+      );
+    if (!canPublish) {
       return;
     }
     onRevealRodada({
@@ -988,8 +1026,9 @@ export function VotacaoCapitaesTab({
         (cap) =>
           !roundVotes.some(
             (v) =>
-              v.eleitorId === `cap_${cap.associado.id}` ||
-              v.capitaoAssociadoId === cap.associado.id
+              v.eleitorTipo !== 'convidado' &&
+              (v.eleitorId === `cap_${cap.associado.id}` ||
+                v.capitaoAssociadoId === cap.associado.id)
           )
       ),
     [mandatoryCaptains, roundVotes]
@@ -1041,13 +1080,12 @@ export function VotacaoCapitaesTab({
     return `https://wa.me/?text=${encoded}`;
   };
 
-  const showIndividualVotes = Boolean(mostrarVotosIndividuaisPorRodada[activeRodada]);
-  const isFinalResultRevealed = !statusPrazo.aberta || Boolean(currentReveal?.revelada);
+  const yuriShowVoteDetails = mostrarVotosIndividuaisPorRodada[activeRodada] ?? true;
 
   const canCurrentUserSeeResult =
     isYuri ||
     Boolean(currentReveal?.revelada) ||
-    (!statusPrazo.aberta && roundVotes.length > 0);
+    (!statusPrazo.aberta && roundVotes.length > 0 && currentReveal?.revelada !== false);
 
   const revealForDisplay: RevelacaoRodada | null = useMemo(() => {
     if (currentReveal?.revelada) return currentReveal;
@@ -1248,7 +1286,11 @@ export function VotacaoCapitaesTab({
   };
 
   const renderGuestThreeStepBallot = () => {
-    const selectedTeam = selectedGuestTeamId ? teamMap.get(selectedGuestTeamId) : undefined;
+    const showPlayersList = Boolean(selectedGuestTeamId) || guestSearch.trim().length > 0;
+    const selectedTeam =
+      selectedGuestTeamId && selectedGuestTeamId !== '__todos__'
+        ? teamMap.get(selectedGuestTeamId)
+        : undefined;
     const selectedPlayer = melhorJogadorId ? associadoMap.get(melhorJogadorId) ?? null : null;
     const selectedPlayerTeam = selectedPlayer?.timeId
       ? teamMap.get(selectedPlayer.timeId)
@@ -1267,16 +1309,40 @@ export function VotacaoCapitaesTab({
             </h3>
           </div>
           <span className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] text-[11px] font-mono font-bold text-slate-600 dark:text-slate-300">
-            {selectedGuestTeamId ? 'Passo 2 de 3 · Jogador' : 'Passo 1 de 3 · Time'}
+            {showPlayersList ? 'Passo 2 de 3 · Jogador' : 'Passo 1 de 3 · Time ou Busca'}
           </span>
         </div>
 
-        {/* PASSO 1: ESCOLHA O TIME */}
-        {!selectedGuestTeamId ? (
+        {/* Busca direta sempre disponível */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={guestSearch}
+            onChange={(e) => setGuestSearch(e.target.value)}
+            placeholder="Buscar jogador do dia por apelido, nome, time ou camisa..."
+            className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+          />
+        </div>
+
+        {/* PASSO 1: ESCOLHA O TIME OU TODOS */}
+        {!showPlayersList ? (
           <div className="space-y-3">
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              1º passo: toque em um dos times que atuaram nesta {activeRodada}ª Rodada para ver os jogadores dele (você pode votar no craque de qualquer time).
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Toque em um time da {activeRodada}ª Rodada, use a busca acima ou abra a lista completa ({jogadoresDoDia.jogadores.length} jogadores):
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedGuestTeamId('__todos__');
+                  setSubmitError('');
+                }}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#A3E635]/20 hover:bg-[#A3E635]/30 border border-[#A3E635]/50 text-xs font-extrabold text-[#65A30D] dark:text-[#A3E635] cursor-pointer"
+              >
+                Ver todos do dia ({jogadoresDoDia.jogadores.length})
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
               {roundTeamsForGuest.map((team) => {
                 const countPlayers = jogadoresDoDia.jogadores.filter(
@@ -1318,22 +1384,33 @@ export function VotacaoCapitaesTab({
             </div>
           </div>
         ) : (
-          /* PASSO 2: ESCOLHA O JOGADOR DO TIME */
+          /* PASSO 2: LISTA DE JOGADORES */
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedGuestTeamId(null);
-                  setGuestSearch('');
-                }}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Trocar time</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedGuestTeamId(null);
+                    setGuestSearch('');
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Voltar aos times</span>
+                </button>
+                {selectedGuestTeamId !== '__todos__' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGuestTeamId('__todos__')}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-bold text-[#65A30D] dark:text-[#A3E635] cursor-pointer"
+                  >
+                    Todos do dia ({jogadoresDoDia.jogadores.length})
+                  </button>
+                )}
+              </div>
 
-              {selectedTeam && (
+              {selectedTeam ? (
                 <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-900 dark:text-white">
                   <span
                     className="w-3 h-3 rounded-full shrink-0"
@@ -1341,23 +1418,25 @@ export function VotacaoCapitaesTab({
                   />
                   <span>{selectedTeam.nomeTime}</span>
                 </div>
+              ) : (
+                <span className="px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200">
+                  Todos os jogadores do dia
+                </span>
               )}
             </div>
 
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={guestSearch}
-                onChange={(e) => setGuestSearch(e.target.value)}
-                placeholder="Buscar jogador deste time por apelido ou camisa..."
-                className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
-              />
-            </div>
-
             {filteredGuestPlayers.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-xl border border-dashed border-slate-200 dark:border-emerald-900/50">
-                Nenhum jogador encontrado neste time com esse filtro.
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-xl border border-dashed border-slate-200 dark:border-emerald-900/50 space-y-2">
+                <p>Nenhum jogador encontrado com esse filtro.</p>
+                {selectedGuestTeamId && selectedGuestTeamId !== '__todos__' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGuestTeamId('__todos__')}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer"
+                  >
+                    Mostrar todos os jogadores do dia
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[460px] overflow-y-auto pr-1">
@@ -1456,9 +1535,9 @@ export function VotacaoCapitaesTab({
               </span>
             ) : (
               <span>
-                {selectedGuestTeamId
+                {showPlayersList
                   ? 'Toque em um jogador da lista para continuar.'
-                  : 'Escolha um time acima para ver os jogadores.'}
+                  : 'Escolha um time ou busque o jogador acima.'}
               </span>
             )}
           </div>
@@ -1769,21 +1848,8 @@ export function VotacaoCapitaesTab({
         />
       )}
 
-      {/* Aviso de convidado sem link */}
-      {!isStandalone && nivelAcesso === 'convidado' && statusPrazo.aberta && (
-        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-6 text-center space-y-2">
-          <Lock className="w-8 h-8 text-amber-500 mx-auto" />
-          <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-            Votação Restrita aos Eleitores da Rodada
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Votam os 5 capitães obrigatórios e os eleitores convidados pelo presidente Yuri. Se você recebeu um link individual, abra-o diretamente para votar sem login. O resultado final aparecerá aqui após o encerramento.
-          </p>
-        </div>
-      )}
-
-      {/* Cédula de Votação (Standalone ou Associado/Direção autorizado) */}
-      {(isStandalone || nivelAcesso !== 'convidado') && (
+      {/* Cédula de Votação + Identificação (Standalone, Associado, Convidado com link ou Direção) */}
+      {(isStandalone || isYuri || nivelAcesso !== 'convidado' || statusPrazo.aberta || Boolean(pastedVoterContext)) && (
         <div className="space-y-5">
           {/* Painel de Identificação dentro do app (oculto no link individual) */}
           {!isStandalone && isYuri ? (
@@ -1824,6 +1890,8 @@ export function VotacaoCapitaesTab({
                   {statusPrazo.aberta
                     ? presidentVote
                       ? `Você já votou ✔ (${formatDateTimePtBr(presidentVote.enviadoEm)}). O voto é definitivo e tem peso igual (1 voto).`
+                      : !isFirebaseAdmin
+                      ? 'Conecte sua conta Google da Direção para liberar seu token de voto e visualizar todos os votos em tempo real.'
                       : 'Eleitor automático com peso igual (1 voto): escale 1 Goleiro + 6 de Linha e marque o ★ Melhor Jogador.'
                     : presidentVote
                     ? 'Votação encerrada. Seu voto foi contabilizado no resultado final.'
@@ -1831,26 +1899,63 @@ export function VotacaoCapitaesTab({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {statusPrazo.aberta && !presidentVote && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!isFirebaseAdmin && onConnectDirecao ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (showPresidentBallot) {
-                        setShowPresidentBallot(false);
-                      } else {
-                        openPresidentBallot();
+                    disabled={connectingDirecao}
+                    onClick={async () => {
+                      setConnectingDirecao(true);
+                      try {
+                        await onConnectDirecao();
+                      } finally {
+                        setConnectingDirecao(false);
                       }
                     }}
-                    className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
-                      showPresidentBallot
-                        ? 'bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
-                        : 'bg-[#A3E635] hover:bg-[#84CC16] text-[#071716]'
-                    }`}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Crown className="w-4 h-4" />
-                    <span>{showPresidentBallot ? 'Fechar meu voto' : 'Meu voto'}</span>
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{connectingDirecao ? 'Conectando...' : 'Conectar Google (Direção)'}</span>
                   </button>
+                ) : statusPrazo.aberta && !presidentVote && activeVoterToken.length < 12 && onSyncEleitoresAgora ? (
+                  <button
+                    type="button"
+                    disabled={isSyncingEleitores}
+                    onClick={async () => {
+                      setIsSyncingEleitores(true);
+                      try {
+                        await onSyncEleitoresAgora();
+                      } finally {
+                        setIsSyncingEleitores(false);
+                      }
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isSyncingEleitores ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingEleitores ? 'Gerando link...' : 'Sincronizar para votar'}</span>
+                  </button>
+                ) : (
+                  statusPrazo.aberta &&
+                  !presidentVote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (showPresidentBallot) {
+                          setShowPresidentBallot(false);
+                        } else {
+                          openPresidentBallot();
+                        }
+                      }}
+                      className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                        showPresidentBallot
+                          ? 'bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
+                          : 'bg-[#A3E635] hover:bg-[#84CC16] text-[#071716]'
+                      }`}
+                    >
+                      <Crown className="w-4 h-4" />
+                      <span>{showPresidentBallot ? 'Fechar meu voto' : 'Meu voto'}</span>
+                    </button>
+                  )
                 )}
               </div>
             </div>
@@ -1864,13 +1969,32 @@ export function VotacaoCapitaesTab({
                       <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                         {activeVoter
                           ? `Eleitor Identificado: ${activeVoter.nome}`
-                          : 'Identificação de Eleitor Autorizado (Capitães + Presidente + Convidados)'}
+                          : 'Entrar para Votar com Link ou Código Individual'}
                       </h3>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Capitães dos 5 times e o Presidente votam automaticamente; demais associados/convidados podem votar via convite ou link individual.
+                        {activeVoter
+                          ? activeVoter.tipo === 'convidado'
+                            ? 'Convidado • voto exclusivo no Melhor Jogador do dia.'
+                            : 'Capitão / Eleitor • time completo (1 GOL + 6 Linha) + Melhor Jogador.'
+                          : 'Cole o link individual (ou código) enviado pelo presidente Yuri para abrir sua cédula de votação com segurança.'}
                       </p>
                     </div>
                   </div>
+
+                  {pastedVoterContext && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPastedVoterContext(null);
+                        setServerCheckedVote(null);
+                        setTokenLoginInput('');
+                        setVoterAuthError('');
+                      }}
+                      className="min-h-[34px] px-3 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Trocar eleitor / código
+                    </button>
+                  )}
 
                   {activeVoter && !autoLoggedVoter && (
                     <button
@@ -1884,56 +2008,84 @@ export function VotacaoCapitaesTab({
                 </div>
 
                 {!activeVoter && (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        Eleitor autorizado nesta rodada
-                      </label>
-                      <select
-                        value={selectedVoterLogin}
-                        onChange={(e) => {
-                          setSelectedVoterLogin(e.target.value);
-                          setVoterAuthError('');
-                        }}
-                        className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-semibold text-slate-900 dark:text-white"
-                      >
-                        {eligibleInAppVoters.map((v) => (
-                          <option key={v.associadoId} value={v.associadoId}>
-                            {v.nome} ({v.subtitulo})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        Senha de acesso (padrão {SENHA_PADRAO_UNICA})
-                      </label>
+                  <div className="space-y-3 pt-1">
+                    <div className="flex flex-col sm:flex-row gap-2">
                       <input
-                        type="password"
-                        value={voterPassword}
+                        type="text"
+                        value={tokenLoginInput}
                         onChange={(e) => {
-                          setVoterPassword(e.target.value);
+                          setTokenLoginInput(e.target.value);
                           setVoterAuthError('');
                         }}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleAuthenticateVoter();
+                          if (e.key === 'Enter') void handleOpenTokenLogin();
                         }}
-                        placeholder="Digite 987654321"
-                        className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-mono text-slate-900 dark:text-white"
+                        placeholder="Cole aqui o link (?votarRodada=...) ou código do eleitor..."
+                        className="flex-1 min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
                       />
-                    </div>
-
-                    <div className="flex items-end">
                       <button
                         type="button"
-                        disabled={checkingAuth}
-                        onClick={() => void handleAuthenticateVoter()}
-                        className="w-full min-h-[42px] px-4 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                        disabled={loadingTokenLogin}
+                        onClick={() => void handleOpenTokenLogin()}
+                        className="min-h-[44px] px-5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold cursor-pointer disabled:opacity-60 shrink-0"
                       >
-                        {checkingAuth ? 'Validando...' : 'Liberar Minha Cédula'}
+                        {loadingTokenLogin ? 'Validando link...' : 'Abrir minha cédula'}
                       </button>
                     </div>
+
+                    {isFirebaseAdmin && eligibleInAppVoters.length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200 dark:border-emerald-900/40">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Ou selecionar eleitor (Direção conectada)
+                          </label>
+                          <select
+                            value={selectedVoterLogin}
+                            onChange={(e) => {
+                              setSelectedVoterLogin(e.target.value);
+                              setVoterAuthError('');
+                            }}
+                            className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-semibold text-slate-900 dark:text-white"
+                          >
+                            {eligibleInAppVoters.map((v) => (
+                              <option key={v.associadoId} value={v.associadoId}>
+                                {v.nome} ({v.subtitulo})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Senha de acesso (padrão {SENHA_PADRAO_UNICA})
+                          </label>
+                          <input
+                            type="password"
+                            value={voterPassword}
+                            onChange={(e) => {
+                              setVoterPassword(e.target.value);
+                              setVoterAuthError('');
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void handleAuthenticateVoter();
+                            }}
+                            placeholder="Digite 987654321"
+                            className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-mono text-slate-900 dark:text-white"
+                          />
+                        </div>
+
+                        <div className="flex items-end">
+                          <button
+                            type="button"
+                            disabled={checkingAuth}
+                            onClick={() => void handleAuthenticateVoter()}
+                            className="w-full min-h-[42px] px-4 rounded-xl bg-slate-900 dark:bg-[#112E2B] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                          >
+                            {checkingAuth ? 'Validando...' : 'Liberar Minha Cédula'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2291,17 +2443,18 @@ export function VotacaoCapitaesTab({
             const automaticVotedCount = automaticVoters.filter((item) =>
               roundVotes.some(
                 (v) =>
-                  v.eleitorId === item.eleitorId ||
-                  v.capitaoAssociadoId === item.associado.id ||
-                  (item.isPresidente &&
-                    (v.eleitorId === `cap_${PRESIDENTE_ID}` ||
-                      v.eleitorId === `pres_${PRESIDENTE_ID}`))
+                  v.eleitorTipo !== 'convidado' &&
+                  (v.eleitorId === item.eleitorId ||
+                    v.capitaoAssociadoId === item.associado.id ||
+                    (item.isPresidente &&
+                      (v.eleitorId === `cap_${PRESIDENTE_ID}` ||
+                        v.eleitorId === `pres_${PRESIDENTE_ID}`)))
               )
             ).length;
             const extrasVotedCount = roundExtras.filter((extra) =>
               roundVotes.some((v) => v.eleitorId === extra.id)
             ).length;
-            const votedTotalCount = automaticVotedCount + extrasVotedCount;
+            const votedTotalCount = Math.max(automaticVotedCount + extrasVotedCount, roundVotes.length);
             const allCaptainsVoted =
               mandatoryCaptains.length > 0 && pendingCaptains.length === 0;
             const lastUpdateSecs =
@@ -2537,15 +2690,13 @@ export function VotacaoCapitaesTab({
                   <label className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={showIndividualVotes}
+                      checked={yuriShowVoteDetails}
                       onChange={(e) =>
                         onToggleMostrarVotosIndividuais(activeRodada, e.target.checked)
                       }
                       className="rounded border-slate-300 text-[#A3E635]"
                     />
-                    <span>
-                      Mostrar votos individuais{!isFinalResultRevealed ? ' (no resultado final)' : ''}
-                    </span>
+                    <span>Mostrar escolhas de cada voto</span>
                   </label>
 
                   {currentReveal?.revelada ? (
@@ -2571,9 +2722,8 @@ export function VotacaoCapitaesTab({
                     <button
                       type="button"
                       disabled={
-                        !resultadoLivre.goleiroId ||
-                        resultadoLivre.linhaIds.length !== 6 ||
-                        !resultadoLivre.melhorJogadorId
+                        !resultadoLivre.melhorJogadorId &&
+                        (!resultadoLivre.goleiroId || resultadoLivre.linhaIds.length !== 6)
                       }
                       onClick={handlePublishReveal}
                       className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-40 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
@@ -2605,15 +2755,6 @@ export function VotacaoCapitaesTab({
                 </div>
               )}
 
-              {!isFinalResultRevealed && showIndividualVotes && (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                  <EyeOff className="w-4 h-4 text-slate-400 shrink-0" />
-                  <span>
-                    Você vê quem já votou em tempo real, mas o conteúdo dos votos individuais (inclusive o seu) só aparece quando o resultado final for exibido.
-                  </span>
-                </div>
-              )}
-
               {/* 1. Eleitores Automáticos: Capitães dos Times -> Presidente (1 voto por pessoa) */}
               <div className="space-y-2.5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -2624,11 +2765,12 @@ export function VotacaoCapitaesTab({
                     const { associado: cap, time, isCapitao, isPresidente, eleitorId } = voterItem;
                     const voto = roundVotes.find(
                       (v) =>
-                        v.eleitorId === eleitorId ||
-                        v.capitaoAssociadoId === cap.id ||
-                        (isPresidente &&
-                          (v.eleitorId === `cap_${PRESIDENTE_ID}` ||
-                            v.eleitorId === `pres_${PRESIDENTE_ID}`))
+                        v.eleitorTipo !== 'convidado' &&
+                        (v.eleitorId === eleitorId ||
+                          v.capitaoAssociadoId === cap.id ||
+                          (isPresidente &&
+                            (v.eleitorId === `cap_${PRESIDENTE_ID}` ||
+                              v.eleitorId === `pres_${PRESIDENTE_ID}`)))
                     );
                     const token = getVoterToken(
                       isCapitao ? `cap_${cap.id}` : `pres_${cap.id}`
@@ -2704,16 +2846,20 @@ export function VotacaoCapitaesTab({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {isPresidente && statusPrazo.aberta && !voto && (
-                            <button
-                              type="button"
-                              onClick={openPresidentBallot}
-                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Crown className="w-3 h-3" />
-                              <span>Meu voto</span>
-                            </button>
-                          )}
+                          {isPresidente &&
+                            statusPrazo.aberta &&
+                            !voto &&
+                            isFirebaseAdmin &&
+                            activeVoterToken.length >= 12 && (
+                              <button
+                                type="button"
+                                onClick={openPresidentBallot}
+                                className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Crown className="w-3 h-3" />
+                                <span>Meu voto</span>
+                              </button>
+                            )}
 
                           {!isPresidente && voterUrl && (
                             <>
@@ -2768,7 +2914,7 @@ export function VotacaoCapitaesTab({
                           )}
                         </div>
 
-                        {isFinalResultRevealed && showIndividualVotes && voto && (
+                        {yuriShowVoteDetails && voto && (
                           <div className="pt-1.5 border-t border-slate-200 dark:border-emerald-900/40 text-[10px] space-y-0.5 text-slate-700 dark:text-slate-300">
                             <p>
                               <strong>★ Melhor:</strong>{' '}
@@ -2785,7 +2931,7 @@ export function VotacaoCapitaesTab({
                               </p>
                             )}
                             {Array.isArray(voto.linhaIds) && voto.linhaIds.length > 0 && (
-                              <p className="line-clamp-2">
+                              <p>
                                 <strong>Linha:</strong>{' '}
                                 {voto.linhaIds
                                   .map((id) => associadoMap.get(id)?.apelido || associadoMap.get(id)?.nome)
@@ -2937,7 +3083,7 @@ export function VotacaoCapitaesTab({
                             )}
                           </div>
 
-                          {isFinalResultRevealed && showIndividualVotes && voto && (
+                          {yuriShowVoteDetails && voto && (
                             <div className="pt-1.5 border-t border-slate-200 dark:border-emerald-900/40 text-[10px] space-y-0.5 text-slate-700 dark:text-slate-300">
                               <p>
                                 <strong>★ Melhor:</strong>{' '}
@@ -2956,6 +3102,110 @@ export function VotacaoCapitaesTab({
                   </div>
                 )}
               </div>
+
+              {/* 3. Lista completa de TODOS os votos registrados na rodada (sem nenhum filtro) */}
+              {roundVotes.length > 0 && (
+                <div className="space-y-2.5 pt-1">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Todos os Votos Registrados na {activeRodada}ª Rodada ({roundVotes.length})
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {roundVotes
+                      .slice()
+                      .sort((a, b) => Date.parse(b.enviadoEm || '') - Date.parse(a.enviadoEm || ''))
+                      .map((v) => {
+                        const melhor = v.melhorJogadorId
+                          ? associadoMap.get(v.melhorJogadorId)
+                          : undefined;
+                        const gol = v.goleiroId ? associadoMap.get(v.goleiroId) : undefined;
+                        const isGuest = v.eleitorTipo === 'convidado';
+                        const nomeEleitor =
+                          v.eleitorNome ||
+                          associadoMap.get(v.capitaoAssociadoId)?.apelido ||
+                          associadoMap.get(v.capitaoAssociadoId)?.nome ||
+                          'Eleitor';
+                        const badgeTipo =
+                          v.eleitorTipo === 'presidente'
+                            ? 'Presidente'
+                            : isGuest
+                            ? 'Convidado'
+                            : 'Capitão';
+
+                        return (
+                          <div
+                            key={v.id}
+                            className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 text-xs space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <strong className="text-slate-900 dark:text-white truncate">
+                                  {nomeEleitor}
+                                </strong>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                    v.eleitorTipo === 'presidente'
+                                      ? 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
+                                      : isGuest
+                                      ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                                      : 'bg-amber-400/20 text-amber-600 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {badgeTipo}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
+                                {formatDateTimePtBr(v.enviadoEm)}
+                              </span>
+                            </div>
+
+                            <div className="text-[11px] text-slate-700 dark:text-slate-300 space-y-0.5">
+                              <p>
+                                <strong className="text-amber-500">★ Melhor Jogador:</strong>{' '}
+                                {melhor?.apelido || melhor?.nome || '-'}
+                              </p>
+                              {!isGuest && gol && (
+                                <p>
+                                  <strong className="text-[#65A30D] dark:text-[#A3E635]">GOL:</strong>{' '}
+                                  {gol.apelido || gol.nome}
+                                </p>
+                              )}
+                              {!isGuest && Array.isArray(v.linhaIds) && v.linhaIds.length > 0 && (
+                                <p>
+                                  <strong className="text-sky-500">Linha:</strong>{' '}
+                                  {v.linhaIds
+                                    .map((id) => associadoMap.get(id)?.apelido || associadoMap.get(id)?.nome)
+                                    .filter(Boolean)
+                                    .join(', ')}
+                                </p>
+                              )}
+                            </div>
+
+                            {onAnnulVotoCapitao && isFirebaseAdmin && (
+                              <div className="pt-1 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAnnulTarget({
+                                      voto: v,
+                                      token: v.id,
+                                      nome: nomeEleitor,
+                                    });
+                                    setAnnulMotivo('');
+                                    setAnnulError('');
+                                  }}
+                                  className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-500 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Ban className="w-3 h-3" />
+                                  <span>Anular voto</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
 
               {roundAnulacoes.length > 0 && (
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 space-y-2 text-xs">

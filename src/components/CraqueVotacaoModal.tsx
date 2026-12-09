@@ -47,9 +47,11 @@ export function CraqueVotacaoModal({
 
   useEffect(() => {
     if (!open) return;
+    setFeedback('');
+    setCandidatoId('');
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);
     return () => window.clearInterval(id);
-  }, [open]);
+  }, [open, jogo.id]);
 
   const candidatos = useMemo(() => {
     const escalados = new Set([

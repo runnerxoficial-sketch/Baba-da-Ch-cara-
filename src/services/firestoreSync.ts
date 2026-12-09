@@ -294,19 +294,39 @@ export function buildPrivateFinancePayload(state: ClubStoreState): {
 
 const EMAILS_DIRECAO = ['runnerxoficial@gmail.com', 'yurinog0395@gmail.com'];
 
-export async function verifyIsFirebaseAdmin(uid: string, email?: string | null): Promise<boolean> {
-  if (email && EMAILS_DIRECAO.includes(email.trim().toLowerCase())) {
+export async function verifyIsFirebaseAdmin(
+  uid: string,
+  email?: string | null,
+  emailVerified = true,
+  isAnonymous = false
+): Promise<boolean> {
+  if (isAnonymous) {
+    try {
+      localStorage.removeItem(ADMIN_CHECK_CACHE_KEY);
+    } catch {
+      // ignore
+    }
+    return false;
+  }
+  if (email && EMAILS_DIRECAO.includes(email.trim().toLowerCase()) && emailVerified) {
+    try {
+      localStorage.setItem(ADMIN_CHECK_CACHE_KEY, uid);
+    } catch {
+      // ignore
+    }
     return true;
   }
   try {
     const snap = await getDoc(doc(db, 'admins', uid));
-    const ok = snap.exists();
+    const ok = snap.exists() && emailVerified;
     if (ok) {
       localStorage.setItem(ADMIN_CHECK_CACHE_KEY, uid);
+    } else {
+      localStorage.removeItem(ADMIN_CHECK_CACHE_KEY);
     }
     return ok;
   } catch {
-    return localStorage.getItem(ADMIN_CHECK_CACHE_KEY) === uid;
+    return emailVerified && localStorage.getItem(ADMIN_CHECK_CACHE_KEY) === uid;
   }
 }
 
@@ -1461,6 +1481,84 @@ export async function fetchStandaloneVotingContextFromFirestore(
       offline,
       error: offline
         ? 'Sem conexão com a internet para carregar a votação.'
+        : `Erro ao consultar o Firestore (${msg}).`,
+    };
+  }
+}
+
+export function extractVoterTokenFromInput(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('token=')) {
+    try {
+      const normalized = trimmed.startsWith('http')
+        ? trimmed
+        : `https://dummy.local/${trimmed.replace(/^\/+/, '')}`;
+      const url = new URL(normalized);
+      const tokenParam = url.searchParams.get('token');
+      if (tokenParam) return tokenParam.trim();
+    } catch {
+      const match = trimmed.match(/[?&]token=([^&#\s]+)/i);
+      if (match?.[1]) {
+        try {
+          return decodeURIComponent(match[1]).trim();
+        } catch {
+          return match[1].trim();
+        }
+      }
+    }
+  }
+  return trimmed;
+}
+
+export async function fetchVoterContextByTokenFromFirestore(
+  rawInput: string
+): Promise<StandaloneFirestoreLoadResult> {
+  const cleanToken = extractVoterTokenFromInput(rawInput);
+  if (!cleanToken || cleanToken.length < 12) {
+    return {
+      ok: false,
+      error: 'Informe o código ou cole o link individual completo enviado pelo Presidente.',
+    };
+  }
+
+  const authRes = await ensureAnonymousFirebaseAuth();
+  if (!authRes.ok) {
+    return {
+      ok: false,
+      error: authRes.message || 'Falha ao autenticar no Firebase.',
+      anonymousDisabled: authRes.anonymousDisabled,
+      offline: authRes.offline,
+    };
+  }
+
+  try {
+    let eleitorSnap;
+    try {
+      eleitorSnap = await getDocFromServer(doc(db, 'eleitores_votacao', cleanToken));
+    } catch {
+      eleitorSnap = await getDoc(doc(db, 'eleitores_votacao', cleanToken));
+    }
+
+    if (!eleitorSnap.exists()) {
+      return {
+        ok: false,
+        error: 'Link ou código não encontrado. Peça um novo link ao Presidente.',
+      };
+    }
+
+    const eleitorData = eleitorSnap.data() as Record<string, unknown>;
+    const eleitorRodada = Number(eleitorData.rodada) || 1;
+    return await fetchStandaloneVotingContextFromFirestore(eleitorRodada, cleanToken);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const offline =
+      msg.toLowerCase().includes('offline') || (typeof navigator !== 'undefined' && !navigator.onLine);
+    return {
+      ok: false,
+      offline,
+      error: offline
+        ? 'Sem conexão com a internet para validar seu código.'
         : `Erro ao consultar o Firestore (${msg}).`,
     };
   }

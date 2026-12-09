@@ -323,19 +323,36 @@ export function AuthDirecaoModal({
                   </span>
                 )}
               </div>
-              {firebaseUser ? (
+              {firebaseUser && !firebaseUser.isAnonymous && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Conta Google vinculada: <strong>{firebaseUser.email}</strong>
+                  Conta Google vinculada: <strong>{firebaseUser.email || 'Sem e-mail'}</strong>
+                  {!isFirebaseAdmin && (
+                    <span className="block text-amber-600 dark:text-amber-300 font-semibold mt-0.5">
+                      Esta conta não possui permissão de Direção ou está sem e-mail verificado. Troque para o e-mail da Direção.
+                    </span>
+                  )}
                 </p>
-              ) : (
+              )}
+              {firebaseUser?.isAnonymous && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-300 font-semibold">
+                  Sessão anônima ativa no aparelho. Conecte sua conta Google da Direção para ver e sincronizar os votos.
+                </p>
+              )}
+              {(!firebaseUser || firebaseUser.isAnonymous || !isFirebaseAdmin) && (
                 <button
                   type="button"
                   disabled={loading}
                   onClick={handleGoogle}
-                  className="w-full min-h-[42px] px-4 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full min-h-[42px] px-4 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  <span>Conectar Google para Sync na Nuvem</span>
+                  <span>
+                    {loading
+                      ? 'Conectando...'
+                      : firebaseUser && !firebaseUser.isAnonymous
+                      ? 'Trocar para Conta Google da Direção'
+                      : 'Conectar Google para Sync na Nuvem'}
+                  </span>
                 </button>
               )}
               <p className="text-[10px] text-slate-500 dark:text-slate-400">

@@ -701,7 +701,12 @@ export default function App() {
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
-        const isAdm = await verifyIsFirebaseAdmin(user.uid, user.email);
+        const isAdm = await verifyIsFirebaseAdmin(
+          user.uid,
+          user.email,
+          user.emailVerified,
+          user.isAnonymous
+        );
         setIsFirebaseAdmin(isAdm);
         if (isAdm) {
           await flushOfflineQueue();
@@ -1063,8 +1068,8 @@ export default function App() {
   useEffect(() => {
     if (standaloneParams || !isFirebaseAdmin || !isOnline) return;
     let cancelled = false;
-    void migrateLegacyVotesToFirestoreOnce(storeRef.current).then(({ migratedCount }) => {
-      if (!cancelled && migratedCount > 0) {
+    void migrateLegacyVotesToFirestoreOnce(storeRef.current).then(({ alreadyDone }) => {
+      if (!cancelled && !alreadyDone) {
         void handleRefreshVotosSelecao();
       }
     });
@@ -1310,6 +1315,102 @@ export default function App() {
 
     return () => window.clearTimeout(timeout);
   }, [standaloneParams, isFirebaseAdmin, isOnline, eleitoresSyncFingerprint, runSyncEleitoresNow]);
+
+  // Publica automaticamente resultado da rodada quando o prazo expirar naturalmente (respeita ocultação manual revelada: false)
+  useEffect(() => {
+    if (standaloneParams || !isFirebaseAdmin || !isOnline) return;
+
+    const checkAndAutoPublishExpiredRounds = () => {
+      const curr = storeRef.current;
+      const now = Date.now();
+      const rounds = getAllVotacaoRounds(curr);
+      const nextRevelacoes = [...(curr.revelacoesRodada || [])];
+      let changed = false;
+
+      for (const rodada of rounds) {
+        const prazo = curr.selecaoPrazos?.[rodada];
+        const expiredByClock =
+          !prazo?.encerrada &&
+          Boolean(prazo?.encerraEm) &&
+          !Number.isNaN(Date.parse(prazo!.encerraEm!)) &&
+          Date.parse(prazo!.encerraEm!) <= now;
+        const closedExplicitly = Boolean(prazo?.encerrada);
+        if (!expiredByClock && !closedExplicitly) continue;
+
+        const existingRev = nextRevelacoes.find((r) => r.rodada === rodada);
+        if (existingRev && existingRev.revelada === false) {
+          // Ocultada manualmente pela Direção: não republicar automaticamente
+          continue;
+        }
+
+        const rVotes = (curr.votosCapitaes || []).filter((v) => v.rodada === rodada);
+        if (rVotes.length === 0) continue;
+
+        const computed = calcularResultadoSelecaoLivre({
+          rodada,
+          votos: rVotes,
+          associados: curr.associados,
+          jogos: curr.jogos,
+          eventos: curr.eventos,
+          sumulas: curr.sumulas,
+        });
+
+        const hasResult = Boolean(
+          computed.melhorJogadorId || (computed.goleiroId && computed.linhaIds.length === 6)
+        );
+        if (!hasResult) continue;
+
+        const sameAsExisting =
+          existingRev &&
+          existingRev.revelada === true &&
+          existingRev.melhorJogadorId === computed.melhorJogadorId &&
+          existingRev.goleiroId === computed.goleiroId &&
+          JSON.stringify(existingRev.linhaIds) === JSON.stringify(computed.linhaIds) &&
+          existingRev.melhorJogadorVotos === computed.melhorJogadorVotos;
+
+        if (!sameAsExisting) {
+          const updatedRev: RevelacaoRodada = {
+            rodada,
+            revelada: true,
+            reveladaEm: existingRev?.reveladaEm || new Date().toISOString(),
+            melhorJogadorId: computed.melhorJogadorId,
+            goleiroId: computed.goleiroId,
+            linhaIds: computed.linhaIds,
+            linhaEscalacao: computed.linhaEscalacao,
+            melhorJogadorVotos: computed.melhorJogadorVotos,
+            votosPorJogador: computed.votosPorJogador,
+            observacao: existingRev?.observacao,
+          };
+          const filtered = nextRevelacoes.filter((r) => r.rodada !== rodada);
+          filtered.push(updatedRev);
+          nextRevelacoes.length = 0;
+          nextRevelacoes.push(...filtered);
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        const nextStore: ClubStoreState = {
+          ...curr,
+          revelacoesRodada: nextRevelacoes,
+        };
+        storeRef.current = nextStore;
+        setStore(nextStore);
+        void syncStoreToCloud(nextStore);
+      }
+    };
+
+    checkAndAutoPublishExpiredRounds();
+    const intervalId = window.setInterval(checkAndAutoPublishExpiredRounds, 15000);
+    return () => window.clearInterval(intervalId);
+  }, [
+    standaloneParams,
+    isFirebaseAdmin,
+    isOnline,
+    store.selecaoPrazos,
+    store.votosCapitaes,
+    syncStoreToCloud,
+  ]);
 
   // Busca homenagens do mural do Memorial enviadas pelo servidor relay
   useEffect(() => {
@@ -1773,19 +1874,11 @@ export default function App() {
           message: 'Selecione o melhor jogador antes de confirmar.',
         };
       }
-      const { ids } = getJogadoresQueAtuaramNaRodada({
-        rodada: voto.rodada,
-        jogos: store.jogos,
-        sumulas: store.sumulas,
-        eventos: store.eventos,
-        associados: store.associados,
-        times: store.times,
-      });
-      if (ids.length > 0 && !ids.includes(voto.melhorJogadorId)) {
+      if (!store.associados.some((a) => a.id === voto.melhorJogadorId)) {
         return {
           ok: false,
           status: 'error',
-          message: 'O jogador escolhido não atuou nesta rodada.',
+          message: 'O jogador escolhido não foi encontrado no cadastro.',
         };
       }
       sanitizedVote = {
@@ -1880,59 +1973,61 @@ export default function App() {
     const encerradoAgora = Boolean(
       next.encerrada || (next.encerraEm && Date.parse(next.encerraEm) <= Date.now())
     );
-    let updatedStore: ClubStoreState | null = null;
-
-    commitStore((prev) => {
-      let nextRevelacoes = prev.revelacoesRodada || [];
-      if (encerradoAgora) {
-        const rVotes = (prev.votosCapitaes || []).filter((v) => v.rodada === rodada);
-        if (rVotes.length > 0) {
-          const computed = calcularResultadoSelecaoLivre({
+    const prev = storeRef.current;
+    let nextRevelacoes = prev.revelacoesRodada || [];
+    if (encerradoAgora) {
+      const rVotes = (prev.votosCapitaes || []).filter((v) => v.rodada === rodada);
+      if (rVotes.length > 0) {
+        const computed = calcularResultadoSelecaoLivre({
+          rodada,
+          votos: rVotes,
+          associados: prev.associados,
+          jogos: prev.jogos,
+          eventos: prev.eventos,
+          sumulas: prev.sumulas,
+        });
+        if (
+          computed.melhorJogadorId ||
+          (computed.goleiroId && computed.linhaIds.length === 6)
+        ) {
+          const existingRev = nextRevelacoes.find((x) => x.rodada === rodada);
+          const aggregatedRev: RevelacaoRodada = {
             rodada,
-            votos: rVotes,
-            associados: prev.associados,
-            jogos: prev.jogos,
-            eventos: prev.eventos,
-            sumulas: prev.sumulas,
-          });
-          if (
-            computed.melhorJogadorId ||
-            (computed.goleiroId && computed.linhaIds.length === 6)
-          ) {
-            const existingRev = nextRevelacoes.find((x) => x.rodada === rodada);
-            const aggregatedRev: RevelacaoRodada = {
-              rodada,
-              revelada: next.encerrada ? true : existingRev?.revelada ?? true,
-              reveladaEm: existingRev?.reveladaEm || new Date().toISOString(),
-              melhorJogadorId: computed.melhorJogadorId,
-              goleiroId: computed.goleiroId,
-              linhaIds: computed.linhaIds,
-              linhaEscalacao: computed.linhaEscalacao,
-              melhorJogadorVotos: computed.melhorJogadorVotos,
-              votosPorJogador: computed.votosPorJogador,
-              observacao: existingRev?.observacao,
-            };
-            nextRevelacoes = [
-              ...nextRevelacoes.filter((x) => x.rodada !== rodada),
-              aggregatedRev,
-            ];
-          }
+            revelada: next.encerrada ? true : existingRev?.revelada ?? true,
+            reveladaEm: existingRev?.reveladaEm || new Date().toISOString(),
+            melhorJogadorId: computed.melhorJogadorId,
+            goleiroId: computed.goleiroId,
+            linhaIds: computed.linhaIds,
+            linhaEscalacao: computed.linhaEscalacao,
+            melhorJogadorVotos: computed.melhorJogadorVotos,
+            votosPorJogador: computed.votosPorJogador,
+            observacao: existingRev?.observacao,
+          };
+          nextRevelacoes = [
+            ...nextRevelacoes.filter((x) => x.rodada !== rodada),
+            aggregatedRev,
+          ];
         }
       }
+    } else {
+      // Ao reabrir prazo explicitamente, limpa ocultação manual anterior para permitir publicação ao encerrar
+      nextRevelacoes = nextRevelacoes.filter((x) => !(x.rodada === rodada && x.revelada === false));
+    }
 
-      updatedStore = {
-        ...prev,
-        selecaoPrazos: {
-          ...(prev.selecaoPrazos || {}),
-          [rodada]: next,
-        },
-        revelacoesRodada: nextRevelacoes,
-      };
-      return updatedStore;
-    });
+    const nextStore: ClubStoreState = {
+      ...prev,
+      selecaoPrazos: {
+        ...(prev.selecaoPrazos || {}),
+        [rodada]: next,
+      },
+      revelacoesRodada: nextRevelacoes,
+    };
+    storeRef.current = nextStore;
+    setStore(nextStore);
+    void syncStoreToCloud(nextStore);
 
-    if (updatedStore && isFirebaseAdmin && isOnline) {
-      void runSyncEleitoresNow(updatedStore);
+    if (isFirebaseAdmin && isOnline) {
+      void runSyncEleitoresNow(nextStore);
     }
   };
 
@@ -1950,18 +2045,17 @@ export default function App() {
     };
     const tokenKey = `r${extra.rodada}_${id}`;
 
-    let updatedStore: ClubStoreState | null = null;
-    setStore((prev) => {
-      updatedStore = {
-        ...prev,
-        eleitoresExtras: [...(prev.eleitoresExtras || []), record],
-        eleitoresTokens: {
-          ...(prev.eleitoresTokens || {}),
-          [tokenKey]: token,
-        },
-      };
-      return updatedStore;
-    });
+    const prev = storeRef.current;
+    const nextStore: ClubStoreState = {
+      ...prev,
+      eleitoresExtras: [...(prev.eleitoresExtras || []), record],
+      eleitoresTokens: {
+        ...(prev.eleitoresTokens || {}),
+        [tokenKey]: token,
+      },
+    };
+    storeRef.current = nextStore;
+    setStore(nextStore);
 
     if (isFirebaseAdmin && isOnline) {
       void saveVotacaoPrivadaTransaction((curr) => ({
@@ -1972,7 +2066,7 @@ export default function App() {
           [tokenKey]: token,
         },
       })).then(() => {
-        if (updatedStore) void runSyncEleitoresNow(updatedStore);
+        void runSyncEleitoresNow(nextStore);
       });
     }
   };
@@ -1986,35 +2080,33 @@ export default function App() {
       extraTarget?.token ||
       (tokenKey ? current.eleitoresTokens?.[tokenKey] || '' : '');
 
-    let updatedStore: ClubStoreState | null = null;
-    setStore((prev) => {
-      const nextTokens = { ...(prev.eleitoresTokens || {}) };
-      if (tokenKey) delete nextTokens[tokenKey];
-      updatedStore = {
-        ...prev,
-        eleitoresExtras: (prev.eleitoresExtras || []).filter((e) => e.id !== extraId),
-        eleitoresTokens: nextTokens,
-        votosCapitaes: deleteVote
-          ? (prev.votosCapitaes || []).filter((v) => v.eleitorId !== extraId)
-          : prev.votosCapitaes,
-      };
-      return updatedStore;
-    });
+    const nextTokens = { ...(current.eleitoresTokens || {}) };
+    if (tokenKey) delete nextTokens[tokenKey];
+    const nextStore: ClubStoreState = {
+      ...current,
+      eleitoresExtras: (current.eleitoresExtras || []).filter((e) => e.id !== extraId),
+      eleitoresTokens: nextTokens,
+      votosCapitaes: deleteVote
+        ? (current.votosCapitaes || []).filter((v) => v.eleitorId !== extraId)
+        : current.votosCapitaes,
+    };
+    storeRef.current = nextStore;
+    setStore(nextStore);
 
     if (isFirebaseAdmin && isOnline) {
       void saveVotacaoPrivadaTransaction((curr) => {
-        const nextTokens = { ...curr.eleitoresTokens };
-        if (tokenKey) delete nextTokens[tokenKey];
+        const txTokens = { ...curr.eleitoresTokens };
+        if (tokenKey) delete txTokens[tokenKey];
         return {
           ...curr,
           eleitoresExtras: curr.eleitoresExtras.filter((e) => e.id !== extraId),
-          eleitoresTokens: nextTokens,
+          eleitoresTokens: txTokens,
         };
       }).then(async () => {
         if (token) {
           await deleteEleitorAndVoteFromFirestore(token, deleteVote);
         }
-        if (updatedStore) void runSyncEleitoresNow(updatedStore);
+        void runSyncEleitoresNow(nextStore);
       });
     }
   };
@@ -2085,10 +2177,26 @@ export default function App() {
 
   const handleHideRevealRodada = (rodada: number) => {
     if (!isYuri) return;
-    commitStore((prev) => ({
-      ...prev,
-      revelacoesRodada: (prev.revelacoesRodada || []).filter((r) => r.rodada !== rodada),
-    }));
+    commitStore((prev) => {
+      const list = prev.revelacoesRodada || [];
+      const existing = list.find((r) => r.rodada === rodada);
+      const hiddenEntry: RevelacaoRodada = {
+        rodada,
+        revelada: false,
+        reveladaEm: existing?.reveladaEm || new Date().toISOString(),
+        melhorJogadorId: existing?.melhorJogadorId || '',
+        goleiroId: existing?.goleiroId || '',
+        linhaIds: existing?.linhaIds || [],
+        linhaEscalacao: existing?.linhaEscalacao,
+        melhorJogadorVotos: existing?.melhorJogadorVotos,
+        votosPorJogador: existing?.votosPorJogador,
+        observacao: existing?.observacao,
+      };
+      return {
+        ...prev,
+        revelacoesRodada: [...list.filter((r) => r.rodada !== rodada), hiddenEntry],
+      };
+    });
   };
 
   const handleUpdateTime = (timeId: string, patch: Partial<TimeCampeonato>) => {
@@ -2402,19 +2510,7 @@ export default function App() {
     const snapRevelacoes =
       (snap.revelacoesRodada as RevelacaoRodada[] | undefined) || store.revelacoesRodada || [];
 
-    const combinedVotes = (() => {
-      const base = [...(store.votosCapitaes || [])];
-      if (standaloneState.existingVote) {
-        const idx = base.findIndex(
-          (v) =>
-            v.rodada === standaloneState.existingVote!.rodada &&
-            v.eleitorId === standaloneState.existingVote!.eleitorId
-        );
-        if (idx === -1) base.push(standaloneState.existingVote);
-        else base[idx] = standaloneState.existingVote;
-      }
-      return base;
-    })();
+    const combinedVotes = standaloneState.existingVote ? [standaloneState.existingVote] : [];
 
     const isStandaloneGuest = standaloneState.voter?.tipo === 'convidado';
 
