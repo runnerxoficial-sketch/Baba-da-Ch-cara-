@@ -8,7 +8,9 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  Eye,
   Flame,
+  LogIn,
   MapPin,
   MessageCircle,
   Radio,
@@ -80,6 +82,8 @@ interface HubInicioProps {
     motivo: string;
   }>;
   onOpenDisciplinaAnual?: () => void;
+  isPublicVisitor?: boolean;
+  onOpenLogin?: () => void;
 }
 
 function isSafeHttpUrl(url: string): boolean {
@@ -131,6 +135,8 @@ export function HubInicio({
   onSelectAssociado,
   annualSuspendedPlayers = [],
   onOpenDisciplinaAnual,
+  isPublicVisitor = false,
+  onOpenLogin,
 }: HubInicioProps) {
   const [copiedPix, setCopiedPix] = useState(false);
   const [copiedLiveLink, setCopiedLiveLink] = useState(false);
@@ -308,6 +314,27 @@ export function HubInicio({
 
   return (
     <div className="space-y-5">
+      {isPublicVisitor && nivelAcesso !== 'direcao' && (
+        <div className="rounded-2xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <Eye className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+            <span>
+              <strong>Visualização livre ao vivo</strong> · Consulta de resultados, classificação, jogos e regras (somente leitura).
+            </span>
+          </div>
+          {onOpenLogin && (
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className="min-h-[32px] px-3 py-1 rounded-xl bg-slate-100 dark:bg-[#112E2B] hover:bg-[#A3E635]/20 border border-slate-200 dark:border-emerald-800/60 text-[11px] font-bold text-slate-800 dark:text-[#A3E635] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Entrar (Direção / Súmula)</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Alerta exclusivo para Yuri Nogueira: novos cadastros aguardando liberação */}
       {nivelAcesso === 'direcao' && pendentesAprovacao.length > 0 && (
         <section className="rounded-2xl bg-amber-500/15 border-2 border-amber-400/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

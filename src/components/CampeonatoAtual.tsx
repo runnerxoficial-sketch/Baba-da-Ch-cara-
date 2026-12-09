@@ -8,8 +8,10 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   HelpCircle,
   Loader2,
+  LogIn,
   Play,
   RefreshCw,
   RotateCcw,
@@ -118,6 +120,8 @@ interface CampeonatoAtualProps {
   onOpenDisciplinaAnual?: () => void;
   onOpenCapasDoAno?: () => void;
   onOpenBabaRapido?: () => void;
+  isPublicVisitor?: boolean;
+  onOpenLogin?: () => void;
 }
 
 const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
@@ -181,6 +185,8 @@ export function CampeonatoAtual({
   onOpenDisciplinaAnual,
   onOpenCapasDoAno,
   onOpenBabaRapido,
+  isPublicVisitor = false,
+  onOpenLogin,
 }: CampeonatoAtualProps) {
   const dynamicRounds = useMemo(
     () =>
@@ -515,6 +521,24 @@ export function CampeonatoAtual({
                 Formato oficial: 5 times em turno e returno (20 jogos) + Final (Jogo 21) entre 1º e 2º colocados.
               </span>
             </div>
+            {nivelAcesso !== 'direcao' && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  <Eye className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                  <span>Consulta pública ao vivo · Atualizado pela Direção / Súmula</span>
+                </span>
+                {isPublicVisitor && onOpenLogin && (
+                  <button
+                    type="button"
+                    onClick={onOpenLogin}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#112E2B] hover:bg-[#A3E635]/20 border border-slate-200 dark:border-emerald-800/60 text-[11px] font-bold text-slate-800 dark:text-[#A3E635] cursor-pointer"
+                  >
+                    <LogIn className="w-3 h-3" />
+                    <span>Entrar (Direção / Súmula)</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">

@@ -10,6 +10,7 @@ import {
   UserCheck,
   UserRound,
   Users,
+  X,
 } from 'lucide-react';
 import { Associado, NivelAcesso } from '../types/club';
 import {
@@ -27,12 +28,16 @@ interface AuthGateProps {
   associados: Associado[];
   initialProfileHint?: NivelAcesso | null;
   onLoginSuccess: (session: AccessSession) => void;
+  asModal?: boolean;
+  onClose?: () => void;
 }
 
 export function AuthGate({
   associados,
   initialProfileHint,
   onLoginSuccess,
+  asModal = false,
+  onClose,
 }: AuthGateProps) {
   const diretoriaIntegrantes = useMemo(() => {
     const byId = new Map(associados.map((a) => [a.id, a]));
@@ -42,7 +47,7 @@ export function AuthGate({
   }, [associados]);
 
   const [perfilSelecionado, setPerfilSelecionado] = useState<NivelAcesso>(
-    initialProfileHint || 'associado'
+    initialProfileHint || (asModal ? 'direcao' : 'associado')
   );
   const [diretoriaId, setDiretoriaId] = useState<string>(
     diretoriaIntegrantes[0]?.id || 'assoc-of-01'
@@ -116,19 +121,45 @@ export function AuthGate({
   };
 
   return (
-    <div className="min-h-screen bg-[#071716] text-white flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-3xl bg-[#0C2422] border border-emerald-900/70 p-5 sm:p-7 shadow-2xl space-y-5">
+    <div
+      className={
+        asModal
+          ? 'fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4 overflow-y-auto'
+          : 'min-h-screen bg-[#071716] text-white flex items-center justify-center p-4'
+      }
+      role={asModal ? 'dialog' : undefined}
+      aria-modal={asModal ? 'true' : undefined}
+    >
+      <div
+        className={`w-full max-w-lg bg-[#0C2422] border border-emerald-900/70 p-5 sm:p-7 shadow-2xl space-y-5 text-white ${
+          asModal ? 'rounded-t-3xl sm:rounded-3xl max-h-[92vh] overflow-y-auto' : 'rounded-3xl'
+        }`}
+      >
         {/* Cabeçalho */}
-        <div className="flex items-center gap-3">
-          <img src="/icon.svg" alt="Baba da Chácara" className="w-12 h-12 rounded-2xl shrink-0" />
-          <div>
-            <h1 className="font-display text-xl font-extrabold tracking-tight text-white">
-              Baba da Chácara
-            </h1>
-            <p className="text-xs text-[#A3E635] font-semibold">
-              12º Campeonato · Libertadores da América 2026
-            </p>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <img src="/icon.svg" alt="Baba da Chácara" className="w-12 h-12 rounded-2xl shrink-0" />
+            <div className="min-w-0">
+              <h1 className="font-display text-xl font-extrabold tracking-tight text-white truncate">
+                Baba da Chácara
+              </h1>
+              <p className="text-xs text-[#A3E635] font-semibold">
+                {asModal
+                  ? 'Entrar como Direção / Súmula ou Perfil'
+                  : '12º Campeonato · Libertadores da América 2026'}
+              </p>
+            </div>
           </div>
+          {asModal && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar janela de acesso"
+              className="min-h-[38px] min-w-[38px] rounded-xl text-slate-300 hover:bg-[#112E2B] flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
         {/* Seleção direta de perfil (sem cadastro de nome ou e-mail) */}
@@ -331,6 +362,16 @@ export function AuthGate({
               <span>Acesso rápido (9 a 1)</span>
             </button>
           </div>
+
+          {asModal && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full min-h-[40px] rounded-xl bg-transparent hover:bg-[#112E2B] border border-emerald-900/60 text-slate-300 text-xs font-semibold cursor-pointer"
+            >
+              Continuar apenas visualizando (sem login)
+            </button>
+          )}
         </form>
       </div>
     </div>

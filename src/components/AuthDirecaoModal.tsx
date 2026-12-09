@@ -7,6 +7,7 @@ import {
   Copy,
   Eye,
   KeyRound,
+  LogIn,
   LogOut,
   ShieldCheck,
   UserRound,
@@ -24,6 +25,8 @@ interface AuthDirecaoModalProps {
   open: boolean;
   onClose: () => void;
   nivelAcesso: NivelAcesso;
+  hasExplicitSession?: boolean;
+  onOpenLoginModal?: () => void;
   currentUser: Associado | null;
   isYuri?: boolean;
   financeiroConfig?: FinanceiroConfig;
@@ -38,6 +41,8 @@ export function AuthDirecaoModal({
   open,
   onClose,
   nivelAcesso,
+  hasExplicitSession = true,
+  onOpenLoginModal,
   currentUser,
   isYuri = false,
   financeiroConfig,
@@ -57,12 +62,13 @@ export function AuthDirecaoModal({
   if (!open) return null;
 
   const isDiretoria = nivelAcesso === 'direcao';
-  const perfilLabel =
-    nivelAcesso === 'direcao'
-      ? 'Diretoria / Súmula'
-      : nivelAcesso === 'associado'
-      ? 'Associado'
-      : 'Convidado';
+  const perfilLabel = !hasExplicitSession
+    ? 'Consulta Livre (sem login)'
+    : nivelAcesso === 'direcao'
+    ? 'Diretoria / Súmula'
+    : nivelAcesso === 'associado'
+    ? 'Associado'
+    : 'Convidado';
 
   const handleGoogle = async () => {
     if (!isDiretoria) return;
@@ -165,12 +171,27 @@ export function AuthDirecaoModal({
               </span>
             </div>
             <p className="text-slate-500 dark:text-slate-400">
-              {nivelAcesso === 'convidado'
+              {!hasExplicitSession
+                ? 'Você está em visualização pública livre (somente leitura). Resultados, classificação, rodadas, calendário e regras ficam abertos para consulta sem login.'
+                : nivelAcesso === 'convidado'
                 ? 'Acesso limitado às abas Campeonato e Calendário.'
                 : nivelAcesso === 'associado'
                 ? 'Acesso às abas Início, Campeonato, Calendário, Financeiro (seus pagamentos) e Clube (somente leitura).'
                 : 'Acesso completo à súmula, placares, calendário anual, clube e pagamentos.'}
             </p>
+            {!hasExplicitSession && onOpenLoginModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenLoginModal();
+                }}
+                className="w-full min-h-[42px] mt-2 px-4 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Entrar (Direção / Súmula ou Perfil)</span>
+              </button>
+            )}
           </div>
 
           {isYuri && financeiroConfig && onUpdateFinanceiroConfig && (
@@ -361,14 +382,16 @@ export function AuthDirecaoModal({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full min-h-[44px] rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-600 dark:text-red-300 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Trocar Perfil / Sair</span>
-          </button>
+          {hasExplicitSession && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full min-h-[44px] rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-600 dark:text-red-300 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sair (voltar à visualização livre)</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

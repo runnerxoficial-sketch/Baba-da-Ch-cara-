@@ -19,6 +19,7 @@ interface MaisMenuModalProps {
   open: boolean;
   onClose: () => void;
   nivelAcesso: NivelAcesso;
+  hasExplicitSession?: boolean;
   store: ClubStoreState;
   onImportBackup: (next: ClubStoreState) => void;
   onResetDemo: () => void;
@@ -36,6 +37,7 @@ export function MaisMenuModal({
   open,
   onClose,
   nivelAcesso,
+  hasExplicitSession = true,
   store,
   onImportBackup,
   onResetDemo,
@@ -95,10 +97,12 @@ export function MaisMenuModal({
         <div className="px-5 py-4 border-b border-slate-200 dark:border-emerald-900/60 flex items-center justify-between">
           <div>
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              {isDirecao ? 'Mais Opções e Sistema' : 'Opções da Conta'}
+              {isDirecao ? 'Mais Opções e Sistema' : 'Opções e Acesso'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isDirecao ? 'Copa Fácil, backup, banco de dados e aplicativo' : 'Aplicativo e configurações pessoais'}
+              {isDirecao
+                ? 'Copa Fácil, backup, banco de dados e aplicativo'
+                : 'Aplicativo e entrada para Direção / Súmula'}
             </p>
           </div>
           <button
@@ -191,10 +195,12 @@ export function MaisMenuModal({
             <UserRound className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
             <div>
               <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Minha Conta e Senha
+                {hasExplicitSession ? 'Minha Conta e Senha' : 'Entrar (Direção / Súmula)'}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Alterar senha ou sair da conta
+                {hasExplicitSession
+                  ? 'Alterar senha ou sair da conta'
+                  : 'Acesso exclusivo para quem opera súmula e resultados'}
               </div>
             </div>
           </button>

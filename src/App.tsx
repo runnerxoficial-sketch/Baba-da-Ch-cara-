@@ -9,6 +9,7 @@ import {
   Download,
   Flame,
   Home,
+  LogIn,
   Moon,
   MoreHorizontal,
   Scale,
@@ -454,9 +455,15 @@ export default function App() {
     return null;
   }, []);
 
-  const [activeTab, setActiveTab] = useState<TabId>('inicio');
+  const [activeTab, setActiveTab] = useState<TabId>(() =>
+    initialProfileHint === 'convidado' && !session ? 'campeonato' : 'inicio'
+  );
   const [campSubTab, setCampSubTab] = useState<CampeonatoSubTab>('classificacao');
   const [clubeSubTab, setClubeSubTab] = useState<ClubeSubTab>('associados');
+  const [loginModalOpen, setLoginModalOpen] = useState<boolean>(() => {
+    if (initialProfileHint !== 'direcao') return false;
+    return !(session && session.tipo === 'direcao' && Boolean(session.associadoId));
+  });
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
@@ -556,9 +563,18 @@ export default function App() {
   // Acesso completo ao Financeiro restrito estritamente ao Presidente (Yuri)
   const isGestorFinanceiro = isYuri;
 
+  const hasExplicitSession = useMemo(
+    () =>
+      Boolean(
+        session &&
+          (session.tipo !== 'direcao' || (loggedAssociado && isYuriDirecao(loggedAssociado)))
+      ),
+    [session, loggedAssociado]
+  );
+
   const nivelAcesso: NivelAcesso = isDiretoriaAtiva
     ? 'direcao'
-    : session?.tipo === 'convidado'
+    : session?.tipo === 'convidado' || (!hasExplicitSession && initialProfileHint === 'convidado')
     ? 'convidado'
     : 'associado';
 
@@ -1061,9 +1077,9 @@ export default function App() {
     }
   }, []);
 
-  // Migração automática única de votos legados (votos_selecao -> votacoes_rodada/{rodadaId}/votos)
+  // Migração automática única de votos legados (apenas Direção autenticada para evitar escrita pública)
   useEffect(() => {
-    if (!isOnline) return;
+    if (!isOnline || !isFirebaseAdmin) return;
     let cancelled = false;
     void migrateLegacyVotesToUnifiedCollection().then(({ migratedCount }) => {
       if (!cancelled && migratedCount > 0) {
@@ -1073,7 +1089,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isOnline, handleRefreshVotosSelecao]);
+  }, [isOnline, isFirebaseAdmin, handleRefreshVotosSelecao]);
 
   // Flush automático da fila offline ao voltar a conexão
   useEffect(() => {
@@ -1303,7 +1319,7 @@ export default function App() {
   // Sincroniza URL ?aoVivo=<jogoId> ao abrir/fechar súmula
   const openSumula = (jogoId: string) => {
     const jogo = store.jogos.find((j) => j.id === jogoId);
-    if (jogo && !store.sumulas.some((s) => s.jogoId === jogoId)) {
+    if (isDiretoriaAtiva && jogo && !store.sumulas.some((s) => s.jogoId === jogoId)) {
       const presVouM = store.presencas
         .filter((p) => p.rodada === jogo.rodada && p.timeId === jogo.timeMandanteId && p.resposta === 'vou')
         .map((p) => p.associadoId);
@@ -1641,6 +1657,7 @@ export default function App() {
   };
 
   const handleSaveSumula = (sumulaAtualizada: SumulaJogo) => {
+    if (!isDiretoriaAtiva) return;
     commitStore((prev) => {
       const exists = prev.sumulas.some((s) => s.jogoId === sumulaAtualizada.jogoId);
       const nextSumulas = exists
@@ -1666,6 +1683,7 @@ export default function App() {
   };
 
   const handleGravarESairSumula = (sumulaParaSalvar: SumulaJogo) => {
+    if (!isDiretoriaAtiva) return;
     commitStore((prev) => {
       const exists = prev.sumulas.some((s) => s.jogoId === sumulaParaSalvar.jogoId);
       const nextSumulas = exists
@@ -1684,6 +1702,7 @@ export default function App() {
   };
 
   const handleDesfazerInicioSumula = (jogoId: string, sumulaResetada: SumulaJogo) => {
+    if (!isDiretoriaAtiva) return;
     commitStore((prev) => ({
       ...prev,
       jogos: prev.jogos.map((j) =>
@@ -1703,6 +1722,7 @@ export default function App() {
   };
 
   const handleCancelarPartidaZero = (jogoId: string, sumulaZerada: SumulaJogo) => {
+    if (!isDiretoriaAtiva) return;
     commitStore(
       (prev) => ({
         ...prev,
@@ -1737,6 +1757,7 @@ export default function App() {
     novaData: string,
     sumulaAtualizada: SumulaJogo
   ) => {
+    if (!isDiretoriaAtiva) return;
     commitStore(
       (prev) => ({
         ...prev,
@@ -1769,6 +1790,7 @@ export default function App() {
     eventosSnapshot: JogoEvento[],
     jogoStatusSnapshot: Jogo['status']
   ) => {
+    if (!isDiretoriaAtiva) return;
     commitStore((prev) => ({
       ...prev,
       jogos: prev.jogos.map((j) =>
@@ -1786,6 +1808,7 @@ export default function App() {
   };
 
   const handleAddEvento = (novo: Omit<JogoEvento, 'id' | 'criadoEm'>) => {
+    if (!isDiretoriaAtiva) return;
     const nowIso = new Date().toISOString();
     const evento: JogoEvento = {
       ...novo,
@@ -1831,6 +1854,7 @@ export default function App() {
   };
 
   const handleDeleteEvento = (eventoId: string) => {
+    if (!isDiretoriaAtiva) return;
     commitStore((prev) => ({
       ...prev,
       eventos: prev.eventos.filter((e) => e.id !== eventoId),
@@ -1841,6 +1865,7 @@ export default function App() {
   };
 
   const handleUndoLastEvento = (jogoId: string) => {
+    if (!isDiretoriaAtiva) return;
     commitStore((prev) => {
       const idx = [...prev.eventos].reverse().findIndex((e) => e.jogoId === jogoId);
       if (idx === -1) return prev;
@@ -1864,6 +1889,7 @@ export default function App() {
     placarVisitante: number,
     sumulaFinal: SumulaJogo
   ) => {
+    if (!isDiretoriaAtiva) return;
     commitStore(
       (prev) => ({
         ...prev,
@@ -1888,6 +1914,7 @@ export default function App() {
   };
 
   const handleReabrirSumula = (jogoId: string) => {
+    if (!isDiretoriaAtiva) return;
     const autorNome =
       loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente;
     commitStore(
@@ -1926,6 +1953,7 @@ export default function App() {
   };
 
   const handleUpsertCalendarEvento = (dataIso: string, payload: Omit<CalendarioEvento, 'id'>) => {
+    if (!isDiretoriaAtiva) return;
     commitStore((prev) => {
       const existing = prev.calendario.find((ev) => ev.dataIso === dataIso);
       if (existing) {
@@ -2262,6 +2290,7 @@ export default function App() {
   };
 
   const handleUpdateTime = (timeId: string, patch: Partial<TimeCampeonato>) => {
+    if (!isDiretoriaAtiva) return;
     commitStore(
       (prev) => {
         const nextTimes = prev.times.map((t) => (t.id === timeId ? { ...t, ...patch } : t));
@@ -2291,6 +2320,7 @@ export default function App() {
     associadoId: string,
     patch: Partial<ParticipacaoMensal>
   ) => {
+    if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== associadoId)) return;
     let targetRecord: ParticipacaoMensal | null = null;
     commitStore((prev) => {
       const exists = prev.participacoesMensais.find(
@@ -2706,24 +2736,6 @@ export default function App() {
     return <Shield className={cls} />;
   };
 
-  // Bloqueio da tela inicial até selecionar o perfil e confirmar a senha padrão 987654321
-  const sessaoValida =
-    session &&
-    (session.tipo !== 'direcao' || (loggedAssociado && isYuriDirecao(loggedAssociado)));
-
-  if (!sessaoValida) {
-    return (
-      <AuthGate
-        associados={store.associados}
-        initialProfileHint={initialProfileHint}
-        onLoginSuccess={(nextSession) => {
-          setSession(nextSession);
-          setActiveTab(nextSession.tipo === 'convidado' ? 'campeonato' : 'inicio');
-        }}
-      />
-    );
-  }
-
   return (
     <div className="min-h-screen flex bg-[#F6F8F7] dark:bg-[#071716] text-slate-900 dark:text-slate-100">
       {/* Desktop Lean Sidebar */}
@@ -2762,21 +2774,43 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-slate-200 dark:border-emerald-900/60 space-y-2">
-          <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 text-[11px]">
-            <p className="font-bold text-slate-800 dark:text-white truncate">
-              {loggedAssociado
-                ? loggedAssociado.apelido || loggedAssociado.nome
-                : nivelAcesso === 'convidado'
-                ? 'Acesso Convidado'
-                : 'Acesso Associado'}
-            </p>
-            <p className="text-slate-500 dark:text-slate-400">
-              {nivelAcesso === 'direcao'
-                ? 'Diretoria / Súmula'
-                : nivelAcesso === 'convidado'
-                ? 'Campeonato e Calendário'
-                : 'Associado (Consulta)'}
-            </p>
+          <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 text-[11px] space-y-1.5">
+            <div>
+              <p className="font-bold text-slate-800 dark:text-white truncate">
+                {!hasExplicitSession
+                  ? 'Consulta Livre'
+                  : loggedAssociado
+                  ? loggedAssociado.apelido || loggedAssociado.nome
+                  : nivelAcesso === 'convidado'
+                  ? 'Acesso Convidado'
+                  : 'Acesso Associado'}
+              </p>
+              <p className="text-slate-500 dark:text-slate-400">
+                {!hasExplicitSession
+                  ? 'Visualização pública · Sem login'
+                  : nivelAcesso === 'direcao'
+                  ? 'Diretoria / Súmula'
+                  : nivelAcesso === 'convidado'
+                  ? 'Campeonato e Calendário'
+                  : 'Associado (Consulta)'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                hasExplicitSession ? setAuthModalOpen(true) : setLoginModalOpen(true)
+              }
+              className="w-full min-h-[32px] px-2.5 py-1 rounded-lg bg-[#A3E635]/15 hover:bg-[#A3E635]/25 border border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {hasExplicitSession ? (
+                <span>Gerenciar acesso</span>
+              ) : (
+                <>
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Entrar · Direção / Súmula</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
       </aside>
@@ -2963,10 +2997,14 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setAuthModalOpen(true)}
-                aria-label="Perfil de Acesso"
+                onClick={() =>
+                  hasExplicitSession ? setAuthModalOpen(true) : setLoginModalOpen(true)
+                }
+                aria-label={hasExplicitSession ? 'Perfil de Acesso' : 'Entrar (Direção / Súmula)'}
                 title={
-                  loggedAssociado
+                  !hasExplicitSession
+                    ? 'Visualização pública livre · Clique para entrar como Direção / Súmula'
+                    : loggedAssociado
                     ? loggedAssociado.nome
                     : nivelAcesso === 'convidado'
                     ? 'Convidado'
@@ -2975,21 +3013,28 @@ export default function App() {
                 className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
                   nivelAcesso === 'direcao'
                     ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-[#65A30D] dark:text-[#A3E635]'
+                    : !hasExplicitSession
+                    ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635] hover:bg-[#A3E635]/25'
                     : 'bg-slate-100 dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
                 }`}
               >
-                {nivelAcesso === 'direcao' ? (
+                {!hasExplicitSession ? (
+                  <LogIn className="w-3.5 h-3.5" />
+                ) : nivelAcesso === 'direcao' ? (
                   <Unlock className="w-3.5 h-3.5" />
                 ) : (
                   <UserRound className="w-3.5 h-3.5" />
                 )}
-                <span className="hidden sm:inline max-w-[120px] truncate">
-                  {nivelAcesso === 'direcao'
+                <span className="hidden sm:inline max-w-[165px] truncate">
+                  {!hasExplicitSession
+                    ? 'Entrar (Direção / Súmula)'
+                    : nivelAcesso === 'direcao'
                     ? loggedAssociado?.apelido || 'Diretoria'
                     : nivelAcesso === 'convidado'
                     ? 'Convidado'
                     : 'Associado'}
                 </span>
+                {!hasExplicitSession && <span className="sm:hidden">Entrar</span>}
               </button>
 
               <button
@@ -3102,7 +3147,8 @@ export default function App() {
                   onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
                   eventosPontuacao={store.eventosPontuacao || []}
                   capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
-                  onApproveAssociado={(id: string) =>
+                  onApproveAssociado={(id: string) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3113,15 +3159,16 @@ export default function App() {
                         ),
                       }),
                       true
-                    )
-                  }
+                    );
+                  }}
                   onUpdateParticipacao={handleUpdateParticipacao}
-                  onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
+                  onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore((prev) => ({
                       ...prev,
                       configuracoes: { ...prev.configuracoes, ...patch },
-                    }))
-                  }
+                    }));
+                  }}
                   onOpenSumula={openSumula}
                   onSelectAssociado={setSelectedAssociado}
                   annualSuspendedPlayers={annualSuspendedPlayers}
@@ -3129,6 +3176,8 @@ export default function App() {
                     setClubeSubTab('disciplina');
                     setActiveTab('clube');
                   }}
+                  isPublicVisitor={!hasExplicitSession}
+                  onOpenLogin={() => setLoginModalOpen(true)}
                 />
               )}
 
@@ -3168,7 +3217,8 @@ export default function App() {
                   disciplinaConfig={store.disciplinaConfig}
                   classificacao={classificacao}
                   explicacoesDesempate={explicacoesDesempate}
-                  onUpdateCampeonato={(patch: Partial<Campeonato>) =>
+                  onUpdateCampeonato={(patch: Partial<Campeonato>) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3176,10 +3226,11 @@ export default function App() {
                       }),
                       false,
                       true
-                    )
-                  }
+                    );
+                  }}
                   onUpdateTime={handleUpdateTime}
-                  onUpdateJogo={(jogoId: string, patch: Partial<Jogo>) =>
+                  onUpdateJogo={(jogoId: string, patch: Partial<Jogo>) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3188,10 +3239,16 @@ export default function App() {
                       }),
                       false,
                       true
-                    )
-                  }
-                  onBatchUpdateJogosAndCampeonato={(updates, campPatch) =>
-                    commitStoreConfirmed((prev) => {
+                    );
+                  }}
+                  onBatchUpdateJogosAndCampeonato={(updates, campPatch) => {
+                    if (!isDiretoriaAtiva) {
+                      return Promise.resolve({
+                        ok: false,
+                        message: 'Somente a Direção pode publicar alterações.',
+                      });
+                    }
+                    return commitStoreConfirmed((prev) => {
                       const patchMap = new Map(updates.map((u) => [u.jogoId, u.patch]));
                       return {
                         ...prev,
@@ -3208,9 +3265,10 @@ export default function App() {
                           ? { ...prev.campeonatoAtual, ...campPatch }
                           : prev.campeonatoAtual,
                       };
-                    })
-                  }
-                  onRegenerarTabela={() =>
+                    });
+                  }}
+                  onRegenerarTabela={() => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3219,10 +3277,11 @@ export default function App() {
                       }),
                       false,
                       true
-                    )
-                  }
+                    );
+                  }}
                   onOpenSumula={openSumula}
-                  onUpdateDisciplinaConfig={(patch: Partial<DisciplinaConfig>) =>
+                  onUpdateDisciplinaConfig={(patch: Partial<DisciplinaConfig>) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3230,8 +3289,8 @@ export default function App() {
                       }),
                       false,
                       true
-                    )
-                  }
+                    );
+                  }}
                   onSubmitVotoCapitao={handleSubmitVotoCapitao}
                   onRefreshVotos={handleRefreshVotosSelecao}
                   onOpenDiagnostico={isDiretoriaAtiva ? () => setDiagModalOpen(true) : undefined}
@@ -3252,6 +3311,8 @@ export default function App() {
                     setClubeSubTab('disciplina');
                     setActiveTab('clube');
                   }}
+                  isPublicVisitor={!hasExplicitSession}
+                  onOpenLogin={() => setLoginModalOpen(true)}
                 />
               )}
 
@@ -3263,22 +3324,24 @@ export default function App() {
                   calendarioPresencas={store.calendarioPresencas || []}
                   presencaPrazos={store.presencaPrazos || {}}
                   annualSuspendedPlayers={annualSuspendedPlayers}
-                  onUpdatePresencaPrazo={(dataIso: string, next: VotacaoPrazoConfig) =>
+                  onUpdatePresencaPrazo={(dataIso: string, next: VotacaoPrazoConfig) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore((prev) => ({
                       ...prev,
                       presencaPrazos: {
                         ...(prev.presencaPrazos || {}),
                         [dataIso]: next,
                       },
-                    }))
-                  }
+                    }));
+                  }}
                   onUpsertEvento={handleUpsertCalendarEvento}
-                  onDeleteEvento={(id: string) =>
+                  onDeleteEvento={(id: string) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore((prev) => ({
                       ...prev,
                       calendario: prev.calendario.filter((ev) => ev.id !== id),
-                    }))
-                  }
+                    }));
+                  }}
                   onRegistrarPresencaData={handleRegistrarCalendarioPresenca}
                 />
               )}
@@ -3317,31 +3380,35 @@ export default function App() {
                   financeiroMovimentos={isGestorFinanceiro ? store.financeiroMovimentos : []}
                   financeiroResumoPublico={store.financeiroResumoPublico}
                   disciplinaProcessos={store.disciplinaProcessos || []}
-                  onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
+                  onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) => {
+                    if (!isDiretoriaAtiva) return;
                     commitStore((prev) => ({
                       ...prev,
                       configuracoes: { ...prev.configuracoes, ...patch },
-                    }))
-                  }
-                  onUpdateCompetencia={(id: string, patch: Partial<CompetenciaMensal>) =>
+                    }));
+                  }}
+                  onUpdateCompetencia={(id: string, patch: Partial<CompetenciaMensal>) => {
+                    if (!isYuri) return;
                     commitStore((prev) => ({
                       ...prev,
                       competencias: prev.competencias.map((c) =>
                         c.id === id ? { ...c, ...patch } : c
                       ),
-                    }))
-                  }
+                    }));
+                  }}
                   onUpdateParticipacao={handleUpdateParticipacao}
-                  onAddPagamento={(novo: Omit<Pagamento, 'id'>) =>
+                  onAddPagamento={(novo: Omit<Pagamento, 'id'>) => {
+                    if (!isYuri) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
                         pagamentos: [{ ...novo, id: `pag-${Date.now()}` }, ...prev.pagamentos],
                       }),
                       true
-                    )
-                  }
-                  onUpdatePagamento={(id: string, patch: Partial<Pagamento>) =>
+                    );
+                  }}
+                  onUpdatePagamento={(id: string, patch: Partial<Pagamento>) => {
+                    if (!isYuri) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3350,8 +3417,8 @@ export default function App() {
                         ),
                       }),
                       true
-                    )
-                  }
+                    );
+                  }}
                   onUpdateFinanceiroConfig={handleUpdateFinanceiroConfig}
                   onAddMovimento={handleAddFinanceiroMovimento}
                   onPayMultaDisciplinar={isYuri ? handlePayMultaDisciplinar : undefined}
@@ -3436,7 +3503,8 @@ export default function App() {
                       associados={store.associados}
                       times={store.times}
                       annualSuspendedIds={annualSuspendedIds}
-                      onAddAssociado={(novo: Omit<Associado, 'id'>) =>
+                      onAddAssociado={(novo: Omit<Associado, 'id'>) => {
+                        if (!isDiretoriaAtiva) return;
                         commitStore(
                           (prev) => ({
                             ...prev,
@@ -3446,9 +3514,12 @@ export default function App() {
                             ],
                           }),
                           true
-                        )
-                      }
-                      onUpdateAssociado={(id: string, patch: Partial<Associado>) =>
+                        );
+                      }}
+                      onUpdateAssociado={(id: string, patch: Partial<Associado>) => {
+                        if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) {
+                          return;
+                        }
                         commitStore(
                           (prev) => ({
                             ...prev,
@@ -3457,8 +3528,8 @@ export default function App() {
                             ),
                           }),
                           true
-                        )
-                      }
+                        );
+                      }}
                       onSelectAssociado={setSelectedAssociado}
                       onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
                     />
@@ -3526,47 +3597,53 @@ export default function App() {
                       configuracoes={store.configuracoes}
                       campeoes={store.campeoesHistoricos}
                       recopas={store.recopas}
-                      onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
+                      onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) => {
+                        if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
                           ...prev,
                           configuracoes: { ...prev.configuracoes, ...patch },
-                        }))
-                      }
-                      onAddCampeao={(novo: Omit<CampeaoHistorico, 'id'>) =>
+                        }));
+                      }}
+                      onAddCampeao={(novo: Omit<CampeaoHistorico, 'id'>) => {
+                        if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
                           ...prev,
                           campeoesHistoricos: [
                             { ...novo, id: `hist-${Date.now()}` },
                             ...prev.campeoesHistoricos,
                           ],
-                        }))
-                      }
-                      onUpdateCampeao={(id: string, patch: Partial<CampeaoHistorico>) =>
+                        }));
+                      }}
+                      onUpdateCampeao={(id: string, patch: Partial<CampeaoHistorico>) => {
+                        if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
                           ...prev,
                           campeoesHistoricos: prev.campeoesHistoricos.map((c) =>
                             c.id === id ? { ...c, ...patch } : c
                           ),
-                        }))
-                      }
-                      onDeleteCampeao={(id: string) =>
+                        }));
+                      }}
+                      onDeleteCampeao={(id: string) => {
+                        if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
                           ...prev,
                           campeoesHistoricos: prev.campeoesHistoricos.filter((c) => c.id !== id),
-                        }))
-                      }
-                      onAddRecopa={(nova: Omit<RecopaEdicao, 'id'>) =>
+                        }));
+                      }}
+                      onAddRecopa={(nova: Omit<RecopaEdicao, 'id'>) => {
+                        if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
                           ...prev,
                           recopas: [{ ...nova, id: `recopa-${Date.now()}` }, ...prev.recopas],
-                        }))
-                      }
-                      onUpdateRecopa={(id: string, patch: Partial<RecopaEdicao>) =>
+                        }));
+                      }}
+                      onUpdateRecopa={(id: string, patch: Partial<RecopaEdicao>) => {
+                        if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
                           ...prev,
                           recopas: prev.recopas.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-                        }))
-                      }
+                        }));
+                      }}
                     />
                   )}
 
@@ -3681,6 +3758,7 @@ export default function App() {
           onReabrirSumula={handleReabrirSumula}
           onRegistrarVotoCraque={handleRegistrarVotoCraque}
           onSelectAssociado={setSelectedAssociado}
+          onOpenLogin={!hasExplicitSession ? () => setLoginModalOpen(true) : undefined}
         />
       )}
 
@@ -3703,21 +3781,24 @@ export default function App() {
         campeonatoAtualRotulo={`${store.campeonatoAtual.rotuloEdicao} (${store.campeonatoAtual.tema})`}
         campeoesHistoricos={store.campeoesHistoricos}
         disciplinaProcessos={store.disciplinaProcessos || []}
-        onUpdateAssociado={(id, patch) =>
+        onUpdateAssociado={(id, patch) => {
+          if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) return;
           commitStore(
             (prev) => ({
               ...prev,
               associados: prev.associados.map((a) => (a.id === id ? { ...a, ...patch } : a)),
             }),
             true
-          )
-        }
+          );
+        }}
       />
 
       <AuthDirecaoModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         nivelAcesso={nivelAcesso}
+        hasExplicitSession={hasExplicitSession}
+        onOpenLoginModal={() => setLoginModalOpen(true)}
         currentUser={loggedAssociado}
         isYuri={isYuri}
         financeiroConfig={store.financeiroConfig}
@@ -3728,7 +3809,10 @@ export default function App() {
           setSession(null);
           setActiveTab('inicio');
         }}
-        onUpdatePasswordHash={(associadoId, senhaHash) =>
+        onUpdatePasswordHash={(associadoId, senhaHash) => {
+          if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== associadoId)) {
+            return;
+          }
           commitStore(
             (prev) => ({
               ...prev,
@@ -3737,26 +3821,47 @@ export default function App() {
               ),
             }),
             true
-          )
-        }
+          );
+        }}
       />
+
+      {loginModalOpen && (
+        <AuthGate
+          asModal
+          associados={store.associados}
+          initialProfileHint={initialProfileHint}
+          onClose={() => setLoginModalOpen(false)}
+          onLoginSuccess={(nextSession) => {
+            setSession(nextSession);
+            setLoginModalOpen(false);
+            if (nextSession.tipo === 'convidado') {
+              setActiveTab('campeonato');
+            }
+          }}
+        />
+      )}
 
       <MaisMenuModal
         open={maisModalOpen}
         onClose={() => setMaisModalOpen(false)}
         nivelAcesso={nivelAcesso}
+        hasExplicitSession={hasExplicitSession}
         store={store}
         onImportBackup={(next) => {
+          if (!isDiretoriaAtiva) return;
           const hydrated = hydrateStore(next);
           commitStore(() => hydrated, true);
         }}
         onResetDemo={() => {
+          if (!isDiretoriaAtiva) return;
           localStorage.removeItem(STORAGE_KEY_V2);
           localStorage.removeItem(STORAGE_KEY_V1);
           commitStore(() => INITIAL_STATE, true);
         }}
         onOpenSql={() => setSqlModalOpen(true)}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() =>
+          hasExplicitSession ? setAuthModalOpen(true) : setLoginModalOpen(true)
+        }
         onOpenDiagnostico={isDiretoriaAtiva ? () => setDiagModalOpen(true) : undefined}
         onOpenMemorial={
           nivelAcesso !== 'convidado'
@@ -3799,12 +3904,13 @@ export default function App() {
         store={store}
         hasBackup={Boolean(copaBackupStore)}
         onApplyImport={(nextStore) => {
+          if (!isDiretoriaAtiva) return;
           setCopaBackupStore(store);
           const hydrated = hydrateStore(nextStore);
           commitStore(() => hydrated, true, true);
         }}
         onUndoImport={() => {
-          if (!copaBackupStore) return;
+          if (!isDiretoriaAtiva || !copaBackupStore) return;
           const restored = hydrateStore(copaBackupStore);
           commitStore(() => restored, true, true);
           setCopaBackupStore(null);
