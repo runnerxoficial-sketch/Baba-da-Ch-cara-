@@ -53,17 +53,24 @@ service cloud.firestore {
       allow delete: if isValidId(docId) && isDirecao();
     }
 
-    // Votos diretos no app: CREATE único por votoId; LIST/UPDATE/DELETE apenas Direção
-    match /votos_selecao/{votoId} {
-      allow get: if isValidId(votoId) && (isDirecao() || isSignedIn());
-      allow list: if isDirecao();
-      allow create: if isValidId(votoId) && isSignedIn() && isValidVotoSelecao(incoming()) &&
-        incoming().id == votoId &&
-        (isDirecao() || incoming().voterUid == request.auth.uid);
-      allow update: if isValidId(votoId) && isDirecao() && isValidVotoSelecao(incoming()) &&
-        incoming().id == votoId &&
-        incoming().eleitorId == existing().eleitorId;
-      allow delete: if isValidId(votoId) && isDirecao();
+    // Caminho único e padronizado por rodada: votacoes_rodada/{rodadaId}/votos/{votoId}
+    match /votacoes_rodada/{rodadaId} {
+      allow get: if isValidId(rodadaId);
+      allow list: if true;
+      allow create, update: if isValidId(rodadaId) && isValidRodadaVotacaoDoc(incoming()) &&
+        incoming().rodadaId == rodadaId;
+      allow delete: if isValidId(rodadaId) && isDirecao();
+
+      match /votos/{votoId} {
+        allow get: if isValidId(rodadaId) && isValidId(votoId);
+        allow list: if isValidId(rodadaId);
+        allow create: if isValidId(rodadaId) && isValidId(votoId) &&
+          isValidVotoRodadaUnificado(incoming()) &&
+          incoming().id == votoId &&
+          incoming().rodadaId == rodadaId;
+        allow update: if false;
+        allow delete: if isValidId(rodadaId) && isValidId(votoId) && isDirecao();
+      }
     }
   }
 }`;
@@ -310,14 +317,14 @@ export function DiagnosticoFirebaseModal({
                       ) : (
                         <AlertTriangle className="w-4 h-4 text-red-500" />
                       )}
-                      <span>Votos em Tempo Real (votos_selecao)</span>
+                      <span>Votos em Tempo Real (votacoes_rodada)</span>
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                       {overview.votosRealtimeOk
-                        ? `${overview.votosCount ?? 0} voto(s) confirmados no servidor.`
+                        ? `${overview.votosCount ?? 0} voto(s) confirmados na 1ª Rodada.`
                         : overview.votosRealtimeError ||
                           overview.countsError ||
-                          'Sem permissão para listar votos_selecao.'}
+                          'Falha ao consultar votacoes_rodada/rodada_1/votos.'}
                     </p>
                   </div>
                 </div>
@@ -405,9 +412,9 @@ export function DiagnosticoFirebaseModal({
               Regras de Votação no Firestore
             </h4>
             <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-              Votos diretos no app são gravados em <code>votos_selecao</code> com login anônimo
-              (<code>Authentication &gt; Anônimo</code> ativado) e protegidos contra edição após o
-              envio.
+              Todos os votos de capitães e convidados são gravados em{' '}
+              <code>votacoes_rodada/&#123;rodadaId&#125;/votos/&#123;votoId&#125;</code> e lidos
+              em tempo real no painel da Presidência, com bloqueio de edição após o envio.
             </p>
             <div className="pt-1 space-y-1.5">
               <div className="flex items-center justify-between gap-2">

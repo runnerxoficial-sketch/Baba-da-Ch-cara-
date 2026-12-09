@@ -56,7 +56,6 @@ export interface OfflineMutation {
     | 'public_state'
     | 'private_finance'
     | 'presenca'
-    | 'voto_craque'
     | 'participacao'
     | 'financeiro_config'
     | 'financeiro_movimento'
@@ -402,7 +401,9 @@ export async function pushPresencaToFirestore(registro: PresencaRegistro): Promi
   }
 }
 
-export async function pushVotoCraqueToFirestore(voto: VotoCraque): Promise<boolean> {
+export async function pushVotoCraqueToFirestore(
+  voto: VotoCraque
+): Promise<{ ok: boolean; error?: string }> {
   const body = {
     id: voto.id,
     jogoId: voto.jogoId,
@@ -411,18 +412,53 @@ export async function pushVotoCraqueToFirestore(voto: VotoCraque): Promise<boole
     criadoEm: voto.criadoEm,
   };
 
-  if (!navigator.onLine || !auth.currentUser) {
-    enqueueOfflineMutation({ kind: 'voto_craque', docId: voto.id, data: body });
-    return false;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      error: 'Sem conexão com a internet. Conecte-se para registrar o voto no Firestore.',
+    };
   }
 
   try {
-    await setDoc(doc(db, 'votos_craque', voto.id), body);
-    return true;
-  } catch (err) {
+    const voteRef = doc(db, 'votos_craque', voto.id);
+    await setDoc(voteRef, body);
+    await waitForPendingWrites(db);
+    const verifySnap = await getDocFromServer(voteRef);
+    if (!verifySnap.exists()) {
+      return {
+        ok: false,
+        error: 'O servidor do Firestore não confirmou o registro do voto. Tente novamente.',
+      };
+    }
+    return { ok: true };
+  } catch (err: unknown) {
     handleFirestoreError(err, OperationType.WRITE, `votos_craque/${voto.id}`);
-    enqueueOfflineMutation({ kind: 'voto_craque', docId: voto.id, data: body });
-    return false;
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `Falha ao gravar voto no Firestore: ${msg}`,
+    };
+  }
+}
+
+export async function forceFetchVotosCraqueFromServer(): Promise<{
+  ok: boolean;
+  votos?: VotoCraque[];
+  error?: string;
+}> {
+  try {
+    const snap = await getDocsFromServer(collection(db, 'votos_craque'));
+    return {
+      ok: true,
+      votos: snap.docs.map((d) => d.data() as VotoCraque),
+    };
+  } catch (err: unknown) {
+    handleFirestoreError(err, OperationType.LIST, 'votos_craque');
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: `Falha ao buscar votos no Firestore: ${msg}`,
+    };
   }
 }
 
@@ -607,8 +643,6 @@ export async function flushOfflineQueue(): Promise<{ flushed: number; remaining:
         await setDoc(doc(db, 'clube_privado', item.docId), item.data);
       } else if (item.kind === 'presenca') {
         await setDoc(doc(db, 'presencas', item.docId), item.data);
-      } else if (item.kind === 'voto_craque') {
-        await setDoc(doc(db, 'votos_craque', item.docId), item.data);
       } else if (item.kind === 'participacao') {
         await setDoc(doc(db, 'participacoes_mensais', item.docId), item.data);
       } else if (item.kind === 'financeiro_config') {
@@ -655,12 +689,44 @@ function parseVotoSelecaoDoc(raw: Record<string, unknown>, docId: string): VotoC
 
 const VOTACAO_PRIVADA_DOC_PATH = 'votacao_privada/main';
 
+export function buildRodadaDocId(rodada: number): string {
+  const safeRound = Math.max(1, Math.min(50, Math.trunc(Number(rodada) || 1)));
+  return `rodada_${safeRound}`;
+}
+
 export function buildDirectVoteDocId(rodada: number, eleitorId: string): string {
+  const safeRound = Math.max(1, Math.min(50, Math.trunc(Number(rodada) || 1)));
   const cleanEleitor = eleitorId
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .slice(0, 96);
-  return `r${rodada}_${cleanEleitor || 'voto'}`;
+  return `r${safeRound}_${cleanEleitor || 'voto'}`;
+}
+
+export function getVotosRodadaCollectionPath(rodada: number): string {
+  return `votacoes_rodada/${buildRodadaDocId(rodada)}/votos`;
+}
+
+export function getVotoRodadaDocPath(rodada: number, votoId: string): string {
+  return `votacoes_rodada/${buildRodadaDocId(rodada)}/votos/${votoId}`;
+}
+
+function mergeVoteLists(
+  primary: VotoCapitaoRodada[],
+  legacy: VotoCapitaoRodada[]
+): VotoCapitaoRodada[] {
+  const map = new Map<string, VotoCapitaoRodada>();
+  for (const v of legacy) {
+    const key = `${v.rodada}:${v.id || v.eleitorId || v.capitaoAssociadoId}`;
+    map.set(key, v);
+  }
+  for (const v of primary) {
+    const key = `${v.rodada}:${v.id || v.eleitorId || v.capitaoAssociadoId}`;
+    map.set(key, v);
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    String(b.enviadoEm || '').localeCompare(String(a.enviadoEm || ''))
+  );
 }
 
 function normalizeEleitoresExtrasList(raw: unknown): EleitorExtraRodada[] {
@@ -797,9 +863,13 @@ export async function annulVotoSelecaoByDirector(params: {
 }): Promise<{ ok: boolean; registro?: VotoAnulacaoRegistro; error?: string }> {
   const user = auth.currentUser;
   if (!user || user.isAnonymous || !user.emailVerified || !navigator.onLine) {
-    return { ok: false, error: 'Conecte-se como Direção com internet para anular um voto.' };
+    return {
+      ok: false,
+      error: 'Conecte a conta Google da Direção com internet para anular um voto.',
+    };
   }
 
+  const rodadaId = buildRodadaDocId(params.voto.rodada);
   const directId = buildDirectVoteDocId(
     params.voto.rodada,
     params.voto.eleitorId || params.voto.capitaoAssociadoId
@@ -813,12 +883,17 @@ export async function annulVotoSelecaoByDirector(params: {
 
   try {
     for (const id of targetIds) {
-      await deleteDoc(doc(db, 'votos_selecao', id));
+      await deleteDoc(doc(db, 'votacoes_rodada', rodadaId, 'votos', id));
+      try {
+        await deleteDoc(doc(db, 'votos_selecao', id));
+      } catch {
+        // Legado opcional
+      }
     }
     await waitForPendingWrites(db);
 
     for (const id of targetIds) {
-      const checkSnap = await getDocFromServer(doc(db, 'votos_selecao', id));
+      const checkSnap = await getDocFromServer(doc(db, 'votacoes_rodada', rodadaId, 'votos', id));
       if (checkSnap.exists()) {
         return {
           ok: false,
@@ -858,7 +933,7 @@ export async function annulVotoSelecaoByDirector(params: {
 
     return { ok: true, registro };
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `votos_selecao/${targetIds[0]}`);
+    handleFirestoreError(err, OperationType.DELETE, getVotoRodadaDocPath(params.voto.rodada, targetIds[0]));
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Falha ao anular o voto no Firestore.',
@@ -872,21 +947,36 @@ export async function cleanExposedTokensFromPublicDoc(state: ClubStoreState): Pr
 }
 
 export async function checkDirectVoteExistsOnServer(
+  rodada: number,
   votoId: string
 ): Promise<VotoCapitaoRodada | null> {
   const cleanId = votoId.trim();
   if (!cleanId) return null;
-  const authRes = await ensureAnonymousFirebaseAuth();
-  if (!authRes.ok) return null;
+  const rodadaId = buildRodadaDocId(rodada);
+
   try {
-    const snap = await getDocFromServer(doc(db, 'votos_selecao', cleanId));
-    if (snap.exists()) {
-      return parseVotoSelecaoDoc(snap.data() as Record<string, unknown>, snap.id);
+    const unifiedSnap = await getDocFromServer(
+      doc(db, 'votacoes_rodada', rodadaId, 'votos', cleanId)
+    );
+    if (unifiedSnap.exists()) {
+      return parseVotoSelecaoDoc(
+        unifiedSnap.data() as Record<string, unknown>,
+        unifiedSnap.id
+      );
     }
-    return null;
   } catch {
-    return null;
+    // Segue para verificar legado se necessário
   }
+
+  try {
+    const legacySnap = await getDocFromServer(doc(db, 'votos_selecao', cleanId));
+    if (legacySnap.exists()) {
+      return parseVotoSelecaoDoc(legacySnap.data() as Record<string, unknown>, legacySnap.id);
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 export type SubmitVoteFirestoreResult =
@@ -894,6 +984,7 @@ export type SubmitVoteFirestoreResult =
       ok: true;
       status: 'confirmed';
       voto: VotoCapitaoRodada;
+      path: string;
     }
   | {
       ok: false;
@@ -934,22 +1025,34 @@ export async function submitVotoSelecaoToFirestore(params: {
     };
   }
 
-  const votoId = buildDirectVoteDocId(params.voto.rodada, safeEleitorId);
-
-  const authRes = await ensureAnonymousFirebaseAuth();
-  if (!authRes.ok || !authRes.uid) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
       ok: false,
-      status: 'auth_error',
-      anonymousDisabled: authRes.anonymousDisabled,
-      message: authRes.message || 'Falha na autenticação do Firebase.',
+      status: 'error',
+      message: 'Sem conexão com a internet. Conecte-se para salvar seu voto diretamente no Firestore.',
     };
   }
 
+  const rodadaNum = Math.max(1, Math.min(50, Math.trunc(Number(params.voto.rodada) || 1)));
+  const rodadaId = buildRodadaDocId(rodadaNum);
+  const votoId = buildDirectVoteDocId(rodadaNum, safeEleitorId);
+  const targetPath = getVotoRodadaDocPath(rodadaNum, votoId);
+
+  // Autenticação anônima opcional (melhor esforço); não bloqueia caso esteja desativada no Console
+  let voterUid: string | undefined = auth.currentUser?.uid;
+  if (!voterUid) {
+    const authRes = await ensureAnonymousFirebaseAuth();
+    if (authRes.ok && authRes.uid) {
+      voterUid = authRes.uid;
+    }
+  }
+
   const isGuest = params.isGuest;
+  const nowIso = params.voto.enviadoEm || new Date().toISOString();
   const body: Record<string, unknown> = {
     id: votoId,
-    rodada: params.voto.rodada,
+    rodadaId,
+    rodada: rodadaNum,
     eleitorId: safeEleitorId,
     eleitorNome: (params.voto.eleitorNome || 'Eleitor').trim().slice(0, 120),
     eleitorTipo: isGuest
@@ -960,9 +1063,11 @@ export async function submitVotoSelecaoToFirestore(params: {
     capitaoAssociadoId: safeCapitaoId,
     timeId: params.voto.timeId || '',
     melhorJogadorId: params.voto.melhorJogadorId,
-    voterUid: authRes.uid,
-    enviadoEm: params.voto.enviadoEm || new Date().toISOString(),
+    enviadoEm: nowIso,
   };
+  if (voterUid) {
+    body.voterUid = voterUid;
+  }
 
   if (!isGuest) {
     body.goleiroId = params.voto.goleiroId;
@@ -972,50 +1077,35 @@ export async function submitVotoSelecaoToFirestore(params: {
     }
   }
 
-  const voteRef = doc(db, 'votos_selecao', votoId);
-
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    const queuedPromise = setDoc(voteRef, body);
-    return {
-      ok: false,
-      status: 'pending_offline',
-      voto: { ...params.voto, id: votoId, eleitorId: safeEleitorId },
-      message: 'Aguardando envio… (sem conexão)',
-      waitForServerConfirm: async () => {
-        try {
-          await queuedPromise;
-          await waitForPendingWrites(db);
-          const verifySnap = await getDocFromServer(voteRef);
-          return { confirmed: verifySnap.exists() };
-        } catch (err) {
-          return {
-            confirmed: false,
-            error: err instanceof Error ? err.message : 'Falha ao confirmar envio.',
-          };
-        }
-      },
-    };
-  }
+  const roundRef = doc(db, 'votacoes_rodada', rodadaId);
+  const voteRef = doc(db, 'votacoes_rodada', rodadaId, 'votos', votoId);
 
   try {
-    const existingSnap = await getDocFromServer(voteRef);
-    if (existingSnap.exists()) {
-      const existingVote = parseVotoSelecaoDoc(
-        existingSnap.data() as Record<string, unknown>,
-        existingSnap.id
-      );
+    const existing = await checkDirectVoteExistsOnServer(rodadaNum, votoId);
+    if (existing) {
       return {
         ok: false,
         status: 'already_voted',
-        existingVote,
-        message: 'Você já votou ✔',
+        existingVote: existing,
+        message: 'Você já votou nesta rodada ✔',
       };
     }
   } catch {
-    // Segue para tentativa de gravação e trata erros lá
+    // Segue para tentativa de gravação e trata erros abaixo
   }
 
   try {
+    // Atualiza/cria metadado da rodada (melhor esforço)
+    try {
+      await setDoc(roundRef, {
+        rodadaId,
+        rodada: rodadaNum,
+        atualizadoEm: nowIso,
+      });
+    } catch {
+      // A subcoleção votos funciona mesmo se o container falhar
+    }
+
     await setDoc(voteRef, body);
     await waitForPendingWrites(db);
     const verifySnap = await getDocFromServer(voteRef);
@@ -1023,13 +1113,15 @@ export async function submitVotoSelecaoToFirestore(params: {
       return {
         ok: false,
         status: 'error',
-        message: 'O servidor não confirmou a gravação do voto. Tente novamente.',
+        message: 'O servidor do Firestore não confirmou a gravação do voto. Tente novamente.',
       };
     }
+
     return {
       ok: true,
       status: 'confirmed',
       voto: parseVotoSelecaoDoc(verifySnap.data() as Record<string, unknown>, verifySnap.id),
+      path: targetPath,
     };
   } catch (err: unknown) {
     const code =
@@ -1038,20 +1130,17 @@ export async function submitVotoSelecaoToFirestore(params: {
         : '';
     const msg = err instanceof Error ? err.message : String(err);
 
-    handleFirestoreError(err, OperationType.CREATE, `votos_selecao/${votoId}`);
+    handleFirestoreError(err, OperationType.CREATE, targetPath);
 
     if (code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission')) {
       try {
-        const existingSnap = await getDocFromServer(voteRef);
-        if (existingSnap.exists()) {
+        const existing = await checkDirectVoteExistsOnServer(rodadaNum, votoId);
+        if (existing) {
           return {
             ok: false,
             status: 'already_voted',
-            existingVote: parseVotoSelecaoDoc(
-              existingSnap.data() as Record<string, unknown>,
-              existingSnap.id
-            ),
-            message: 'Você já votou ✔',
+            existingVote: existing,
+            message: 'Você já votou nesta rodada ✔',
           };
         }
       } catch {
@@ -1061,7 +1150,7 @@ export async function submitVotoSelecaoToFirestore(params: {
         ok: false,
         status: 'permission_denied',
         message:
-          'Sem permissão para gravar o voto no Firestore. Confirme se as regras atualizadas foram publicadas.',
+          `Sem permissão para gravar o voto no Firestore (${targetPath}). Verifique se as regras atualizadas foram publicadas.`,
       };
     }
 
@@ -1080,31 +1169,124 @@ export async function submitVotoSelecaoToFirestore(params: {
     return {
       ok: false,
       status: 'error',
-      message: `Não foi possível registrar seu voto (${code || msg}).`,
+      message: `Não foi possível registrar seu voto no Firestore (${code || msg}).`,
     };
   }
 }
 
-export async function forceFetchVotosSelecaoFromServer(): Promise<{
+export function subscribeVotosRodadaRealtime(
+  rodada: number,
+  callbacks: {
+    onVotes: (
+      votos: VotoCapitaoRodada[],
+      meta: { fromCache: boolean; updatedAtMs: number; rodadaId: string }
+    ) => void;
+    onError: (info: { permissionDenied: boolean; message: string; rodadaId: string }) => void;
+  }
+): Unsubscribe {
+  const rodadaNum = Math.max(1, Math.min(50, Math.trunc(Number(rodada) || 1)));
+  const rodadaId = buildRodadaDocId(rodadaNum);
+  const votosColRef = collection(db, 'votacoes_rodada', rodadaId, 'votos');
+
+  let primaryVotes: VotoCapitaoRodada[] = [];
+  let legacyVotes: VotoCapitaoRodada[] = [];
+  let hasPrimarySnapshot = false;
+
+  const emitMerged = (fromCache: boolean) => {
+    callbacks.onVotes(mergeVoteLists(primaryVotes, legacyVotes), {
+      fromCache,
+      updatedAtMs: Date.now(),
+      rodadaId,
+    });
+  };
+
+  const unsubPrimary = onSnapshot(
+    votosColRef,
+    { includeMetadataChanges: true },
+    (snap) => {
+      hasPrimarySnapshot = true;
+      primaryVotes = snap.docs
+        .filter((d) => !d.id.startsWith('diag_'))
+        .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id));
+      emitMerged(snap.metadata.fromCache);
+    },
+    (err: unknown) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      const permissionDenied =
+        code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+      handleFirestoreError(err, OperationType.LIST, getVotosRodadaCollectionPath(rodadaNum));
+      callbacks.onError({
+        permissionDenied,
+        rodadaId,
+        message: permissionDenied
+          ? `Sem permissão para ler votos em ${getVotosRodadaCollectionPath(rodadaNum)}.`
+          : `Erro ao carregar votos em tempo real (${code || msg}).`,
+      });
+    }
+  );
+
+  // Leitura complementar da coleção legada (somente votos desta rodada) para não perder votos antigos
+  const unsubLegacy = onSnapshot(
+    collection(db, 'votos_selecao'),
+    (snap) => {
+      legacyVotes = snap.docs
+        .filter((d) => !d.id.startsWith('diag_'))
+        .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id))
+        .filter((v) => v.rodada === rodadaNum);
+      if (hasPrimarySnapshot || legacyVotes.length > 0) {
+        emitMerged(false);
+      }
+    },
+    () => {
+      // Legado é opcional; erros no caminho principal já são exibidos explicitamente
+    }
+  );
+
+  return () => {
+    unsubPrimary();
+    unsubLegacy();
+  };
+}
+
+export async function forceFetchVotosRodadaFromServer(rodada: number): Promise<{
   ok: boolean;
+  rodadaId: string;
   votos?: VotoCapitaoRodada[];
   fetchedAtMs?: number;
   permissionDenied?: boolean;
   message?: string;
 }> {
-  if (!auth.currentUser) {
-    return {
-      ok: false,
-      permissionDenied: true,
-      message: 'Entre como Direção para ver os votos',
-    };
-  }
+  const rodadaNum = Math.max(1, Math.min(50, Math.trunc(Number(rodada) || 1)));
+  const rodadaId = buildRodadaDocId(rodadaNum);
+  const path = getVotosRodadaCollectionPath(rodadaNum);
+
   try {
-    const snap = await getDocsFromServer(collection(db, 'votos_selecao'));
-    const votos = snap.docs.map((d) =>
-      parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id)
-    );
-    return { ok: true, votos, fetchedAtMs: Date.now() };
+    const primarySnap = await getDocsFromServer(collection(db, 'votacoes_rodada', rodadaId, 'votos'));
+    const primaryVotes = primarySnap.docs
+      .filter((d) => !d.id.startsWith('diag_'))
+      .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id));
+
+    let legacyVotes: VotoCapitaoRodada[] = [];
+    try {
+      const legacySnap = await getDocsFromServer(collection(db, 'votos_selecao'));
+      legacyVotes = legacySnap.docs
+        .filter((d) => !d.id.startsWith('diag_'))
+        .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id))
+        .filter((v) => v.rodada === rodadaNum);
+    } catch {
+      // Legado opcional
+    }
+
+    return {
+      ok: true,
+      rodadaId,
+      votos: mergeVoteLists(primaryVotes, legacyVotes),
+      fetchedAtMs: Date.now(),
+    };
   } catch (err: unknown) {
     const code =
       typeof err === 'object' && err !== null && 'code' in err
@@ -1113,72 +1295,122 @@ export async function forceFetchVotosSelecaoFromServer(): Promise<{
     const msg = err instanceof Error ? err.message : String(err);
     const permissionDenied =
       code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
-    handleFirestoreError(err, OperationType.LIST, 'votos_selecao');
+    handleFirestoreError(err, OperationType.LIST, path);
+    return {
+      ok: false,
+      rodadaId,
+      permissionDenied,
+      message: permissionDenied
+        ? `Sem permissão para ler votos em ${path}. Verifique se as regras do Firestore foram publicadas.`
+        : `Erro ao atualizar votos do Firestore (${code || msg}).`,
+    };
+  }
+}
+
+export async function forceFetchVotosSelecaoFromServer(
+  rodadas: number[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+): Promise<{
+  ok: boolean;
+  votos?: VotoCapitaoRodada[];
+  fetchedAtMs?: number;
+  permissionDenied?: boolean;
+  message?: string;
+}> {
+  try {
+    const uniqueRounds = Array.from(
+      new Set(rodadas.filter((r) => Number.isInteger(r) && r >= 1 && r <= 50))
+    );
+    const roundsToFetch = uniqueRounds.length > 0 ? uniqueRounds : [1];
+    const allPrimary: VotoCapitaoRodada[] = [];
+    for (const r of roundsToFetch) {
+      const snap = await getDocsFromServer(
+        collection(db, 'votacoes_rodada', buildRodadaDocId(r), 'votos')
+      );
+      for (const d of snap.docs) {
+        if (!d.id.startsWith('diag_')) {
+          allPrimary.push(parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id));
+        }
+      }
+    }
+
+    let legacyVotes: VotoCapitaoRodada[] = [];
+    try {
+      const legacySnap = await getDocsFromServer(collection(db, 'votos_selecao'));
+      legacyVotes = legacySnap.docs
+        .filter((d) => !d.id.startsWith('diag_'))
+        .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id));
+    } catch {
+      // Legado opcional
+    }
+
+    return {
+      ok: true,
+      votos: mergeVoteLists(allPrimary, legacyVotes),
+      fetchedAtMs: Date.now(),
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const permissionDenied =
+      code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+    handleFirestoreError(err, OperationType.LIST, 'votacoes_rodada/*/votos');
     return {
       ok: false,
       permissionDenied,
       message: permissionDenied
-        ? 'Sem permissão para ler votos_selecao. Verifique se você entrou com o e-mail da Direção e se as regras do Firestore foram publicadas.'
+        ? 'Sem permissão para ler votacoes_rodada. Verifique se as regras do Firestore foram publicadas.'
         : `Erro ao atualizar votos (${code || msg}).`,
     };
   }
 }
 
-export const VOTES_MIGRATION_SENTINEL_KEY = 'baba_votes_migrated_firestore_v1';
-
-export async function migrateLegacyVotesToFirestoreOnce(
-  state: ClubStoreState
-): Promise<{ migratedCount: number; alreadyDone: boolean }> {
-  try {
-    if (localStorage.getItem(VOTES_MIGRATION_SENTINEL_KEY)) {
-      return { migratedCount: 0, alreadyDone: true };
-    }
-  } catch {
-    // continue
-  }
-
-  if (!auth.currentUser || !navigator.onLine) {
-    return { migratedCount: 0, alreadyDone: false };
-  }
-
-  const collected: VotoCapitaoRodada[] = [...(state.votosCapitaes || [])];
+export async function migrateLegacyVotesToUnifiedCollection(): Promise<{
+  migratedCount: number;
+}> {
+  if (!navigator.onLine) return { migratedCount: 0 };
   let migratedCount = 0;
 
-  for (const v of collected) {
-    if (!v.melhorJogadorId) continue;
-    const rawEleitorId = (v.eleitorId || `cap_${v.capitaoAssociadoId}`).trim();
-    const votoId = buildDirectVoteDocId(v.rodada, rawEleitorId);
+  try {
+    const legacySnap = await getDocsFromServer(collection(db, 'votos_selecao'));
+    for (const docSnap of legacySnap.docs) {
+      if (docSnap.id.startsWith('diag_')) continue;
+      const v = parseVotoSelecaoDoc(docSnap.data() as Record<string, unknown>, docSnap.id);
+      if (!v.melhorJogadorId) continue;
+      const rodadaNum = Math.max(1, Math.min(50, Math.trunc(Number(v.rodada) || 1)));
+      const rodadaId = buildRodadaDocId(rodadaNum);
+      const safeEleitorId = (v.eleitorId || v.capitaoAssociadoId || docSnap.id)
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 96);
+      const votoId = buildDirectVoteDocId(rodadaNum, safeEleitorId);
+      const targetRef = doc(db, 'votacoes_rodada', rodadaId, 'votos', votoId);
 
-    try {
-      const existingSnap = await getDocFromServer(doc(db, 'votos_selecao', votoId));
-      if (existingSnap.exists()) continue;
+      const existsSnap = await getDocFromServer(targetRef);
+      if (existsSnap.exists()) continue;
 
-      const rawTipo = String(v.eleitorTipo || '');
-      const isGuest =
-        rawTipo === 'convidado' ||
-        rawTipo === 'associado' ||
-        rawEleitorId.startsWith('extra-') ||
-        rawEleitorId.startsWith('conv_');
+      const isGuest = v.eleitorTipo === 'convidado';
       if (!isGuest && (!v.goleiroId || !Array.isArray(v.linhaIds) || v.linhaIds.length !== 6)) {
         continue;
       }
 
       const body: Record<string, unknown> = {
         id: votoId,
-        rodada: v.rodada,
-        eleitorId: rawEleitorId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96),
+        rodadaId,
+        rodada: rodadaNum,
+        eleitorId: safeEleitorId,
         eleitorNome: (v.eleitorNome || 'Eleitor').slice(0, 120),
-        eleitorTipo: isGuest
-          ? 'convidado'
-          : rawTipo === 'presidente'
-          ? 'presidente'
-          : 'capitao',
-        capitaoAssociadoId: (v.capitaoAssociadoId || rawEleitorId)
+        eleitorTipo:
+          v.eleitorTipo === 'convidado' || v.eleitorTipo === 'presidente'
+            ? v.eleitorTipo
+            : 'capitao',
+        capitaoAssociadoId: (v.capitaoAssociadoId || safeEleitorId)
           .replace(/[^a-zA-Z0-9_-]/g, '_')
           .slice(0, 96),
         timeId: v.timeId || '',
         melhorJogadorId: v.melhorJogadorId,
-        voterUid: auth.currentUser.uid,
         enviadoEm: v.enviadoEm || new Date().toISOString(),
       };
       if (!isGuest) {
@@ -1188,19 +1420,24 @@ export async function migrateLegacyVotesToFirestoreOnce(
           body.linhaEscalacao = v.linhaEscalacao.slice(0, 6);
         }
       }
-      await setDoc(doc(db, 'votos_selecao', votoId), body);
+
+      try {
+        await setDoc(doc(db, 'votacoes_rodada', rodadaId), {
+          rodadaId,
+          rodada: rodadaNum,
+          atualizadoEm: new Date().toISOString(),
+        });
+      } catch {
+        // ignore
+      }
+      await setDoc(targetRef, body);
       migratedCount++;
-    } catch {
-      // ignore individual migration failure
     }
+  } catch {
+    // ignore migration errors
   }
 
-  try {
-    localStorage.setItem(VOTES_MIGRATION_SENTINEL_KEY, new Date().toISOString());
-  } catch {
-    // ignore
-  }
-  return { migratedCount, alreadyDone: false };
+  return { migratedCount };
 }
 
 export interface DiagnosticoOverview {
@@ -1263,7 +1500,7 @@ export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOvervi
     overview.anonymousAuthOk = false;
     overview.anonymousAuthError =
       code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation'
-        ? 'Login anônimo DESATIVADO no Console (Authentication > Método de login > Anônimo).'
+        ? 'Login anônimo opcional está desativado no Console (votação unificada funciona normalmente mesmo sem ele).'
         : `${code || msg}`;
   }
 
@@ -1288,12 +1525,16 @@ export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOvervi
   }
 
   try {
-    const voDocs = await getDocsFromServer(collection(db, 'votos_selecao'));
+    const rodadaId = buildRodadaDocId(1);
+    const voDocs = await getDocsFromServer(collection(db, 'votacoes_rodada', rodadaId, 'votos'));
     overview.votosCount = voDocs.docs.filter((d) => !d.id.startsWith('diag_')).length;
     overview.votosRealtimeOk = true;
   } catch (err: unknown) {
     try {
-      const voCountSnap = await getCountFromServer(collection(db, 'votos_selecao'));
+      const rodadaId = buildRodadaDocId(1);
+      const voCountSnap = await getCountFromServer(
+        collection(db, 'votacoes_rodada', rodadaId, 'votos')
+      );
       overview.votosCount = voCountSnap.data().count;
       overview.votosRealtimeOk = true;
     } catch (innerErr: unknown) {
@@ -1319,7 +1560,7 @@ export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOvervi
     }
   } else {
     overview.votacaoPrivadaOk = false;
-    overview.votacaoPrivadaError = 'Conecte uma conta da Direção para validar votacao_privada/main.';
+    overview.votacaoPrivadaError = 'Conecte uma conta Google da Direção para validar votacao_privada/main.';
   }
 
   return overview;
@@ -1330,15 +1571,17 @@ export async function runTestarGravacaoDirecao(): Promise<{ ok: boolean; details
   if (!user || user.isAnonymous || !user.emailVerified) {
     return {
       ok: false,
-      details: 'Conecte primeiro a conta Google da Direção (e-mail verificado) para testar gravação.',
+      details: 'Conecte primeiro a conta Google da Direção (e-mail verificado) para testar gravação e limpeza.',
     };
   }
+  const rodadaId = buildRodadaDocId(1);
   const testVotoId = `diag_dir_${Date.now()}`;
-  const votoRef = doc(db, 'votos_selecao', testVotoId);
+  const votoRef = doc(db, 'votacoes_rodada', rodadaId, 'votos', testVotoId);
 
   try {
     await setDoc(votoRef, {
       id: testVotoId,
+      rodadaId,
       rodada: 1,
       eleitorId: 'diag_direcao',
       eleitorNome: 'Teste Diagnostico Direcao',
@@ -1356,7 +1599,7 @@ export async function runTestarGravacaoDirecao(): Promise<{ ok: boolean; details
     return {
       ok: exists,
       details: exists
-        ? 'Sucesso: gravou, confirmou leitura do servidor (getDocFromServer) e limpou o voto de teste.'
+        ? `Sucesso: gravou em votacoes_rodada/${rodadaId}/votos/${testVotoId}, confirmou no servidor e limpou o teste.`
         : 'O documento foi enviado, mas getDocFromServer não confirmou existência.',
     };
   } catch (err: unknown) {
@@ -1383,17 +1626,24 @@ export async function runTestarComoEleitorAnonimo(): Promise<{
     };
   }
 
+  const rodadaId = buildRodadaDocId(1);
   const testVotoId = `diag_eleitor_${Date.now()}`;
-  const adminVotoRef = doc(db, 'votos_selecao', testVotoId);
+  const adminVotoRef = doc(db, 'votacoes_rodada', rodadaId, 'votos', testVotoId);
   const { diagAuth, diagDb } = getDiagnosticFirebaseInstances();
 
   try {
-    const cred = await signInAnonymously(diagAuth);
-    const anonUid = cred.user.uid;
-    const anonVotoRef = doc(diagDb, 'votos_selecao', testVotoId);
+    let voterUid: string | undefined;
+    try {
+      const cred = await signInAnonymously(diagAuth);
+      voterUid = cred.user.uid;
+    } catch {
+      // Testa fluxo mesmo sem login anônimo ativo no Console
+    }
+    const voterVotoRef = doc(diagDb, 'votacoes_rodada', rodadaId, 'votos', testVotoId);
 
-    const votePayload = {
+    const votePayload: Record<string, unknown> = {
       id: testVotoId,
+      rodadaId,
       rodada: 1,
       eleitorId: 'diag_eleitor_test',
       eleitorNome: 'Eleitor Simulado',
@@ -1401,31 +1651,37 @@ export async function runTestarComoEleitorAnonimo(): Promise<{
       capitaoAssociadoId: 'diag_eleitor_test',
       timeId: '',
       melhorJogadorId: 'assoc-of-02',
-      voterUid: anonUid,
       enviadoEm: new Date().toISOString(),
     };
+    if (voterUid) {
+      votePayload.voterUid = voterUid;
+    }
 
-    await setDoc(anonVotoRef, votePayload);
+    await setDoc(voterVotoRef, votePayload);
     await waitForPendingWrites(diagDb);
-    const verifySnap = await getDocFromServer(anonVotoRef);
+    const verifySnap = await getDocFromServer(voterVotoRef);
     if (!verifySnap.exists()) {
       throw new Error('Voto simulado não foi confirmado pelo servidor.');
     }
 
     let updateBlocked = false;
     try {
-      await setDoc(anonVotoRef, { ...votePayload, melhorJogadorId: 'assoc-of-03' });
+      await setDoc(voterVotoRef, { ...votePayload, melhorJogadorId: 'assoc-of-03' });
     } catch {
       updateBlocked = true;
     }
 
-    await signOut(diagAuth);
+    try {
+      await signOut(diagAuth);
+    } catch {
+      // ignore
+    }
     await deleteDoc(adminVotoRef);
 
     return {
       ok: updateBlocked,
       details: updateBlocked
-        ? 'Sucesso total: login anônimo funcionou, o eleitor gravou o voto direto nas regras atuais e a segunda gravação (alteração) foi bloqueada.'
+        ? `Sucesso total: o eleitor gravou o voto direto em votacoes_rodada/${rodadaId}/votos e a segunda gravação (alteração) foi bloqueada.`
         : 'Atenção: o eleitor conseguiu gravar o voto, mas a segunda gravação (alteração) NÃO foi bloqueada. Publique o firestore.rules atualizado!',
     };
   } catch (err: unknown) {
@@ -1444,18 +1700,11 @@ export async function runTestarComoEleitorAnonimo(): Promise<{
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code || '')
         : '';
-    if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
-      return {
-        ok: false,
-        details:
-          'Login anônimo está desativado no Firebase Console (Authentication > Método de login > Anônimo). Ative-o e tente novamente.',
-      };
-    }
     if (code === 'permission-denied' || msg.includes('PERMISSION_DENIED')) {
       return {
         ok: false,
         details:
-          'As regras do Firestore negaram a gravação pelo eleitor anônimo. Publique o firestore.rules atualizado e tente novamente.',
+          'As regras do Firestore negaram a gravação pelo eleitor. Publique o firestore.rules atualizado e tente novamente.',
       };
     }
     return { ok: false, details: `Falha na simulação de eleitor (${code || msg}).` };
@@ -1508,6 +1757,97 @@ export function subscribeRealtimeClubData(
     )
   );
 
+  // Escuta contínua de votos unificados (votacoes_rodada/{rodadaId}/votos) para todas as rodadas ativas
+  const roundVoteUnsubs = new Map<number, Unsubscribe>();
+  const roundVotesMap = new Map<number, VotoCapitaoRodada[]>();
+  let legacyVotesList: VotoCapitaoRodada[] = [];
+
+  const emitAllVotes = (fromCache: boolean) => {
+    if (!callbacks.onVotosSelecao) return;
+    const allPrimary = Array.from(roundVotesMap.values()).flat();
+    callbacks.onVotosSelecao(mergeVoteLists(allPrimary, legacyVotesList), {
+      fromCache,
+      updatedAtMs: Date.now(),
+    });
+  };
+
+  const ensureRoundListener = (rodada: number) => {
+    const rNum = Math.max(1, Math.min(50, Math.trunc(Number(rodada) || 1)));
+    if (roundVoteUnsubs.has(rNum)) return;
+    const rodadaId = buildRodadaDocId(rNum);
+    const unsubRound = onSnapshot(
+      collection(db, 'votacoes_rodada', rodadaId, 'votos'),
+      { includeMetadataChanges: true },
+      (snap) => {
+        const list = snap.docs
+          .filter((d) => !d.id.startsWith('diag_'))
+          .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id));
+        roundVotesMap.set(rNum, list);
+        emitAllVotes(snap.metadata.fromCache);
+      },
+      (err: unknown) => {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        const msg = err instanceof Error ? err.message : String(err);
+        const permissionDenied =
+          code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+        handleFirestoreError(err, OperationType.LIST, getVotosRodadaCollectionPath(rNum));
+        callbacks.onVotosSelecaoError?.({
+          permissionDenied,
+          message: permissionDenied
+            ? `Sem permissão para ler ${getVotosRodadaCollectionPath(rNum)}.`
+            : `Falha ao escutar votos (${code || msg}).`,
+        });
+      }
+    );
+    roundVoteUnsubs.set(rNum, unsubRound);
+  };
+
+  // Garante escuta imediata das rodadas padrão 1..10 e de quaisquer rodadas criadas em votacoes_rodada
+  for (let r = 1; r <= 10; r++) {
+    ensureRoundListener(r);
+  }
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'votacoes_rodada'),
+      (snap) => {
+        for (const d of snap.docs) {
+          const data = d.data() as { rodada?: unknown };
+          const rNum = Number(data?.rodada || d.id.replace('rodada_', ''));
+          if (Number.isInteger(rNum) && rNum >= 1 && rNum <= 50) {
+            ensureRoundListener(rNum);
+          }
+        }
+      },
+      () => {
+        // Opcional
+      }
+    )
+  );
+  unsubs.push(() => {
+    for (const fn of roundVoteUnsubs.values()) fn();
+    roundVoteUnsubs.clear();
+  });
+
+  // Fallback legado em tempo real (votos_selecao) para compatibilidade
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'votos_selecao'),
+      { includeMetadataChanges: true },
+      (snap) => {
+        legacyVotesList = snap.docs
+          .filter((d) => !d.id.startsWith('diag_'))
+          .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id));
+        emitAllVotes(snap.metadata.fromCache);
+      },
+      () => {
+        // Legado opcional
+      }
+    )
+  );
+
   if (isDirecaoAuth) {
     unsubs.push(
       onSnapshot(
@@ -1546,40 +1886,6 @@ export function subscribeRealtimeClubData(
       )
     );
 
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'votos_selecao'),
-        { includeMetadataChanges: true },
-        (snap) => {
-          if (!callbacks.onVotosSelecao) return;
-          const list: VotoCapitaoRodada[] = snap.docs
-            .filter((d) => !d.id.startsWith('diag_'))
-            .map((d) => parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id));
-          callbacks.onVotosSelecao(list, {
-            fromCache: snap.metadata.fromCache,
-            updatedAtMs: Date.now(),
-          });
-        },
-        (err: unknown) => {
-          const code =
-            typeof err === 'object' && err !== null && 'code' in err
-              ? String((err as { code?: unknown }).code || '')
-              : '';
-          const msg = err instanceof Error ? err.message : String(err);
-          const permissionDenied =
-            code === 'permission-denied' ||
-            msg.includes('PERMISSION_DENIED') ||
-            msg.includes('permission');
-          handleFirestoreError(err, OperationType.LIST, 'votos_selecao');
-          callbacks.onVotosSelecaoError?.({
-            permissionDenied,
-            message: permissionDenied
-              ? 'Sem permissão para ler votos_selecao. Confira se você entrou com a conta da Direção (e-mail verificado) e se as regras do Firestore foram publicadas.'
-              : `Falha ao escutar votos_selecao (${code || msg}).`,
-          });
-        }
-      )
-    );
     // Dados financeiros privados (/financeiro_config, /financeiro_movimentos, /participacoes_mensais) — apenas Direção
     unsubs.push(
       onSnapshot(
@@ -1663,9 +1969,7 @@ export function subscribeRealtimeClubData(
       collection(db, 'votos_craque'),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as VotoCraque);
-        if (list.length > 0) {
-          callbacks.onVotos(list);
-        }
+        callbacks.onVotos(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'votos_craque')
     )

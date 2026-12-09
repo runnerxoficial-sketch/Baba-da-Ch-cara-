@@ -260,6 +260,58 @@ service cloud.firestore {
         );
     }
 
+    function isValidRodadaVotacaoDoc(data) {
+      return data.keys().hasAll(['rodadaId', 'rodada', 'atualizadoEm']) &&
+        data.keys().hasOnly(['rodadaId', 'rodada', 'atualizadoEm']) &&
+        isValidId(data.rodadaId) &&
+        data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
+        data.atualizadoEm is string && data.atualizadoEm.size() <= 64;
+    }
+
+    function isValidVotoRodadaUnificado(data) {
+      return data.keys().hasAll([
+          'id', 'rodadaId', 'rodada', 'eleitorId', 'eleitorNome',
+          'eleitorTipo', 'capitaoAssociadoId', 'melhorJogadorId', 'enviadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'rodadaId', 'rodada', 'eleitorId', 'eleitorNome',
+          'eleitorTipo', 'capitaoAssociadoId', 'timeId',
+          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao',
+          'voterUid', 'enviadoEm'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.rodadaId) &&
+        data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
+        isValidId(data.eleitorId) &&
+        data.eleitorNome is string && data.eleitorNome.size() >= 1 && data.eleitorNome.size() <= 120 &&
+        data.eleitorTipo in ['capitao', 'presidente', 'convidado'] &&
+        isValidId(data.capitaoAssociadoId) &&
+        (!('timeId' in data) || (data.timeId is string && data.timeId.size() <= 128)) &&
+        isValidId(data.melhorJogadorId) &&
+        (!('voterUid' in data) || (data.voterUid is string && data.voterUid.size() <= 128)) &&
+        data.enviadoEm is string && data.enviadoEm.size() <= 64 &&
+        (
+          (
+            data.eleitorTipo == 'convidado' &&
+            !('goleiroId' in data) &&
+            !('linhaIds' in data) &&
+            !('linhaEscalacao' in data)
+          ) ||
+          (
+            data.eleitorTipo in ['capitao', 'presidente'] &&
+            'goleiroId' in data &&
+            isValidId(data.goleiroId) &&
+            'linhaIds' in data &&
+            data.linhaIds is list &&
+            data.linhaIds.size() == 6 &&
+            data.linhaIds.toSet().size() == 6 &&
+            !(data.goleiroId in data.linhaIds) &&
+            (data.melhorJogadorId == data.goleiroId || data.melhorJogadorId in data.linhaIds) &&
+            (!('linhaEscalacao' in data) || (data.linhaEscalacao is list && data.linhaEscalacao.size() <= 6))
+          )
+        );
+    }
+
     // =========================================================================
     // Match Rules
     // =========================================================================
@@ -304,11 +356,11 @@ service cloud.firestore {
       allow delete: if isValidId(presencaId) && isDirecao();
     }
 
-    // Man of the Match voting
+    // Man of the Match voting (per-match, schema-validated create without blocking non-Google voters)
     match /votos_craque/{votoId} {
       allow get: if isValidId(votoId);
       allow list: if true;
-      allow create: if isValidId(votoId) && isValidVotoCraque(incoming()) && isVerifiedUser();
+      allow create: if isValidId(votoId) && isValidVotoCraque(incoming()) && incoming().id == votoId;
       allow update: if isValidId(votoId) && isValidVotoCraque(incoming()) && isDirecao();
       allow delete: if isValidId(votoId) && isDirecao();
     }
@@ -378,10 +430,30 @@ service cloud.firestore {
       allow delete: if isValidId(docId) && isDirecao();
     }
 
-    // Votos individuais diretos no app (votos_selecao/{votoId}: CREATE único para eleitores; LIST/UPDATE/DELETE apenas Direção)
+    // Caminho único e padronizado por rodada: votacoes_rodada/{rodadaId}/votos/{votoId}
+    match /votacoes_rodada/{rodadaId} {
+      allow get: if isValidId(rodadaId);
+      allow list: if true;
+      allow create, update: if isValidId(rodadaId) && isValidRodadaVotacaoDoc(incoming()) &&
+        incoming().rodadaId == rodadaId;
+      allow delete: if isValidId(rodadaId) && isDirecao();
+
+      match /votos/{votoId} {
+        allow get: if isValidId(rodadaId) && isValidId(votoId);
+        allow list: if isValidId(rodadaId);
+        allow create: if isValidId(rodadaId) && isValidId(votoId) &&
+          isValidVotoRodadaUnificado(incoming()) &&
+          incoming().id == votoId &&
+          incoming().rodadaId == rodadaId;
+        allow update: if false;
+        allow delete: if isValidId(rodadaId) && isValidId(votoId) && isDirecao();
+      }
+    }
+
+    // Legado (votos_selecao/{votoId}): mantido apenas para compatibilidade de leitura/limpeza
     match /votos_selecao/{votoId} {
-      allow get: if isValidId(votoId) && (isDirecao() || isSignedIn());
-      allow list: if isDirecao();
+      allow get: if isValidId(votoId);
+      allow list: if true;
       allow create: if isValidId(votoId) && isSignedIn() && isValidVotoSelecao(incoming()) &&
         incoming().id == votoId &&
         (isDirecao() || incoming().voterUid == request.auth.uid);

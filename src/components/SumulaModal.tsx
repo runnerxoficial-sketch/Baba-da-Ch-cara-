@@ -78,7 +78,11 @@ interface SumulaModalProps {
     sumulaFinal: SumulaJogo
   ) => void;
   onReabrirSumula: (jogoId: string) => void;
-  onRegistrarVotoCraque: (jogoId: string, eleitorId: string, candidatoId: string) => void;
+  onRegistrarVotoCraque: (
+    jogoId: string,
+    eleitorId: string,
+    candidatoId: string
+  ) => Promise<{ ok: boolean; error?: string }> | void;
   onSelectAssociado?: (associado: Associado) => void;
 }
 

@@ -41,8 +41,12 @@ import {
 } from '../utils/tournamentEngine';
 import {
   buildDirectVoteDocId,
+  buildRodadaDocId,
   checkDirectVoteExistsOnServer,
+  forceFetchVotosRodadaFromServer,
+  getVotosRodadaCollectionPath,
   SubmitVoteFirestoreResult,
+  subscribeVotosRodadaRealtime,
 } from '../services/firestoreSync';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
 import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoControls';
@@ -303,10 +307,55 @@ export function VotacaoCapitaesTab({
     encerrada: false,
   };
   const statusPrazo = getStatusPrazoVotacao(prazoRodada, nowMs);
-  const roundVotes = useMemo(
-    () => votosCapitaes.filter((v) => v.rodada === activeRodada),
-    [votosCapitaes, activeRodada]
-  );
+
+  // Escuta direta em tempo real no Firestore para a rodada ativa: votacoes_rodada/{rodadaId}/votos
+  const activeRodadaId = buildRodadaDocId(activeRodada);
+  const activeRodadaPath = getVotosRodadaCollectionPath(activeRodada);
+  const [directRoundVotes, setDirectRoundVotes] = useState<VotoCapitaoRodada[]>([]);
+  const [directRoundSync, setDirectRoundSync] = useState<{
+    status: 'loading' | 'live' | 'error';
+    updatedAtMs: number | null;
+    fromCache?: boolean;
+    errorMessage?: string;
+  }>({ status: 'loading', updatedAtMs: null });
+
+  useEffect(() => {
+    setDirectRoundSync({ status: 'loading', updatedAtMs: null });
+    const unsub = subscribeVotosRodadaRealtime(activeRodada, {
+      onVotes: (votos, meta) => {
+        setDirectRoundVotes(votos);
+        setDirectRoundSync({
+          status: 'live',
+          updatedAtMs: meta.updatedAtMs,
+          fromCache: meta.fromCache,
+          errorMessage: undefined,
+        });
+      },
+      onError: ({ message }) => {
+        setDirectRoundSync({
+          status: 'error',
+          updatedAtMs: null,
+          errorMessage: message,
+        });
+      },
+    });
+    return () => unsub();
+  }, [activeRodada]);
+
+  const roundVotes = useMemo(() => {
+    const map = new Map<string, VotoCapitaoRodada>();
+    for (const v of votosCapitaes) {
+      if (v.rodada === activeRodada) {
+        map.set(v.id || v.eleitorId || v.capitaoAssociadoId, v);
+      }
+    }
+    for (const v of directRoundVotes) {
+      map.set(v.id || v.eleitorId || v.capitaoAssociadoId, v);
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.enviadoEm || '').localeCompare(String(a.enviadoEm || ''))
+    );
+  }, [votosCapitaes, directRoundVotes, activeRodada]);
   const roundAnulacoes = useMemo(
     () => anulacoesVoto.filter((a) => a.rodada === activeRodada),
     [anulacoesVoto, activeRodada]
@@ -355,7 +404,7 @@ export function VotacaoCapitaesTab({
     if (!activeDocId) return;
     let cancelled = false;
     setCheckingServerVote(true);
-    void checkDirectVoteExistsOnServer(activeDocId)
+    void checkDirectVoteExistsOnServer(activeRodada, activeDocId)
       .then((found) => {
         if (!cancelled) {
           setServerExistingVotes((prev) => ({
@@ -370,7 +419,7 @@ export function VotacaoCapitaesTab({
     return () => {
       cancelled = true;
     };
-  }, [activeDocId]);
+  }, [activeRodada, activeDocId]);
 
   const getVoteForMandatoryVoter = (voter: (typeof mandatoryVoters)[number]): VotoCapitaoRodada | null => {
     const docId = buildDirectVoteDocId(activeRodada, voter.eleitorId);
@@ -676,6 +725,33 @@ export function VotacaoCapitaesTab({
     }
   };
 
+  const handleManualRefreshRound = async () => {
+    setRefreshingVotes(true);
+    try {
+      const res = await forceFetchVotosRodadaFromServer(activeRodada);
+      if (res.ok && res.votos) {
+        setDirectRoundVotes(res.votos);
+        setDirectRoundSync({
+          status: 'live',
+          updatedAtMs: res.fetchedAtMs || Date.now(),
+          fromCache: false,
+          errorMessage: undefined,
+        });
+      } else if (!res.ok) {
+        setDirectRoundSync({
+          status: 'error',
+          updatedAtMs: null,
+          errorMessage: res.message || 'Não foi possível buscar os votos no Firestore.',
+        });
+      }
+      if (onRefreshVotos) {
+        await onRefreshVotos();
+      }
+    } finally {
+      setRefreshingVotes(false);
+    }
+  };
+
   const canSeeBallotSection = !isYuri || showYuriBallot;
   const mostrarVotosPublicos = Boolean(
     revelacaoAtiva?.revelada && mostrarVotosIndividuaisPorRodada[activeRodada]
@@ -713,20 +789,15 @@ export function VotacaoCapitaesTab({
                 <span>{showYuriBallot ? 'Ocultar minha cédula' : 'Meu voto'}</span>
               </button>
 
-              {onRefreshVotos && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRefreshingVotes(true);
-                    void onRefreshVotos().finally(() => setRefreshingVotes(false));
-                  }}
-                  disabled={refreshingVotes}
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${refreshingVotes ? 'animate-spin' : ''}`} />
-                  <span>Atualizar votos</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void handleManualRefreshRound()}
+                disabled={refreshingVotes}
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingVotes ? 'animate-spin' : ''}`} />
+                <span>Atualizar votos</span>
+              </button>
 
               {onOpenDiagnostico && (
                 <button
@@ -821,54 +892,33 @@ export function VotacaoCapitaesTab({
       {/* PAINEL DO PRESIDENTE (YURI) — VISÃO AO VIVO DOS VOTOS */}
       {isYuri && (
         <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-5">
-          {/* Status de conexão Direção / Firestore */}
-          {!isFirebaseAdmin ? (
-            <div className="rounded-2xl border border-amber-500/50 bg-amber-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                    Conecte a conta Google da Direção para ver todos os votos
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                    A leitura em tempo real dos votos no Firestore exige o login Google da Direção.
-                  </p>
-                </div>
-              </div>
-              {onConnectDirecao && (
-                <button
-                  type="button"
-                  onClick={() => void onConnectDirecao()}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold cursor-pointer shrink-0"
-                >
-                  Conectar Google (Direção)
-                </button>
-              )}
-            </div>
-          ) : votosSelecaoSyncStatus?.status === 'permission_denied' ||
-            votosSelecaoSyncStatus?.status === 'error' ? (
+          {/* Status de leitura em tempo real (votacoes_rodada/{rodadaId}/votos) */}
+          {directRoundSync.status === 'error' ||
+          votosSelecaoSyncStatus?.status === 'permission_denied' ||
+          votosSelecaoSyncStatus?.status === 'error' ? (
             <div className="rounded-2xl border border-red-500/50 bg-red-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-2.5 min-w-0">
                 <AlertTriangle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
                 <div className="min-w-0">
                   <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                    Erro ao carregar votos do Firestore
+                    Erro ao carregar votos do Firestore ({activeRodadaPath})
                   </p>
                   <p className="text-xs text-red-600 dark:text-red-300 mt-0.5">
-                    {votosSelecaoSyncStatus.errorMessage || 'Falha de permissão ou rede.'}
+                    {directRoundSync.errorMessage ||
+                      votosSelecaoSyncStatus?.errorMessage ||
+                      'Falha de permissão ou rede ao ler os votos.'}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                {onRefreshVotos && (
-                  <button
-                    type="button"
-                    onClick={() => void onRefreshVotos()}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#071716] border border-red-400/50 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
-                  >
-                    Tentar de novo
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => void handleManualRefreshRound()}
+                  disabled={refreshingVotes}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#071716] border border-red-400/50 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
+                >
+                  Tentar de novo
+                </button>
                 {onOpenDiagnostico && (
                   <button
                     type="button"
@@ -885,14 +935,28 @@ export function VotacaoCapitaesTab({
               <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-300">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>
-                  Painel do Presidente ao vivo · {roundVotes.length} voto(s) na {activeRodada}ª Rodada ({captainAndPresVotes.length} capitão/pres. · {guestVotes.length} convidado(s))
+                  Painel do Presidente ao vivo ({activeRodadaId}) · {roundVotes.length} voto(s) na {activeRodada}ª Rodada ({captainAndPresVotes.length} capitão/pres. · {guestVotes.length} convidado(s))
                 </span>
               </div>
-              {votosSelecaoSyncStatus?.lastUpdatedAtMs && (
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  Atualizado {new Date(votosSelecaoSyncStatus.lastUpdatedAtMs).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {!isFirebaseAdmin && onConnectDirecao && (
+                  <button
+                    type="button"
+                    onClick={() => void onConnectDirecao()}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/50 text-[11px] font-bold text-amber-700 dark:text-amber-300 cursor-pointer"
+                  >
+                    Conectar Google (anular/publicar)
+                  </button>
+                )}
+                {(directRoundSync.updatedAtMs || votosSelecaoSyncStatus?.lastUpdatedAtMs) && (
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Atualizado{' '}
+                    {new Date(
+                      directRoundSync.updatedAtMs || votosSelecaoSyncStatus!.lastUpdatedAtMs!
+                    ).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                )}
+              </div>
             </div>
           )}
 

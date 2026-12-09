@@ -54,7 +54,7 @@ import {
   getAllVotacaoRounds,
   getOfflineQueueCount,
   mergeAssociadosContacts,
-  migrateLegacyVotesToFirestoreOnce,
+  migrateLegacyVotesToUnifiedCollection,
   pushFinanceiroConfigToFirestore,
   pushFinanceiroMovimentoToFirestore,
   pushMemorialHomenagemToFirestore,
@@ -67,7 +67,6 @@ import {
   SubmitVoteFirestoreResult,
   subscribeRealtimeClubData,
   verifyIsFirebaseAdmin,
-  VOTES_MIGRATION_SENTINEL_KEY,
 } from './services/firestoreSync';
 import {
   ADMIN_CELULAR,
@@ -308,30 +307,8 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
     calendarioPresencas: Array.isArray(parsed.calendarioPresencas)
       ? parsed.calendarioPresencas
       : [],
-    votosCraque: Array.isArray(parsed.votosCraque) ? parsed.votosCraque : [],
-    votosCapitaes: Array.isArray(parsed.votosCapitaes)
-      ? parsed.votosCapitaes.map((v) => {
-          const rawTipo = v.eleitorTipo as string | undefined;
-          const isGuest =
-            rawTipo === 'convidado' ||
-            rawTipo === 'associado' ||
-            (!rawTipo && Boolean(v.eleitorId?.startsWith('extra-')));
-          if (isGuest) {
-            return {
-              id: v.id,
-              rodada: v.rodada,
-              capitaoAssociadoId: v.capitaoAssociadoId,
-              eleitorId: v.eleitorId,
-              eleitorNome: v.eleitorNome,
-              eleitorTipo: 'convidado' as const,
-              timeId: v.timeId || '',
-              melhorJogadorId: v.melhorJogadorId,
-              enviadoEm: v.enviadoEm,
-            };
-          }
-          return v;
-        })
-      : [],
+    votosCraque: [],
+    votosCapitaes: [],
     revelacoesRodada: Array.isArray(parsed.revelacoesRodada) ? parsed.revelacoesRodada : [],
     votacaoRodadasLiberadas: Array.isArray(parsed.votacaoRodadasLiberadas)
       ? parsed.votacaoRodadasLiberadas
@@ -580,11 +557,14 @@ export default function App() {
     }
   }, [theme]);
 
-  // Persiste store localmente (sem armazenar votosCapitaes após migração e sem tokens privados para não-Direção) e notifica outras abas
+  // Persiste store localmente SEM armazenar votos (todos os votos vêm exclusivamente do Firestore)
   useEffect(() => {
     try {
-      const migrated = Boolean(localStorage.getItem(VOTES_MIGRATION_SENTINEL_KEY));
-      const baseStore = migrated ? { ...store, votosCapitaes: [] } : store;
+      const baseStore: ClubStoreState = {
+        ...store,
+        votosCapitaes: [],
+        votosCraque: [],
+      };
       const storeToPersist = isDiretoriaAtiva
         ? baseStore
         : {
@@ -777,13 +757,6 @@ export default function App() {
 
   // Subscrições em tempo real do Firestore
   useEffect(() => {
-    if (!isFirebaseAdmin) {
-      setVotosSelecaoSyncStatus({
-        status: 'needs_direcao_auth',
-        lastUpdatedAtMs: null,
-      });
-    }
-
     const unsub = subscribeRealtimeClubData(isFirebaseAdmin, {
       onPublicPayload: (payload, updatedAt) => {
         applyingRemoteRef.current = true;
@@ -883,31 +856,7 @@ export default function App() {
           fromCache: meta.fromCache,
           errorMessage: undefined,
         });
-        setStore((prev) => {
-          let migrated = false;
-          try {
-            migrated = Boolean(localStorage.getItem(VOTES_MIGRATION_SENTINEL_KEY));
-          } catch {
-            migrated = false;
-          }
-          if (migrated) {
-            return { ...prev, votosCapitaes: incoming };
-          }
-          const current = prev.votosCapitaes || [];
-          const merged = [...current];
-          for (const inc of incoming) {
-            const idx = merged.findIndex(
-              (v) =>
-                v.rodada === inc.rodada &&
-                ((v.eleitorId && inc.eleitorId && v.eleitorId === inc.eleitorId) ||
-                  (inc.capitaoAssociadoId && v.capitaoAssociadoId === inc.capitaoAssociadoId) ||
-                  v.id === inc.id)
-            );
-            if (idx === -1) merged.push(inc);
-            else merged[idx] = inc;
-          }
-          return { ...prev, votosCapitaes: merged };
-        });
+        setStore((prev) => ({ ...prev, votosCapitaes: incoming }));
         processPresidentVoteNotifications(incoming);
       },
       onVotosSelecaoError: ({ permissionDenied, message }) => {
@@ -972,14 +921,8 @@ export default function App() {
   }, [isFirebaseAdmin, processPresidentVoteNotifications]);
 
   const handleRefreshVotosSelecao = useCallback(async () => {
-    if (!isFirebaseAdmin) {
-      setVotosSelecaoSyncStatus({
-        status: 'needs_direcao_auth',
-        lastUpdatedAtMs: null,
-      });
-      return;
-    }
-    const res = await forceFetchVotosSelecaoFromServer();
+    const rounds = getAllVotacaoRounds(storeRef.current);
+    const res = await forceFetchVotosSelecaoFromServer(rounds.length > 0 ? rounds : [1]);
     if (res.ok && res.votos) {
       setVotosSelecaoSyncStatus({
         status: 'live',
@@ -996,7 +939,7 @@ export default function App() {
         errorMessage: res.message,
       });
     }
-  }, [isFirebaseAdmin, processPresidentVoteNotifications]);
+  }, [processPresidentVoteNotifications]);
 
   const handleConnectDirecao = useCallback(async () => {
     try {
@@ -1006,19 +949,19 @@ export default function App() {
     }
   }, []);
 
-  // Migração única automática de votos antigos para o Firestore (qualquer Direção conectada)
+  // Migração automática única de votos legados (votos_selecao -> votacoes_rodada/{rodadaId}/votos)
   useEffect(() => {
-    if (!isFirebaseAdmin || !isOnline) return;
+    if (!isOnline) return;
     let cancelled = false;
-    void migrateLegacyVotesToFirestoreOnce(storeRef.current).then(({ alreadyDone }) => {
-      if (!cancelled && !alreadyDone) {
+    void migrateLegacyVotesToUnifiedCollection().then(({ migratedCount }) => {
+      if (!cancelled && migratedCount > 0) {
         void handleRefreshVotosSelecao();
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [isFirebaseAdmin, isOnline, handleRefreshVotosSelecao]);
+  }, [isOnline, handleRefreshVotosSelecao]);
 
   // Flush automático da fila offline ao voltar a conexão
   useEffect(() => {
@@ -1634,11 +1577,11 @@ export default function App() {
     });
   };
 
-  const handleRegistrarVotoCraque = (
+  const handleRegistrarVotoCraque = async (
     jogoId: string,
     eleitorAssociadoId: string,
     candidatoAssociadoId: string
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     const voto: VotoCraque = {
       id: `${jogoId}_${eleitorAssociadoId}`,
       jogoId,
@@ -1646,13 +1589,18 @@ export default function App() {
       candidatoAssociadoId,
       criadoEm: new Date().toISOString(),
     };
+    const res = await pushVotoCraqueToFirestore(voto);
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'Erro ao gravar voto no Firestore.',
+      };
+    }
     setStore((prev) => ({
       ...prev,
       votosCraque: [...prev.votosCraque.filter((v) => v.id !== voto.id), voto],
     }));
-    void pushVotoCraqueToFirestore(voto).then(() =>
-      setPendingQueueCount(getOfflineQueueCount())
-    );
+    return { ok: true };
   };
 
   const handleSubmitVotoCapitao = async (

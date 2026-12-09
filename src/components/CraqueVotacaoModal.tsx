@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Award, CheckCircle2, Lock, Star, X } from 'lucide-react';
+import { Award, CheckCircle2, Lock, RefreshCw, Star, X } from 'lucide-react';
 import {
   Associado,
   Jogo,
@@ -9,6 +9,7 @@ import {
   VotacaoPrazoConfig,
   VotoCraque,
 } from '../types/club';
+import { forceFetchVotosCraqueFromServer } from '../services/firestoreSync';
 import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoControls';
 
 interface CraqueVotacaoModalProps {
@@ -21,7 +22,10 @@ interface CraqueVotacaoModalProps {
   associados: Associado[];
   votosJogo: VotoCraque[];
   nivelAcesso: NivelAcesso;
-  onRegistrarVoto: (eleitorId: string, candidatoId: string) => void;
+  onRegistrarVoto: (
+    eleitorId: string,
+    candidatoId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onEncerrarVotacao: (vencedorId?: string) => void;
   onUpdatePrazo?: (next: VotacaoPrazoConfig, vencedorSugeridoId?: string) => void;
 }
@@ -42,16 +46,38 @@ export function CraqueVotacaoModal({
 }: CraqueVotacaoModalProps) {
   const [eleitorId, setEleitorId] = useState<string>('');
   const [candidatoId, setCandidatoId] = useState<string>('');
-  const [feedback, setFeedback] = useState<string>('');
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'idle' | 'success' | 'error'; text: string }>({
+    type: 'idle',
+    text: '',
+  });
+  const [serverVotesOverride, setServerVotesOverride] = useState<VotoCraque[] | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!open) return;
-    setFeedback('');
+    setFeedback({ type: 'idle', text: '' });
     setCandidatoId('');
+    setServerVotesOverride(null);
+    setRefreshError('');
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);
     return () => window.clearInterval(id);
   }, [open, jogo.id]);
+
+  const effectiveVotosJogo = useMemo(() => {
+    const map = new Map<string, VotoCraque>();
+    for (const v of votosJogo) {
+      map.set(v.id, v);
+    }
+    for (const v of serverVotesOverride || []) {
+      if (v.jogoId === jogo.id) {
+        map.set(v.id, v);
+      }
+    }
+    return Array.from(map.values());
+  }, [votosJogo, serverVotesOverride, jogo.id]);
 
   const candidatos = useMemo(() => {
     const escalados = new Set([
@@ -66,13 +92,13 @@ export function CraqueVotacaoModal({
 
   const contagem = useMemo(() => {
     const map = new Map<string, number>();
-    votosJogo.forEach((v) => {
+    effectiveVotosJogo.forEach((v) => {
       map.set(v.candidatoAssociadoId, (map.get(v.candidatoAssociadoId) ?? 0) + 1);
     });
     return candidatos
       .map((a) => ({ associado: a, votos: map.get(a.id) ?? 0 }))
       .sort((a, b) => b.votos - a.votos || a.associado.nome.localeCompare(b.associado.nome));
-  }, [candidatos, votosJogo]);
+  }, [candidatos, effectiveVotosJogo]);
 
   const lider = contagem[0];
   const isDirecao = nivelAcesso === 'direcao';
@@ -86,23 +112,56 @@ export function CraqueVotacaoModal({
 
   if (!open) return null;
 
-  const handleVotar = () => {
+  const handleRefreshVotes = async () => {
+    setRefreshing(true);
+    setRefreshError('');
+    try {
+      const res = await forceFetchVotosCraqueFromServer();
+      if (res.ok && res.votos) {
+        setServerVotesOverride(res.votos);
+      } else if (!res.ok) {
+        setRefreshError(res.error || 'Erro ao buscar votos do Firestore.');
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleVotar = async () => {
+    if (submitting) return;
     if (!votacaoAberta) {
-      setFeedback('O prazo desta votação já encerrou.');
+      setFeedback({ type: 'error', text: 'O prazo desta votação já encerrou.' });
       return;
     }
     if (!eleitorId || !candidatoId) {
-      setFeedback('Selecione quem está votando e o jogador escolhido.');
+      setFeedback({ type: 'error', text: 'Selecione quem está votando e o jogador escolhido.' });
       return;
     }
-    const jaVotou = votosJogo.some((v) => v.eleitorAssociadoId === eleitorId);
+    const jaVotou = effectiveVotosJogo.some((v) => v.eleitorAssociadoId === eleitorId);
     if (jaVotou) {
-      setFeedback('Este associado já registrou voto nesta partida.');
+      setFeedback({ type: 'error', text: 'Este associado já registrou voto nesta partida.' });
       return;
     }
-    onRegistrarVoto(eleitorId, candidatoId);
-    setFeedback('Voto contabilizado para o Craque do Jogo!');
-    setCandidatoId('');
+
+    setSubmitting(true);
+    setFeedback({ type: 'idle', text: '' });
+    try {
+      const result = await onRegistrarVoto(eleitorId, candidatoId);
+      if (result && result.ok === false) {
+        setFeedback({
+          type: 'error',
+          text: result.error || 'Não foi possível gravar o voto no Firestore.',
+        });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text: 'Voto gravado no Firestore para o Craque do Jogo ✔',
+      });
+      setCandidatoId('');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -123,17 +182,30 @@ export function CraqueVotacaoModal({
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {mandante.nomeTime} × {visitante.nomeTime}
-                {isDirecao ? ` · ${votosJogo.length} voto(s)` : ''}
+                {isDirecao ? ` · ${effectiveVotosJogo.length} voto(s)` : ''}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-[#112E2B] cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {isDirecao && (
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void handleRefreshVotes()}
+                className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                <span>Atualizar</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-[#112E2B] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div className="overflow-y-auto p-5 space-y-5">
@@ -142,7 +214,7 @@ export function CraqueVotacaoModal({
             prazo={prazoConfig}
             canEdit={isDirecao}
             canSeeVoteCount={isDirecao}
-            voteCount={votosJogo.length}
+            voteCount={effectiveVotosJogo.length}
             onChangePrazo={(next) => {
               const vencedorSugerido =
                 next.encerrada && lider && lider.votos > 0 ? lider.associado.id : undefined;
@@ -153,6 +225,12 @@ export function CraqueVotacaoModal({
               }
             }}
           />
+
+          {refreshError && (
+            <p className="text-xs font-semibold text-red-500 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
+              {refreshError}
+            </p>
+          )}
 
           {encerrada && (sumula?.craqueVencedorId || (lider && lider.votos > 0)) && (
             <div className="p-4 rounded-2xl bg-[#A3E635]/15 border border-[#A3E635]/50 flex items-center gap-3">
@@ -180,7 +258,7 @@ export function CraqueVotacaoModal({
                   value={eleitorId}
                   onChange={(e) => {
                     setEleitorId(e.target.value);
-                    setFeedback('');
+                    setFeedback({ type: 'idle', text: '' });
                   }}
                   className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-sm text-slate-900 dark:text-white"
                 >
@@ -189,7 +267,7 @@ export function CraqueVotacaoModal({
                     .slice()
                     .sort((a, b) => a.nome.localeCompare(b.nome))
                     .map((a) => {
-                      const votou = votosJogo.some((v) => v.eleitorAssociadoId === a.id);
+                      const votou = effectiveVotosJogo.some((v) => v.eleitorAssociadoId === a.id);
                       return (
                         <option key={a.id} value={a.id} disabled={votou}>
                           {a.nome} {votou ? '✓ (já votou)' : ''}
@@ -231,52 +309,88 @@ export function CraqueVotacaoModal({
                 </div>
               </div>
 
-              {feedback && (
-                <p className="text-xs font-medium text-emerald-700 dark:text-[#A3E635]">
-                  {feedback}
+              {feedback.text && (
+                <p
+                  className={`text-xs font-semibold ${
+                    feedback.type === 'error'
+                      ? 'text-red-500 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2'
+                      : 'text-emerald-700 dark:text-[#A3E635]'
+                  }`}
+                >
+                  {feedback.text}
                 </p>
               )}
 
               <button
                 type="button"
-                onClick={handleVotar}
-                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                disabled={submitting}
+                onClick={() => void handleVotar()}
+                className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Confirmar voto</span>
+                <span>{submitting ? 'Gravando voto...' : 'Confirmar voto'}</span>
               </button>
             </div>
           )}
 
           {(isDirecao || encerrada) && (
-            <div className="space-y-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                {encerrada ? 'Resultado da Votação' : 'Parcial da Votação (Direção)'}
-              </h4>
-              <div className="space-y-1.5">
-                {contagem
-                  .filter((c) => c.votos > 0)
-                  .slice(0, 6)
-                  .map((c, idx) => (
-                    <div
-                      key={c.associado.id}
-                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#112E2B]/60 border border-slate-200 dark:border-emerald-900/40 text-xs"
-                    >
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        {idx === 0 ? '★ ' : ''}
-                        {c.associado.nome}
-                      </span>
-                      <span className="font-mono font-bold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
-                        {c.votos} voto(s)
-                      </span>
-                    </div>
-                  ))}
-                {votosJogo.length === 0 && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Nenhum voto registrado ainda.
-                  </p>
-                )}
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {encerrada ? 'Resultado da Votação' : 'Parcial da Votação (Direção)'}
+                </h4>
+                <div className="space-y-1.5">
+                  {contagem
+                    .filter((c) => c.votos > 0)
+                    .slice(0, 6)
+                    .map((c, idx) => (
+                      <div
+                        key={c.associado.id}
+                        className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#112E2B]/60 border border-slate-200 dark:border-emerald-900/40 text-xs"
+                      >
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {idx === 0 ? '★ ' : ''}
+                          {c.associado.nome}
+                        </span>
+                        <span className="font-mono font-bold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                          {c.votos} voto(s)
+                        </span>
+                      </div>
+                    ))}
+                  {effectiveVotosJogo.length === 0 && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Nenhum voto registrado ainda.
+                    </p>
+                  )}
+                </div>
               </div>
+
+              {isDirecao && effectiveVotosJogo.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Quem votou ({effectiveVotosJogo.length})
+                  </h4>
+                  <div className="space-y-1 max-h-40 overflow-y-auto">
+                    {effectiveVotosJogo.map((v) => {
+                      const eleitor = associados.find((a) => a.id === v.eleitorAssociadoId);
+                      const escolhido = associados.find((a) => a.id === v.candidatoAssociadoId);
+                      return (
+                        <div
+                          key={v.id}
+                          className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/40 text-[11px]"
+                        >
+                          <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                            {eleitor?.apelido || eleitor?.nome || v.eleitorAssociadoId}
+                          </span>
+                          <span className="font-bold text-amber-600 dark:text-amber-300 shrink-0">
+                            ★ {escolhido?.apelido || escolhido?.nome || v.candidatoAssociadoId}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

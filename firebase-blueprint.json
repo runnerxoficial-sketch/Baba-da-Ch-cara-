@@ -308,6 +308,39 @@
         "updatedAt": { "type": "string", "maxLength": 64 },
         "updatedByUid": { "type": "string", "maxLength": 128 }
       }
+    },
+    "RodadaVotacaoDoc": {
+      "title": "RodadaVotacaoDoc",
+      "description": "Round container document at votacoes_rodada/rodada_{N}.",
+      "type": "object",
+      "properties": {
+        "rodadaId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rodada": { "type": "number" },
+        "atualizadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["rodadaId", "rodada", "atualizadoEm"]
+    },
+    "VotoRodadaUnificado": {
+      "title": "VotoRodadaUnificado",
+      "description": "Unified captain, president, or guest ballot stored under votacoes_rodada/{rodadaId}/votos/{votoId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rodadaId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rodada": { "type": "number" },
+        "eleitorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eleitorNome": { "type": "string", "maxLength": 120 },
+        "eleitorTipo": { "type": "string", "enum": ["capitao", "presidente", "convidado"] },
+        "capitaoAssociadoId": { "type": "string", "maxLength": 128 },
+        "timeId": { "type": "string", "maxLength": 128 },
+        "melhorJogadorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "goleiroId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linhaIds": { "type": "array" },
+        "linhaEscalacao": { "type": "array" },
+        "voterUid": { "type": "string", "maxLength": 128 },
+        "enviadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "rodadaId", "rodada", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "melhorJogadorId", "enviadoEm"]
     }
   },
   "firestore": {
@@ -357,7 +390,15 @@
     },
     "/votos_selecao/{votoId}": {
       "schema": { "$ref": "#/entities/VotoSelecao" },
-      "description": "Round selection and Melhor Jogador votes readable only by Direção."
+      "description": "Legacy round selection votes collection."
+    },
+    "/votacoes_rodada/{rodadaId}": {
+      "schema": { "$ref": "#/entities/RodadaVotacaoDoc" },
+      "description": "Round voting metadata container keyed by rodadaId (e.g. rodada_1)."
+    },
+    "/votacoes_rodada/{rodadaId}/votos/{votoId}": {
+      "schema": { "$ref": "#/entities/VotoRodadaUnificado" },
+      "description": "Unified per-round captain, president, and guest votes written directly and read in real time."
     },
     "/votacao_privada/{docId}": {
       "schema": { "$ref": "#/entities/VotacaoPrivadaDocument" },
