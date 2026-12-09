@@ -9,6 +9,7 @@ import {
   UserCheck,
   Users,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { Associado, NivelAcesso, TimeCampeonato } from '../types/club';
 import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
@@ -17,18 +18,22 @@ interface AssociadosTabProps {
   nivelAcesso: NivelAcesso;
   associados: Associado[];
   times: TimeCampeonato[];
+  annualSuspendedIds?: Set<string>;
   onAddAssociado: (novo: Omit<Associado, 'id'>) => void;
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
   onSelectAssociado: (associado: Associado) => void;
+  onOpenBabaRapido?: () => void;
 }
 
 export function AssociadosTab({
   nivelAcesso,
   associados,
   times,
+  annualSuspendedIds,
   onAddAssociado,
   onUpdateAssociado,
   onSelectAssociado,
+  onOpenBabaRapido,
 }: AssociadosTabProps) {
   const [busca, setBusca] = useState('');
   const [filtroTipo, setFiltroTipo] = useState<'todos' | 'oficiais' | 'convidados' | 'pendentes'>(
@@ -233,14 +238,26 @@ export function AssociadosTab({
           </div>
 
           {isDirecao && (
-            <button
-              type="button"
-              onClick={() => setShowAdd(!showAdd)}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{showAdd ? 'Cancelar' : 'Novo Associado / Convidado'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onOpenBabaRapido && (
+                <button
+                  type="button"
+                  onClick={onOpenBabaRapido}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>Importar 4 Times</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAdd(!showAdd)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{showAdd ? 'Cancelar' : 'Novo Associado / Convidado'}</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -400,6 +417,11 @@ export function AssociadosTab({
                   {a.statusClinico === 'afastado_machucado' && (
                     <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
                       Afastado / Machucado
+                    </span>
+                  )}
+                  {annualSuspendedIds?.has(a.id) && (
+                    <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold">
+                      Suspenso
                     </span>
                   )}
                 </div>

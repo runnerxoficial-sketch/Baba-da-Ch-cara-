@@ -37,6 +37,7 @@ import {
   NivelAcesso,
   Pagamento,
   ParticipacaoMensal,
+  ProcessoDisciplinarAnual,
   StatusParticipacaoMensal,
 } from '../types/club';
 import {
@@ -54,7 +55,6 @@ import {
   imprimirPrestacaoContasPDF,
   isFutureDateIso,
 } from '../utils/financeiroHelpers';
-import { isDiretoriaId } from '../utils/phoneAuth';
 
 type FinanceiroSubTab = 'resumo' | 'areceber' | 'entradas' | 'saidas' | 'extrato';
 
@@ -72,6 +72,7 @@ interface FinanceiroTabProps {
   financeiroConfig: FinanceiroConfig;
   financeiroMovimentos: FinanceiroMovimento[];
   financeiroResumoPublico?: FinanceiroResumoPublico;
+  disciplinaProcessos?: ProcessoDisciplinarAnual[];
   onUpdateConfig: (patch: Partial<ConfiguracoesAssociacao>) => void;
   onUpdateCompetencia: (id: string, patch: Partial<CompetenciaMensal>) => void;
   onUpdateParticipacao: (
@@ -83,6 +84,8 @@ interface FinanceiroTabProps {
   onUpdatePagamento: (id: string, patch: Partial<Pagamento>) => void;
   onUpdateFinanceiroConfig: (patch: Partial<FinanceiroConfig>) => void;
   onAddMovimento: (novo: Omit<FinanceiroMovimento, 'id' | 'criadoEm'>) => void;
+  onPayMultaDisciplinar?: (procId: string, forma: FinanceiroFormaPagamento) => void;
+  onResetFinanceiro?: () => Promise<{ ok: boolean; error?: string }>;
   onSelectAssociado: (associado: Associado) => void;
 }
 
@@ -131,6 +134,7 @@ export function FinanceiroTab({
   financeiroConfig,
   financeiroMovimentos,
   financeiroResumoPublico,
+  disciplinaProcessos = [],
   onUpdateConfig,
   onUpdateCompetencia,
   onUpdateParticipacao,
@@ -138,11 +142,17 @@ export function FinanceiroTab({
   onUpdatePagamento,
   onUpdateFinanceiroConfig,
   onAddMovimento,
+  onPayMultaDisciplinar,
+  onResetFinanceiro,
   onSelectAssociado,
 }: FinanceiroTabProps) {
   const [subTab, setSubTab] = useState<FinanceiroSubTab>('resumo');
   const [periodoFiltro, setPeriodoFiltro] = useState<string>('tudo');
   const [copiedPix, setCopiedPix] = useState(false);
+  const [showResetBox, setShowResetBox] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [resettingFin, setResettingFin] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Edição competência & PIX
   const compAtiva = competencias.find((c) => c.ativa) || competencias[0];
@@ -246,11 +256,6 @@ export function FinanceiroTab({
     [associados]
   );
 
-  const diretoriaMembros = useMemo(
-    () => associados.filter((a) => isDiretoriaId(a.id)),
-    [associados]
-  );
-
   const { autoEntradas, aReceber, resumoPublico } = useMemo(
     () =>
       buildAutoEntradasEAreceber({
@@ -259,8 +264,9 @@ export function FinanceiroTab({
         competencias,
         associados,
         campeonatoAtual,
+        disciplinaProcessos,
       }),
-    [pagamentos, participacoesMensais, competencias, associados, campeonatoAtual]
+    [pagamentos, participacoesMensais, competencias, associados, campeonatoAtual, disciplinaProcessos]
   );
 
   // Quando Associado comum acessa e o documento privado não está carregado localmente,
@@ -417,6 +423,11 @@ export function FinanceiroTab({
           (p.status === 'pendente' || p.status === 'atrasado')
       ),
     [pagamentos]
+  );
+
+  const multasAReceber = useMemo(
+    () => aReceber.filter((item) => item.sourceType === 'multa'),
+    [aReceber]
   );
 
   const entradasList = useMemo(
@@ -708,6 +719,23 @@ export function FinanceiroTab({
 
     const mensalidadesPagasPart = minhasParticipacoes.filter((p) => p.status === 'pago');
 
+    const minhasMultasComissao = loggedAssociado
+      ? disciplinaProcessos.filter((proc) => {
+          if (proc.associadoId !== loggedAssociado.id) return false;
+          if (!proc.geraMulta || (proc.valorMulta || 0) <= 0 || proc.statusMulta === 'isento') {
+            return false;
+          }
+          const linkedPagId = proc.pagamentoMultaId || `pag-multa-${proc.id}`;
+          return !meusPagamentosTodos.some((p) => p.id === linkedPagId);
+        })
+      : [];
+    const minhasMultasPendentes = minhasMultasComissao.filter(
+      (proc) => proc.statusMulta === 'pendente'
+    );
+    const minhasMultasPagas = minhasMultasComissao.filter(
+      (proc) => proc.statusMulta === 'pago'
+    );
+
     const showTranspCaixa = Boolean(financeiroResumoPublico?.mostrarCaixaEGastos);
     const showTranspReceb = Boolean(financeiroResumoPublico?.mostrarRecebimentos);
     const showTranspNomes = Boolean(financeiroResumoPublico?.mostrarNomes);
@@ -775,7 +803,7 @@ export function FinanceiroTab({
                 <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                   Minhas cobranças em aberto
                 </h2>
-                {!mensalidadeAtivaEmAberto && meusPendentes.length === 0 ? (
+                {!mensalidadeAtivaEmAberto && meusPendentes.length === 0 && minhasMultasPendentes.length === 0 ? (
                   <p className="text-xs text-emerald-700 dark:text-[#A3E635] py-4">
                     Nenhuma cobrança pendente no momento.
                   </p>
@@ -817,6 +845,24 @@ export function FinanceiroTab({
                         </span>
                       </div>
                     ))}
+                    {minhasMultasPendentes.map((proc) => (
+                      <div
+                        key={proc.id}
+                        className="py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            Multa disciplinar ({proc.origem === 'baba' ? 'Baba' : 'Campeonato'})
+                          </p>
+                          <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                            {formatDataBR(proc.dataIso)} · Decisão da Comissão
+                          </p>
+                        </div>
+                        <span className="font-display text-sm font-extrabold text-amber-600 dark:text-amber-300 tabular-nums">
+                          {formatBRL(proc.valorMulta || 0)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -826,7 +872,7 @@ export function FinanceiroTab({
                 <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                   Meus pagamentos realizados
                 </h2>
-                {meusPagos.length === 0 && mensalidadesPagasPart.length === 0 ? (
+                {meusPagos.length === 0 && mensalidadesPagasPart.length === 0 && minhasMultasPagas.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
                     Nenhum pagamento registrado ainda no seu histórico.
                   </p>
@@ -868,6 +914,27 @@ export function FinanceiroTab({
                         </div>
                         <span className="font-display text-sm font-extrabold text-emerald-600 dark:text-[#A3E635] tabular-nums">
                           {formatBRL(pag.valor)}
+                        </span>
+                      </div>
+                    ))}
+                    {minhasMultasPagas.map((proc) => (
+                      <div
+                        key={proc.id}
+                        className="py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            Multa disciplinar ({formatDataBR(proc.dataIso)})
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Pago{' '}
+                            {proc.dataPagamentoMulta
+                              ? `em ${formatDataBR(proc.dataPagamentoMulta)}`
+                              : ''}
+                          </p>
+                        </div>
+                        <span className="font-display text-sm font-extrabold text-emerald-600 dark:text-[#A3E635] tabular-nums">
+                          {formatBRL(proc.valorMulta || 0)}
                         </span>
                       </div>
                     ))}
@@ -1703,48 +1770,122 @@ export function FinanceiroTab({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
                   <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                    Tesoureiros Autorizados (Controle de Caixa)
+                    Privacidade &amp; Controle de Caixa
                   </h2>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Além da Presidência (Yuri Nogueira), escolha quais integrantes da Diretoria podem lançar entradas, gastos, estornos e gerenciar a lista A receber:
+                <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold">
+                  Por enquanto, somente o Presidente vê o financeiro completo do clube (entradas, saídas, saldo e lista a receber). Associados e demais diretores veem apenas os próprios pagamentos, salvo quando você ativar a transparência acima.
                 </p>
-                <div className="flex flex-wrap gap-2">
-                  {diretoriaMembros.map((m) => {
-                    const isPres = m.id === 'assoc-of-01';
-                    const allowed =
-                      isPres || (configuracoes.tesoureiroIds || []).includes(m.id);
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        disabled={isPres}
-                        onClick={() => {
-                          const current = configuracoes.tesoureiroIds || ['assoc-of-01'];
-                          const next = allowed
-                            ? current.filter((id) => id !== m.id)
-                            : [...current, m.id];
-                          onUpdateConfig({ tesoureiroIds: next });
-                        }}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-80 ${
-                          allowed
-                            ? 'bg-[#A3E635]/20 border-[#A3E635] text-[#65A30D] dark:text-[#A3E635]'
-                            : 'bg-slate-50 dark:bg-[#071716] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+
+                {onResetFinanceiro && (
+                  <div className="pt-3 border-t border-slate-200 dark:border-emerald-900/50 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="font-display text-sm font-bold text-red-600 dark:text-red-300">
+                          Zerar valores do financeiro
+                        </h3>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Limpa saldo inicial, entradas, gastos, mensalidades antigas e desativa transparência pública para começar do zero.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const backup = {
+                              exportadoEm: new Date().toISOString(),
+                              financeiroConfig,
+                              financeiroMovimentos,
+                              pagamentos,
+                              participacoesMensais,
+                            };
+                            const blob = new Blob([JSON.stringify(backup, null, 2)], {
+                              type: 'application/json',
+                            });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `baba-financeiro-backup-${getTodayIsoLocal()}.json`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#112E2B] text-slate-800 dark:text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Baixar cópia (JSON) antes de zerar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowResetBox(!showResetBox);
+                            setResetConfirmText('');
+                            setResetFeedback(null);
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-600 dark:text-red-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Zerar valores do financeiro</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {showResetBox && (
+                      <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/40 space-y-2.5">
+                        <p className="text-xs font-semibold text-red-700 dark:text-red-200">
+                          Atenção: esta ação apaga todas as movimentações financeiras e zera o caixa no Firestore. Baixe a cópia JSON acima se quiser guardar o histórico. Para confirmar, digite <strong>ZERAR</strong> abaixo:
+                        </p>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={resetConfirmText}
+                            onChange={(e) => setResetConfirmText(e.target.value)}
+                            placeholder="Digite ZERAR"
+                            className="flex-1 min-h-[40px] px-3 rounded-xl border border-red-400/50 bg-white dark:bg-[#071716] text-xs font-mono text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={resetConfirmText.trim() !== 'ZERAR' || resettingFin}
+                            onClick={async () => {
+                              setResettingFin(true);
+                              setResetFeedback(null);
+                              const res = await onResetFinanceiro();
+                              setResettingFin(false);
+                              if (res.ok) {
+                                setResetFeedback({ ok: true, msg: 'Financeiro zerado ✔' });
+                                setShowResetBox(false);
+                                setResetConfirmText('');
+                              } else {
+                                setResetFeedback({
+                                  ok: false,
+                                  msg: res.error || 'Erro ao zerar financeiro.',
+                                });
+                              }
+                            }}
+                            className="min-h-[40px] px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold disabled:opacity-50 cursor-pointer"
+                          >
+                            {resettingFin ? 'Zerando...' : 'Confirmar e zerar financeiro'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {resetFeedback && (
+                      <p
+                        className={`text-xs font-bold ${
+                          resetFeedback.ok
+                            ? 'text-[#65A30D] dark:text-[#A3E635]'
+                            : 'text-red-500'
                         }`}
                       >
-                        {allowed && <Check className="w-3.5 h-3.5" />}
-                        <span>
-                          {m.apelido || m.nome}
-                          {isPres ? ' (Presidente)' : ''}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        {resetFeedback.msg}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -1882,6 +2023,51 @@ export function FinanceiroTab({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {/* Multas Disciplinares pendentes (Comissão Disciplinar) */}
+            {multasAReceber.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-red-600 dark:text-red-300">
+                  Multas da Comissão Disciplinar Pendentes ({multasAReceber.length})
+                </h3>
+                <div className="divide-y divide-slate-200 dark:divide-emerald-900/40 border border-red-500/35 rounded-2xl px-3">
+                  {multasAReceber.map((item) => (
+                    <div
+                      key={item.id}
+                      className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          {item.associadoNome} — {item.referencia}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Valor: {formatBRL(item.valor)} · Data: {formatDataBR(item.dataVencimento)}
+                        </p>
+                      </div>
+                      {onPayMultaDisciplinar && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onPayMultaDisciplinar(item.sourceId, 'Pix')}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#A3E635] text-[#071716] text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Confirmar Pix</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onPayMultaDisciplinar(item.sourceId, 'Dinheiro')}
+                            className="min-h-[36px] px-3 rounded-lg bg-slate-200 dark:bg-[#112E2B] text-slate-800 dark:text-white text-xs font-bold cursor-pointer"
+                          >
+                            Dinheiro
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

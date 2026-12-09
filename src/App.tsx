@@ -7,9 +7,11 @@ import {
   Calendar,
   CheckCircle2,
   Download,
+  Flame,
   Home,
   Moon,
   MoreHorizontal,
+  Scale,
   Shield,
   Star,
   Sun,
@@ -26,10 +28,13 @@ import { AssociadosTab } from './components/AssociadosTab';
 import { AssociadoPerfilModal } from './components/AssociadoPerfilModal';
 import { AuthDirecaoModal } from './components/AuthDirecaoModal';
 import { AccessSession, AuthGate } from './components/AuthGate';
+import { BabaRapidoModal } from './components/BabaRapidoModal';
 import { CalendarioTab } from './components/CalendarioTab';
 import { CampeonatoAtual } from './components/CampeonatoAtual';
 import { CampeoesHistoria } from './components/CampeoesHistoria';
+import { CapasDoAnoTab } from './components/CapasDoAnoTab';
 import { DiagnosticoFirebaseModal } from './components/DiagnosticoFirebaseModal';
+import { DisciplinaAnualTab } from './components/DisciplinaAnualTab';
 import { FinanceiroTab } from './components/FinanceiroTab';
 import { HubInicio } from './components/HubInicio';
 import { ImportarCopaFacilModal } from './components/ImportarCopaFacilModal';
@@ -42,7 +47,12 @@ import {
   VotosSelecaoSyncStatus,
 } from './components/VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './components/VotacaoPrazoControls';
-import { gerarTabelaTurnoReturno, INITIAL_STATE } from './data/initialData';
+import {
+  gerarTabelaTurnoReturno,
+  INITIAL_CAPAS_CONFIG,
+  INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
+  INITIAL_STATE,
+} from './data/initialData';
 import { auth, loginDirecaoGoogle, testFirestoreConnection } from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
@@ -57,12 +67,14 @@ import {
   migrateLegacyVotesToUnifiedCollection,
   pushFinanceiroConfigToFirestore,
   pushFinanceiroMovimentoToFirestore,
+  pushBabaRapidoSyncToFirestore,
   pushMemorialHomenagemToFirestore,
   pushMemorialToFirestore,
   pushParticipacaoToFirestore,
   pushPrivateFinanceToFirestore,
   pushPublicStateToFirestore,
   pushVotoCraqueToFirestore,
+  resetFinanceiroInFirestore,
   submitVotoSelecaoToFirestore,
   SubmitVoteFirestoreResult,
   subscribeRealtimeClubData,
@@ -84,12 +96,15 @@ import {
   CampeaoHistorico,
   Campeonato,
   CampeonatoSubTab,
+  CapasConfig,
   ClubStoreState,
   ClubeSubTab,
   CompetenciaMensal,
   ConfiguracoesAssociacao,
   DisciplinaConfig,
+  EventoPontuacao,
   FinanceiroConfig,
+  FinanceiroFormaPagamento,
   FinanceiroMovimento,
   Jogo,
   JogoEvento,
@@ -98,6 +113,7 @@ import {
   NivelAcesso,
   Pagamento,
   ParticipacaoMensal,
+  ProcessoDisciplinarAnual,
   RecopaEdicao,
   RespostaPresenca,
   RevelacaoRodada,
@@ -372,6 +388,26 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
     memorialHomenagens: Array.isArray(parsed.memorialHomenagens)
       ? parsed.memorialHomenagens
       : [],
+    eventosPontuacao: Array.isArray(parsed.eventosPontuacao)
+      ? parsed.eventosPontuacao.map((e) => ({
+          ...e,
+          times: Array.isArray(e.times) ? e.times : [],
+          gols: Array.isArray(e.gols) ? e.gols : [],
+          golsAvulsos: Array.isArray(e.golsAvulsos) ? e.golsAvulsos : [],
+        }))
+      : [],
+    capasConfig:
+      parsed.capasConfig && typeof parsed.capasConfig === 'object'
+        ? { ...INITIAL_CAPAS_CONFIG, ...parsed.capasConfig }
+        : INITIAL_CAPAS_CONFIG,
+    disciplinaProcessos: Array.isArray(parsed.disciplinaProcessos)
+      ? parsed.disciplinaProcessos
+      : [],
+    disciplinaRegulamentoAnual:
+      typeof parsed.disciplinaRegulamentoAnual === 'string' &&
+      parsed.disciplinaRegulamentoAnual.trim()
+        ? parsed.disciplinaRegulamentoAnual
+        : INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
   };
 }
 
@@ -445,6 +481,8 @@ export default function App() {
   const [diagModalOpen, setDiagModalOpen] = useState(false);
   const [copaFacilOpen, setCopaFacilOpen] = useState(false);
   const [copaBackupStore, setCopaBackupStore] = useState<ClubStoreState | null>(null);
+  const [babaRapidoOpen, setBabaRapidoOpen] = useState(false);
+  const [babaRapidoEditingEvent, setBabaRapidoEditingEvent] = useState<EventoPontuacao | null>(null);
   const [iosGuideToast, setIosGuideToast] = useState(false);
   const [votosSelecaoSyncStatus, setVotosSelecaoSyncStatus] = useState<VotosSelecaoSyncStatus>({
     status: 'needs_direcao_auth',
@@ -500,15 +538,8 @@ export default function App() {
     [session, loggedAssociado]
   );
 
-  const isGestorFinanceiro = useMemo(
-    () =>
-      isYuri ||
-      Boolean(
-        loggedAssociado &&
-          (store.configuracoes.tesoureiroIds || ['assoc-of-01']).includes(loggedAssociado.id)
-      ),
-    [isYuri, loggedAssociado, store.configuracoes.tesoureiroIds]
-  );
+  // Acesso completo ao Financeiro restrito estritamente ao Presidente (Yuri)
+  const isGestorFinanceiro = isYuri;
 
   const nivelAcesso: NivelAcesso = isDiretoriaAtiva
     ? 'direcao'
@@ -781,8 +812,7 @@ export default function App() {
               }
             }
           }
-        const manterFinanceiroPrivado =
-            isFirebaseAdminRef.current || isGestorFinanceiroRef.current;
+        const manterFinanceiroPrivado = isGestorFinanceiroRef.current;
           const isDirecaoPriv = isFirebaseAdminRef.current;
           const safePayload = { ...payload } as Partial<ClubStoreState>;
           delete safePayload.eleitoresTokens;
@@ -877,6 +907,9 @@ export default function App() {
       },
       onFinanceiroMovimentos: (movs) => {
         setStore((prev) => {
+          if (getOfflineQueueCount() === 0) {
+            return { ...prev, financeiroMovimentos: movs };
+          }
           const prevMap = new Map((prev.financeiroMovimentos || []).map((m) => [m.id, m]));
           const merged = movs.map((m) => {
             const local = prevMap.get(m.id);
@@ -1007,6 +1040,62 @@ export default function App() {
       });
     },
     [syncStoreToCloud]
+  );
+
+  const openBabaRapido = useCallback((editEvento?: EventoPontuacao) => {
+    setBabaRapidoEditingEvent(editEvento ?? null);
+    setBabaRapidoOpen(true);
+  }, []);
+
+  const handleSaveBabaRapido = useCallback(
+    async ({
+      evento,
+      novosAssociados,
+    }: {
+      evento: EventoPontuacao;
+      novosAssociados: Associado[];
+    }): Promise<{ ok: boolean; queued?: boolean; error?: string }> => {
+      if (!isYuri) {
+        return {
+          ok: false,
+          error: 'Somente o Presidente (Yuri) pode salvar eventos de Baba/Quadrangular.',
+        };
+      }
+      const prev = storeRef.current;
+      const existingIds = new Set(prev.associados.map((a) => a.id));
+      const uniqueNovos = novosAssociados.filter((a) => !existingIds.has(a.id));
+      const nextAssociados = [...uniqueNovos, ...prev.associados];
+      const existingEvents = prev.eventosPontuacao || [];
+      const hasEvent = existingEvents.some((ev) => ev.id === evento.id);
+      const nextEventosPontuacao = hasEvent
+        ? existingEvents.map((ev) => (ev.id === evento.id ? evento : ev))
+        : [evento, ...existingEvents];
+
+      const nextStore: ClubStoreState = {
+        ...prev,
+        associados: nextAssociados,
+        eventosPontuacao: nextEventosPontuacao,
+      };
+      storeRef.current = nextStore;
+      setStore(nextStore);
+
+      setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
+      const syncResult = await pushBabaRapidoSyncToFirestore(
+        nextStore,
+        uniqueNovos.length > 0
+      );
+      setPendingQueueCount(getOfflineQueueCount());
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+      } else if (syncResult.ok) {
+        setSyncStatus('live');
+        setLastUpdatedLabel('agora');
+      } else {
+        setSyncStatus('offline');
+      }
+      return syncResult;
+    },
+    [isYuri]
   );
 
   // Sincroniza URL ?aoVivo=<jogoId> ao abrir/fechar súmula
@@ -1238,9 +1327,48 @@ export default function App() {
     [store.associados, store.jogos, store.eventos, store.disciplinaConfig]
   );
 
+  const annualSuspendedPlayers = useMemo(() => {
+    const assocMap = new Map(store.associados.map((a) => [a.id, a]));
+    const byPlayer = new Map<
+      string,
+      { associado: Associado; suspensaoBabas: number; motivo: string }
+    >();
+    for (const proc of store.disciplinaProcessos || []) {
+      if (
+        proc.suspensaoStatus !== 'pendente' ||
+        proc.suspensaoBabas <= 0 ||
+        proc.status === 'absolvido'
+      ) {
+        continue;
+      }
+      const assoc = assocMap.get(proc.associadoId);
+      if (!assoc) continue;
+      const existing = byPlayer.get(assoc.id);
+      if (existing) {
+        existing.suspensaoBabas += proc.suspensaoBabas;
+      } else {
+        byPlayer.set(assoc.id, {
+          associado: assoc,
+          suspensaoBabas: proc.suspensaoBabas,
+          motivo: proc.decisaoComissao || proc.descricao,
+        });
+      }
+    }
+    return Array.from(byPlayer.values());
+  }, [store.disciplinaProcessos, store.associados]);
+
+  const annualSuspendedIds = useMemo(
+    () => new Set(annualSuspendedPlayers.map((s) => s.associado.id)),
+    [annualSuspendedPlayers]
+  );
+
   const suspensosIds = useMemo(
-    () => new Set(disciplina.suspensos.map((s) => s.associado.id)),
-    [disciplina.suspensos]
+    () =>
+      new Set([
+        ...disciplina.suspensos.map((s) => s.associado.id),
+        ...annualSuspendedIds,
+      ]),
+    [disciplina.suspensos, annualSuspendedIds]
   );
 
   // Contagem de títulos "Melhor da Rodada" acumulados (rodadas reveladas ou encerradas com votos)
@@ -1448,21 +1576,57 @@ export default function App() {
   };
 
   const handleAddEvento = (novo: Omit<JogoEvento, 'id' | 'criadoEm'>) => {
+    const nowIso = new Date().toISOString();
     const evento: JogoEvento = {
       ...novo,
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      criadoEm: new Date().toISOString(),
+      criadoEm: nowIso,
     };
-    commitStore((prev) => ({
-      ...prev,
-      eventos: [...prev.eventos, evento],
-    }));
+    commitStore((prev) => {
+      let nextProcessos = prev.disciplinaProcessos || [];
+      if (evento.tipo === 'vermelho') {
+        const jogo = prev.jogos.find((j) => j.id === evento.jogoId);
+        const dataIso =
+          jogo?.dataIso && /^\d{4}-\d{2}-\d{2}/.test(jogo.dataIso)
+            ? jogo.dataIso.slice(0, 10)
+            : getTodayIsoLocal();
+        const ano = Number(dataIso.slice(0, 4)) || new Date().getFullYear();
+        const suspPadrao = prev.disciplinaConfig?.jogosSuspensaoVermelho || 1;
+        const autoProc: ProcessoDisciplinarAnual = {
+          id: `proc-${evento.id}`,
+          ano,
+          dataIso,
+          associadoId: evento.associadoId,
+          origem: 'campeonato',
+          jogoId: evento.jogoId,
+          eventoId: evento.id,
+          tipoOcorrencia: 'cartao_vermelho',
+          descricao:
+            evento.observacao ||
+            `Cartão vermelho registrado na súmula (${jogo ? `${jogo.rodada}ª Rodada` : 'Campeonato'}).`,
+          status: 'aguardando_comissao',
+          suspensaoBabas: suspPadrao,
+          suspensaoStatus: 'pendente',
+          geraMulta: false,
+          criadoEm: nowIso,
+        };
+        nextProcessos = [autoProc, ...nextProcessos];
+      }
+      return {
+        ...prev,
+        eventos: [...prev.eventos, evento],
+        disciplinaProcessos: nextProcessos,
+      };
+    });
   };
 
   const handleDeleteEvento = (eventoId: string) => {
     commitStore((prev) => ({
       ...prev,
       eventos: prev.eventos.filter((e) => e.id !== eventoId),
+      disciplinaProcessos: (prev.disciplinaProcessos || []).filter(
+        (p) => !(p.eventoId === eventoId && p.status === 'aguardando_comissao')
+      ),
     }));
   };
 
@@ -1471,9 +1635,15 @@ export default function App() {
       const idx = [...prev.eventos].reverse().findIndex((e) => e.jogoId === jogoId);
       if (idx === -1) return prev;
       const realIdx = prev.eventos.length - 1 - idx;
+      const removed = prev.eventos[realIdx];
       return {
         ...prev,
         eventos: prev.eventos.filter((_, i) => i !== realIdx),
+        disciplinaProcessos: removed
+          ? (prev.disciplinaProcessos || []).filter(
+              (p) => !(p.eventoId === removed.id && p.status === 'aguardando_comissao')
+            )
+          : prev.disciplinaProcessos,
       };
     });
   };
@@ -1975,6 +2145,193 @@ export default function App() {
       financeiroMovimentos: [record, ...(prev.financeiroMovimentos || [])],
     }));
     void pushFinanceiroMovimentoToFirestore(record);
+  };
+
+  const syncLinkedMultaPagamento = (
+    pagamentos: Pagamento[],
+    proc: ProcessoDisciplinarAnual
+  ): Pagamento[] => {
+    const targetId = proc.pagamentoMultaId || `pag-multa-${proc.id}`;
+    const filtered = pagamentos.filter((p) => p.id !== targetId);
+    if (!proc.geraMulta || (proc.valorMulta || 0) <= 0 || proc.statusMulta === 'isento') {
+      return filtered;
+    }
+    const isPaid = proc.statusMulta === 'pago';
+    const pag: Pagamento = {
+      id: targetId,
+      associadoId: proc.associadoId,
+      tipo: 'multa_disciplinar',
+      referencia: `Multa disciplinar (${proc.origem === 'baba' ? 'Baba de Sábado' : 'Campeonato'})`,
+      valor: Number((proc.valorMulta || 0).toFixed(2)),
+      status: isPaid ? 'pago' : 'pendente',
+      dataVencimento: proc.dataIso || getTodayIsoLocal(),
+      dataPagamento: isPaid ? proc.dataPagamentoMulta || getTodayIsoLocal() : null,
+      formaPagamento: proc.formaPagamentoMulta || 'Pix',
+    };
+    return [pag, ...filtered];
+  };
+
+  const handleAddProcessoDisciplinar = (
+    novo: Omit<ProcessoDisciplinarAnual, 'id' | 'criadoEm'>
+  ) => {
+    if (!isDiretoriaAtiva) return;
+    const id = `proc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const hasMulta = Boolean(novo.geraMulta && (novo.valorMulta || 0) > 0);
+    const created: ProcessoDisciplinarAnual = {
+      ...novo,
+      id,
+      criadoEm: new Date().toISOString(),
+      ...(hasMulta ? { pagamentoMultaId: `pag-multa-${id}` } : {}),
+    };
+    commitStore(
+      (prev) => ({
+        ...prev,
+        disciplinaProcessos: [created, ...(prev.disciplinaProcessos || [])],
+        pagamentos: isYuri
+          ? syncLinkedMultaPagamento(prev.pagamentos, created)
+          : prev.pagamentos,
+      }),
+      Boolean(hasMulta && isYuri)
+    );
+  };
+
+  const handleUpdateProcessoDisciplinar = (
+    id: string,
+    patch: Partial<ProcessoDisciplinarAnual>
+  ) => {
+    if (!isDiretoriaAtiva) return;
+    commitStore(
+      (prev) => {
+        const list = prev.disciplinaProcessos || [];
+        let updatedTarget: ProcessoDisciplinarAnual | null = null;
+        const nextList = list.map((p) => {
+          if (p.id !== id) return p;
+          const merged: ProcessoDisciplinarAnual = { ...p, ...patch };
+          if (merged.geraMulta && (merged.valorMulta || 0) > 0 && !merged.pagamentoMultaId) {
+            merged.pagamentoMultaId = `pag-multa-${merged.id}`;
+          }
+          updatedTarget = merged;
+          return merged;
+        });
+        return {
+          ...prev,
+          disciplinaProcessos: nextList,
+          pagamentos:
+            updatedTarget && isYuri
+              ? syncLinkedMultaPagamento(prev.pagamentos, updatedTarget)
+              : prev.pagamentos,
+        };
+      },
+      isYuri
+    );
+  };
+
+  const handleDeleteProcessoDisciplinar = (id: string) => {
+    if (!isDiretoriaAtiva) return;
+    commitStore(
+      (prev) => {
+        const target = (prev.disciplinaProcessos || []).find((p) => p.id === id);
+        const linkedPagId = target?.pagamentoMultaId || `pag-multa-${id}`;
+        return {
+          ...prev,
+          disciplinaProcessos: (prev.disciplinaProcessos || []).filter((p) => p.id !== id),
+          pagamentos: isYuri
+            ? prev.pagamentos.filter((p) => p.id !== linkedPagId)
+            : prev.pagamentos,
+        };
+      },
+      isYuri
+    );
+  };
+
+  const handlePayMultaDisciplinar = (
+    procId: string,
+    forma: FinanceiroFormaPagamento
+  ) => {
+    if (!isDiretoriaAtiva) return;
+    const today = getTodayIsoLocal();
+    commitStore(
+      (prev) => {
+        let updatedTarget: ProcessoDisciplinarAnual | null = null;
+        const nextList = (prev.disciplinaProcessos || []).map((p) => {
+          if (p.id !== procId) return p;
+          const nextStatus =
+            p.suspensaoStatus !== 'pendente' ? ('cumprido' as const) : p.status;
+          updatedTarget = {
+            ...p,
+            status: nextStatus,
+            statusMulta: 'pago',
+            dataPagamentoMulta: today,
+            formaPagamentoMulta: forma,
+            pagamentoMultaId: p.pagamentoMultaId || `pag-multa-${p.id}`,
+          };
+          return updatedTarget;
+        });
+        return {
+          ...prev,
+          disciplinaProcessos: nextList,
+          pagamentos:
+            updatedTarget && isYuri
+              ? syncLinkedMultaPagamento(prev.pagamentos, updatedTarget)
+              : prev.pagamentos,
+        };
+      },
+      isYuri
+    );
+  };
+
+  const handleResetFinanceiro = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!isYuri) {
+      return { ok: false, error: 'Somente o Presidente pode zerar o financeiro.' };
+    }
+    const cleanConfig: FinanceiroConfig = {
+      ...INITIAL_STATE.financeiroConfig,
+      categoriasSaida:
+        store.financeiroConfig.categoriasSaida?.length > 0
+          ? store.financeiroConfig.categoriasSaida
+          : INITIAL_STATE.financeiroConfig.categoriasSaida,
+      saldoInicial: 0,
+      saldoInicialData: getTodayIsoLocal(),
+      mostrarCaixaEGastos: false,
+      mostrarRecebimentos: false,
+      mostrarNomes: false,
+      atualizadoPor:
+        loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente,
+      atualizadoEm: new Date().toISOString(),
+    };
+    const compId = competenciaAtiva?.id || store.competencias[0]?.id || 'comp-2026-12';
+    const resetParticipacoes: ParticipacaoMensal[] = store.associados
+      .filter((a) => a.ehAssociadoOficial)
+      .map((a) => ({
+        id: `part_${compId}_${a.id}`,
+        competenciaId: compId,
+        associadoId: a.id,
+        status: 'pendente' as const,
+        dataAviso: null,
+        dataPagamento: null,
+      }));
+
+    const nextStore: ClubStoreState = {
+      ...storeRef.current,
+      pagamentos: [],
+      participacoesMensais: resetParticipacoes,
+      financeiroMovimentos: [],
+      financeiroConfig: cleanConfig,
+      financeiroResumoPublico: undefined,
+    };
+
+    const res = await resetFinanceiroInFirestore({
+      nextConfig: cleanConfig,
+      resetParticipacoes,
+      nextStateForPrivate: nextStore,
+    });
+    if (!res.ok) {
+      return res;
+    }
+
+    setStore(nextStore);
+    await pushPublicStateToFirestore(nextStore);
+    return { ok: true };
   };
 
   const handleUpdateMemorial = (patch: Partial<MemorialData>) => {
@@ -2499,6 +2856,13 @@ export default function App() {
                     setClubeSubTab('associados');
                     setActiveTab('clube');
                   }}
+                  onNavigateClubeCapas={() => {
+                    setClubeSubTab('capas');
+                    setActiveTab('clube');
+                  }}
+                  onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
+                  eventosPontuacao={store.eventosPontuacao || []}
+                  capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
                   onApproveAssociado={(id: string) =>
                     commitStore(
                       (prev) => ({
@@ -2521,6 +2885,11 @@ export default function App() {
                   }
                   onOpenSumula={openSumula}
                   onSelectAssociado={setSelectedAssociado}
+                  annualSuspendedPlayers={annualSuspendedPlayers}
+                  onOpenDisciplinaAnual={() => {
+                    setClubeSubTab('disciplina');
+                    setActiveTab('clube');
+                  }}
                 />
               )}
 
@@ -2592,6 +2961,15 @@ export default function App() {
                   onHideRevealRodada={handleHideRevealRodada}
                   onSelectAssociado={setSelectedAssociado}
                   onOpenCopaFacil={isDiretoriaAtiva ? () => setCopaFacilOpen(true) : undefined}
+                  onOpenCapasDoAno={() => {
+                    setClubeSubTab('capas');
+                    setActiveTab('clube');
+                  }}
+                  onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
+                  onOpenDisciplinaAnual={() => {
+                    setClubeSubTab('disciplina');
+                    setActiveTab('clube');
+                  }}
                 />
               )}
 
@@ -2602,6 +2980,7 @@ export default function App() {
                   associados={store.associados}
                   calendarioPresencas={store.calendarioPresencas || []}
                   presencaPrazos={store.presencaPrazos || {}}
+                  annualSuspendedPlayers={annualSuspendedPlayers}
                   onUpdatePresencaPrazo={(dataIso: string, next: VotacaoPrazoConfig) =>
                     commitStore((prev) => ({
                       ...prev,
@@ -2655,6 +3034,7 @@ export default function App() {
                   }
                   financeiroMovimentos={isGestorFinanceiro ? store.financeiroMovimentos : []}
                   financeiroResumoPublico={store.financeiroResumoPublico}
+                  disciplinaProcessos={store.disciplinaProcessos || []}
                   onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) =>
                     commitStore((prev) => ({
                       ...prev,
@@ -2692,6 +3072,8 @@ export default function App() {
                   }
                   onUpdateFinanceiroConfig={handleUpdateFinanceiroConfig}
                   onAddMovimento={handleAddFinanceiroMovimento}
+                  onPayMultaDisciplinar={isYuri ? handlePayMultaDisciplinar : undefined}
+                  onResetFinanceiro={isYuri ? handleResetFinanceiro : undefined}
                   onSelectAssociado={setSelectedAssociado}
                 />
               )}
@@ -2738,6 +3120,8 @@ export default function App() {
                           icon: Users,
                         },
                         { id: 'campeoes', label: 'Campeões & RECOPA', icon: Trophy },
+                        { id: 'capas', label: 'Capas do ano', icon: Flame },
+                        { id: 'disciplina', label: 'Disciplina Anual', icon: Scale },
                         { id: 'historia', label: 'História & Config', icon: Award },
                         { id: 'memorial', label: 'Memorial Bolt', icon: Star },
                       ] as const
@@ -2769,6 +3153,7 @@ export default function App() {
                       nivelAcesso={nivelAcesso}
                       associados={store.associados}
                       times={store.times}
+                      annualSuspendedIds={annualSuspendedIds}
                       onAddAssociado={(novo: Omit<Associado, 'id'>) =>
                         commitStore(
                           (prev) => ({
@@ -2792,6 +3177,63 @@ export default function App() {
                           true
                         )
                       }
+                      onSelectAssociado={setSelectedAssociado}
+                      onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
+                    />
+                  )}
+
+                  {clubeSubTab === 'capas' && (
+                    <CapasDoAnoTab
+                      isYuri={isYuri}
+                      associados={store.associados}
+                      eventosPontuacao={store.eventosPontuacao || []}
+                      capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
+                      campeonatoAtual={store.campeonatoAtual}
+                      jogos={store.jogos}
+                      eventos={store.eventos}
+                      sumulas={store.sumulas}
+                      golsLegacy={store.gols}
+                      campeoesHistoricos={store.campeoesHistoricos}
+                      calendarioPresencas={store.calendarioPresencas || []}
+                      onOpenBabaRapido={isYuri ? (ev) => openBabaRapido(ev) : undefined}
+                      onSaveCapasConfig={(next: CapasConfig) => {
+                        if (!isYuri) return;
+                        commitStore((prev) => ({
+                          ...prev,
+                          capasConfig: next,
+                        }));
+                      }}
+                      onSaveEventosPontuacao={(next: EventoPontuacao[]) => {
+                        if (!isYuri) return;
+                        commitStore((prev) => ({
+                          ...prev,
+                          eventosPontuacao: next,
+                        }));
+                      }}
+                    />
+                  )}
+
+                  {clubeSubTab === 'disciplina' && (
+                    <DisciplinaAnualTab
+                      nivelAcesso={nivelAcesso}
+                      loggedAssociado={loggedAssociado}
+                      associados={store.associados}
+                      calendario={store.calendario}
+                      processos={store.disciplinaProcessos || []}
+                      regulamentoAnual={
+                        store.disciplinaRegulamentoAnual || INITIAL_DISCIPLINA_REGULAMENTO_ANUAL
+                      }
+                      onUpdateRegulamento={(texto: string) => {
+                        if (!isDiretoriaAtiva) return;
+                        commitStore((prev) => ({
+                          ...prev,
+                          disciplinaRegulamentoAnual: texto,
+                        }));
+                      }}
+                      onAddProcesso={handleAddProcessoDisciplinar}
+                      onUpdateProcesso={handleUpdateProcessoDisciplinar}
+                      onDeleteProcesso={handleDeleteProcessoDisciplinar}
+                      onPayMulta={handlePayMultaDisciplinar}
                       onSelectAssociado={setSelectedAssociado}
                     />
                   )}
@@ -2978,6 +3420,7 @@ export default function App() {
         currentUserId={loggedAssociado?.id}
         campeonatoAtualRotulo={`${store.campeonatoAtual.rotuloEdicao} (${store.campeonatoAtual.tema})`}
         campeoesHistoricos={store.campeoesHistoricos}
+        disciplinaProcessos={store.disciplinaProcessos || []}
         onUpdateAssociado={(id, patch) =>
           commitStore(
             (prev) => ({
@@ -3042,8 +3485,22 @@ export default function App() {
             : undefined
         }
         onOpenCopaFacil={isDiretoriaAtiva ? () => setCopaFacilOpen(true) : undefined}
+        onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
         onTriggerPWAInstall={handleTriggerPWA}
         pwaInstalled={pwaInstalled}
+      />
+
+      <BabaRapidoModal
+        open={babaRapidoOpen}
+        onClose={() => {
+          setBabaRapidoOpen(false);
+          setBabaRapidoEditingEvent(null);
+        }}
+        isYuri={isYuri}
+        associados={store.associados}
+        capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
+        initialEvent={babaRapidoEditingEvent}
+        onSaveDay={handleSaveBabaRapido}
       />
 
       <DiagnosticoFirebaseModal

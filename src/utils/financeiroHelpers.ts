@@ -8,11 +8,12 @@ import {
   FinanceiroResumoPublico,
   Pagamento,
   ParticipacaoMensal,
+  ProcessoDisciplinarAnual,
 } from '../types/club';
 
 export interface AutoEntradaAssociado {
   id: string;
-  sourceType: 'pagamento' | 'participacao';
+  sourceType: 'pagamento' | 'participacao' | 'multa';
   sourceId: string;
   tipo: 'entrada';
   valor: number;
@@ -28,11 +29,11 @@ export interface AutoEntradaAssociado {
 
 export interface AReceberItem {
   id: string;
-  sourceType: 'pagamento' | 'participacao';
+  sourceType: 'pagamento' | 'participacao' | 'multa';
   sourceId: string;
   associadoId: string;
   associadoNome: string;
-  tipo: 'mensalidade' | 'inscricao_campeonato' | 'taxa_extra';
+  tipo: 'mensalidade' | 'inscricao_campeonato' | 'taxa_extra' | 'multa_disciplinar';
   referencia: string;
   valor: number;
   status: 'pendente' | 'atrasado';
@@ -135,12 +136,20 @@ export function buildAutoEntradasEAreceber(params: {
   competencias: CompetenciaMensal[];
   associados: Associado[];
   campeonatoAtual: Campeonato;
+  disciplinaProcessos?: ProcessoDisciplinarAnual[];
 }): {
   autoEntradas: AutoEntradaAssociado[];
   aReceber: AReceberItem[];
   resumoPublico: FinanceiroResumoPublico;
 } {
-  const { pagamentos, participacoesMensais, competencias, associados, campeonatoAtual } = params;
+  const {
+    pagamentos,
+    participacoesMensais,
+    competencias,
+    associados,
+    campeonatoAtual,
+    disciplinaProcessos = [],
+  } = params;
   const assocMap = new Map(associados.map((a) => [a.id, a]));
   const compMap = new Map(competencias.map((c) => [c.id, c]));
   const today = getTodayIsoLocal();
@@ -148,8 +157,10 @@ export function buildAutoEntradasEAreceber(params: {
   const autoEntradas: AutoEntradaAssociado[] = [];
   const aReceber: AReceberItem[] = [];
   const seenMensalidadeKeys = new Set<string>();
+  const seenPagamentoIds = new Set<string>();
 
   for (const pag of pagamentos) {
+    seenPagamentoIds.add(pag.id);
     const assoc = assocMap.get(pag.associadoId);
     const assocNome = assoc?.nome || 'Associado';
     if (pag.tipo === 'mensalidade' && pag.competenciaId) {
@@ -162,6 +173,8 @@ export function buildAutoEntradasEAreceber(params: {
           ? 'Mensalidade'
           : pag.tipo === 'inscricao_campeonato'
           ? 'Inscrição do campeonato'
+          : pag.tipo === 'multa_disciplinar'
+          ? 'Multa disciplinar'
           : 'Taxa extra';
       const campId =
         pag.campeonatoId ||
@@ -270,6 +283,47 @@ export function buildAutoEntradasEAreceber(params: {
         status: 'pendente',
         dataVencimento: today,
         competenciaId: compAtiva.id,
+      });
+    }
+  }
+
+  // Multas da Comissão Disciplinar (sem duplicar registros já lançados em pagamentos)
+  for (const proc of disciplinaProcessos) {
+    if (!proc.geraMulta || !proc.valorMulta || proc.valorMulta <= 0) continue;
+    if (proc.status === 'absolvido' || proc.statusMulta === 'isento') continue;
+    const expectedPagId = proc.pagamentoMultaId || `pag-multa-${proc.id}`;
+    if (seenPagamentoIds.has(expectedPagId)) continue;
+
+    const assoc = assocMap.get(proc.associadoId);
+    const assocNome = assoc?.apelido || assoc?.nome || 'Atleta';
+    const refLabel = `Multa disciplinar (${formatDataBR(proc.dataIso)})`;
+
+    if (proc.statusMulta === 'pago') {
+      autoEntradas.push({
+        id: `auto_multa_${proc.id}`,
+        sourceType: 'multa',
+        sourceId: proc.id,
+        tipo: 'entrada',
+        valor: proc.valorMulta,
+        data: normalizeIsoDate(proc.dataPagamentoMulta || proc.dataIso, today),
+        categoria: 'Multa disciplinar',
+        descricao: refLabel,
+        formaPagamento: normalizeForma(proc.formaPagamentoMulta),
+        associadoId: proc.associadoId,
+        associadoNome: assocNome,
+      });
+    } else {
+      aReceber.push({
+        id: `rec_multa_${proc.id}`,
+        sourceType: 'multa',
+        sourceId: proc.id,
+        associadoId: proc.associadoId,
+        associadoNome: assocNome,
+        tipo: 'multa_disciplinar',
+        referencia: refLabel,
+        valor: proc.valorMulta,
+        status: proc.dataIso < today ? 'atrasado' : 'pendente',
+        dataVencimento: normalizeIsoDate(proc.dataIso, today),
       });
     }
   }

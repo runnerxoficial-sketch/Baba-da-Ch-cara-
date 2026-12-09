@@ -1577,6 +1577,12 @@ export function SumulaModal({
               </div>
             )}
 
+            {eventoTipoPicker === 'vermelho' && (
+              <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-200">
+                Cartão vermelho registra automaticamente uma ocorrência em <strong>Clube → Disciplina Anual</strong> para julgamento e eventual multa pela Comissão Disciplinar.
+              </div>
+            )}
+
             <div className="flex items-end gap-3">
               <div className="w-28">
                 <label className="block text-xs font-semibold text-slate-300 mb-1">

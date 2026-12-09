@@ -2,11 +2,13 @@ import {
   Associado,
   CampeaoElencoItem,
   CampeaoHistorico,
+  CapasConfig,
   ClubStoreState,
   ElencoJogador,
   FinanceiroConfig,
   Jogo,
   MemorialData,
+  Pagamento,
   RecopaEdicao,
   TimeCampeonato,
 } from '../types/club';
@@ -609,46 +611,16 @@ export function gerarTabelaTurnoReturno(times: TimeCampeonato[], campeonatoId: s
   return jogos;
 }
 
-const INITIAL_PARTICIPACOES = INITIAL_ASSOCIADOS.filter((a) => a.ehAssociadoOficial).map((a, idx) => ({
+const INITIAL_PARTICIPACOES = INITIAL_ASSOCIADOS.filter((a) => a.ehAssociadoOficial).map((a) => ({
   id: `part-dez-${a.id}`,
   competenciaId: COMP_DEZ_2026_ID,
   associadoId: a.id,
-  status: (idx < 14 ? 'pago' : idx === 16 || idx === 22 ? 'desistiu_mes' : 'pendente') as
-    | 'pago'
-    | 'pendente'
-    | 'desistiu_mes',
-  motivoDesistencia:
-    idx === 16
-      ? 'Viagem em família neste mês'
-      : idx === 22
-      ? 'Recuperação física'
-      : undefined,
-  dataAviso: idx === 16 || idx === 22 ? '2026-12-01' : null,
-  dataPagamento: idx < 14 ? '2026-12-02' : null,
-  formaPagamento: idx < 14 ? 'Pix' : undefined,
+  status: 'pendente' as const,
+  dataAviso: null,
+  dataPagamento: null,
 }));
 
-const INITIAL_PAGAMENTOS = INITIAL_ASSOCIADOS.filter((a) => a.ehAssociadoOficial)
-  .slice(0, 20)
-  .map((a, idx) => ({
-    id: `pag-${idx + 1}`,
-    associadoId: a.id,
-    campeonatoId: CAMP_ID,
-    competenciaId: COMP_DEZ_2026_ID,
-    tipo: (idx % 4 === 0 ? 'inscricao_campeonato' : 'mensalidade') as
-      | 'inscricao_campeonato'
-      | 'mensalidade',
-    referencia:
-      idx % 4 === 0 ? 'Inscrição · 12º Campeonato' : 'Mensalidade Dezembro/2026',
-    valor: idx % 4 === 0 ? 120 : 80,
-    status: (idx < 13 ? 'pago' : idx < 17 ? 'pendente' : 'atrasado') as
-      | 'pago'
-      | 'pendente'
-      | 'atrasado',
-    dataVencimento: '2026-12-05',
-    dataPagamento: idx < 13 ? '2026-12-02' : null,
-    formaPagamento: idx < 13 ? 'Pix' : undefined,
-  }));
+const INITIAL_PAGAMENTOS: Pagamento[] = [];
 
 function makeElencoItem(
   idSuffix: string,
@@ -978,6 +950,21 @@ export const INITIAL_FINANCEIRO_CONFIG: FinanceiroConfig = {
   atualizadoEm: '2026-12-01T00:00:00.000Z',
 };
 
+export const INITIAL_CAPAS_CONFIG: CapasConfig = {
+  baba: 1,
+  quadrangularCampeao: 2,
+  campeonatoCampeao: 5,
+  campeonatoVice: 3,
+};
+
+export const INITIAL_DISCIPLINA_REGULAMENTO_ANUAL = [
+  '1. A Comissão Disciplinar analisa ocorrências de todo o ano civil — incluindo Babas de sábado, quadrangulares e campeonatos oficiais.',
+  '2. Cartão vermelho em súmula gera registro automático para avaliação da Comissão (mínimo de 1 Baba/jogo de suspensão, podendo ser ampliado conforme gravidade).',
+  '3. Faltas graves, desrespeito ao árbitro, agressões ou conduta antidesportiva podem resultar em suspensão de Babas e multa disciplinar.',
+  '4. Multas aplicadas pela Comissão passam a constar automaticamente no Financeiro do atleta e no controle "A receber" da Presidência.',
+  '5. Jogadores com suspensão pendente ficam sinalizados na lista de Associados, na aba Início e na Súmula até o cumprimento integral.',
+].join('\n');
+
 export const INITIAL_MEMORIAL: MemorialData = {
   titulo: 'Vinícius Moreira de Souza · Bolt',
   apelido: 'Bolt',
@@ -1178,4 +1165,8 @@ export const INITIAL_STATE: ClubStoreState = {
   financeiroMovimentos: [],
   memorial: INITIAL_MEMORIAL,
   memorialHomenagens: [],
+  eventosPontuacao: [],
+  capasConfig: INITIAL_CAPAS_CONFIG,
+  disciplinaProcessos: [],
+  disciplinaRegulamentoAnual: INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
 };

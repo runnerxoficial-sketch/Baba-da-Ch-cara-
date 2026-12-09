@@ -8,9 +8,16 @@ export type CampeonatoSubTab =
   | 'elencos'
   | 'votacao'
   | 'disciplina'
-  | 'selecao';
+  | 'selecao'
+  | 'selecaoCampeonato';
 
-export type ClubeSubTab = 'associados' | 'campeoes' | 'historia' | 'memorial';
+export type ClubeSubTab =
+  | 'associados'
+  | 'campeoes'
+  | 'historia'
+  | 'memorial'
+  | 'capas'
+  | 'disciplina';
 
 export type SyncStatus = 'live' | 'syncing' | 'offline';
 
@@ -331,7 +338,7 @@ export interface Pagamento {
   associadoId: string;
   campeonatoId?: string;
   competenciaId?: string;
-  tipo: 'mensalidade' | 'inscricao_campeonato' | 'taxa_extra';
+  tipo: 'mensalidade' | 'inscricao_campeonato' | 'taxa_extra' | 'multa_disciplinar';
   referencia: string;
   valor: number;
   status: 'pago' | 'pendente' | 'atrasado' | 'isento';
@@ -561,6 +568,94 @@ export interface ClassificacaoImportadaItem {
   golsContra: number;
 }
 
+export interface EventoPontuacaoAvulso {
+  id: string;
+  nome: string;
+  posicao?: string;
+}
+
+export interface EventoPontuacaoTime {
+  id: string;
+  nome: string;
+  jogadorIds: string[];
+  avulsos?: EventoPontuacaoAvulso[];
+  posicoesPorJogador?: Record<string, string>;
+}
+
+export interface EventoPontuacaoGolItem {
+  jogadorId: string;
+  quantidade: number;
+}
+
+export interface EventoPontuacaoGolAvulsoItem {
+  avulsoId: string;
+  nome: string;
+  quantidade: number;
+}
+
+export interface EventoPontuacao {
+  id: string;
+  data: string; // YYYY-MM-DD
+  tipo: 'baba' | 'quadrangular' | 'campeonato';
+  titulo: string;
+  times: EventoPontuacaoTime[];
+  campeaoTimeId: string;
+  viceTimeId?: string;
+  pontosCustomCampeao?: number;
+  gols?: EventoPontuacaoGolItem[];
+  golsAvulsos?: EventoPontuacaoGolAvulsoItem[];
+  observacoes?: string;
+  campeaoHistoricoId?: string;
+}
+
+export interface CapasConfig {
+  baba: number;
+  quadrangularCampeao: number;
+  campeonatoCampeao: number;
+  campeonatoVice: number;
+}
+
+export type TipoOcorrenciaDisciplinar =
+  | 'cartao_vermelho'
+  | 'falta_grave'
+  | 'desrespeito_arbitro'
+  | 'conduta_antidesportiva'
+  | 'outro';
+
+export type StatusProcessoDisciplinar =
+  | 'aguardando_comissao'
+  | 'em_analise'
+  | 'decidido'
+  | 'cumprido'
+  | 'absolvido';
+
+export type StatusMultaDisciplinar = 'pendente' | 'pago' | 'isento';
+
+export interface ProcessoDisciplinarAnual {
+  id: string;
+  ano: number;
+  dataIso: string;
+  associadoId: string;
+  origem: 'baba' | 'campeonato';
+  jogoId?: string;
+  eventoId?: string;
+  tipoOcorrencia: TipoOcorrenciaDisciplinar;
+  descricao: string;
+  status: StatusProcessoDisciplinar;
+  suspensaoBabas: number;
+  suspensaoStatus: 'pendente' | 'cumprida' | 'isenta';
+  decisaoComissao?: string;
+  decididoPor?: string;
+  decididoEm?: string;
+  geraMulta: boolean;
+  valorMulta?: number;
+  statusMulta?: StatusMultaDisciplinar;
+  pagamentoMultaId?: string;
+  dataPagamentoMulta?: string;
+  formaPagamentoMulta?: FinanceiroFormaPagamento;
+  criadoEm: string;
+}
+
 export interface ClubStoreState {
   configuracoes: ConfiguracoesAssociacao;
   campeonatoAtual: Campeonato;
@@ -599,4 +694,8 @@ export interface ClubStoreState {
   financeiroResumoPublico?: FinanceiroResumoPublico;
   memorial: MemorialData;
   memorialHomenagens: MemorialHomenagem[];
+  eventosPontuacao?: EventoPontuacao[];
+  capasConfig?: CapasConfig;
+  disciplinaProcessos?: ProcessoDisciplinarAnual[];
+  disciplinaRegulamentoAnual?: string;
 }

@@ -1,7 +1,14 @@
 import { ChangeEvent, useMemo, useState } from 'react';
-import { Award, Camera, CheckCircle2, Phone, Shield, Star, Trophy, User, X } from 'lucide-react';
-import { Associado, CampeaoHistorico, NivelAcesso, TimeCampeonato } from '../types/club';
+import { Award, Camera, CheckCircle2, Phone, Scale, Shield, Star, Trophy, User, X } from 'lucide-react';
+import {
+  Associado,
+  CampeaoHistorico,
+  NivelAcesso,
+  ProcessoDisciplinarAnual,
+  TimeCampeonato,
+} from '../types/club';
 import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
+import { formatBRL, formatDataBR } from '../utils/financeiroHelpers';
 import {
   calcularTitulosEParticipacoesJogador,
   EstatisticaJogador,
@@ -16,6 +23,7 @@ interface AssociadoPerfilModalProps {
   currentUserId?: string;
   campeonatoAtualRotulo: string;
   campeoesHistoricos?: CampeaoHistorico[];
+  disciplinaProcessos?: ProcessoDisciplinarAnual[];
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
 }
 
@@ -57,6 +65,7 @@ export function AssociadoPerfilModal({
   currentUserId,
   campeonatoAtualRotulo,
   campeoesHistoricos = [],
+  disciplinaProcessos = [],
   onUpdateAssociado,
 }: AssociadoPerfilModalProps) {
   const [apelido, setApelido] = useState(associado?.apelido || '');
@@ -73,6 +82,24 @@ export function AssociadoPerfilModal({
       participou: Boolean(time),
     });
   }, [associado, campeoesHistoricos, campeonatoAtualRotulo, time]);
+
+  const processosAtleta = useMemo(() => {
+    if (!associado) return [];
+    return disciplinaProcessos
+      .filter((p) => p.associadoId === associado.id)
+      .sort((a, b) => (b.dataIso || '').localeCompare(a.dataIso || ''));
+  }, [associado, disciplinaProcessos]);
+
+  const suspensaoAtiva = useMemo(
+    () =>
+      processosAtleta.find(
+        (p) =>
+          p.suspensaoStatus === 'pendente' &&
+          p.suspensaoBabas > 0 &&
+          p.status !== 'absolvido'
+      ),
+    [processosAtleta]
+  );
 
   if (!associado) return null;
 
@@ -170,6 +197,12 @@ export function AssociadoPerfilModal({
                 {associado.statusClinico === 'afastado_machucado' && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/25 text-amber-300 border border-amber-400/40">
                     Afastado / Machucado
+                  </span>
+                )}
+                {suspensaoAtiva && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-600 text-white">
+                    Suspenso ({suspensaoAtiva.suspensaoBabas}{' '}
+                    {suspensaoAtiva.suspensaoBabas === 1 ? 'Baba/Jogo' : 'Babas/Jogos'})
                   </span>
                 )}
               </div>
@@ -331,6 +364,47 @@ export function AssociadoPerfilModal({
                 : ''}
             </p>
           </div>
+
+          {(suspensaoAtiva || processosAtleta.length > 0) && (
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                  <Scale className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                  <span>Disciplina Anual &amp; Comissão</span>
+                </span>
+                {suspensaoAtiva && (
+                  <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold">
+                    Suspenso · {suspensaoAtiva.suspensaoBabas}x
+                  </span>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                {processosAtleta.slice(0, 4).map((proc) => (
+                  <div
+                    key={proc.id}
+                    className="px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 space-y-0.5"
+                  >
+                    <p className="font-bold text-slate-900 dark:text-white">
+                      {formatDataBR(proc.dataIso)} · {proc.origem === 'baba' ? 'Baba' : 'Campeonato'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {proc.decisaoComissao || proc.descricao}
+                    </p>
+                    {proc.geraMulta && (proc.valorMulta || 0) > 0 && (
+                      <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                        Multa {formatBRL(proc.valorMulta || 0)} ·{' '}
+                        {proc.statusMulta === 'pago'
+                          ? 'Pago'
+                          : proc.statusMulta === 'isento'
+                          ? 'Isenta'
+                          : 'Pendente no Financeiro'}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {isDirecao && (associado.status === 'pendente' || associado.aprovado === false) && (
             <button

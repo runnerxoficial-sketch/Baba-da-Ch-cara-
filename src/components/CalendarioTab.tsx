@@ -11,6 +11,7 @@ import {
   MessageSquare,
   RotateCcw,
   Search,
+  ShieldAlert,
   Trophy,
 } from 'lucide-react';
 import {
@@ -29,6 +30,11 @@ interface CalendarioTabProps {
   associados: Associado[];
   calendarioPresencas: CalendarioPresencaRegistro[];
   presencaPrazos?: Record<string, VotacaoPrazoConfig>;
+  annualSuspendedPlayers?: Array<{
+    associado: Associado;
+    suspensaoBabas: number;
+    motivo: string;
+  }>;
   onUpdatePresencaPrazo?: (dataIso: string, next: VotacaoPrazoConfig) => void;
   onUpsertEvento: (dataIso: string, payload: Omit<CalendarioEvento, 'id'>) => void;
   onDeleteEvento: (id: string) => void;
@@ -101,6 +107,7 @@ export function CalendarioTab({
   associados,
   calendarioPresencas,
   presencaPrazos = {},
+  annualSuspendedPlayers = [],
   onUpdatePresencaPrazo,
   onUpsertEvento,
   onDeleteEvento,
@@ -623,6 +630,32 @@ export function CalendarioTab({
               <span>Data oficial do 12º Campeonato · Chácara Alegria</span>
             </div>
           )}
+
+          {(selectedDayInfo.isSaturday ||
+            selectedDayInfo.effective?.tipo === 'baba_normal' ||
+            selectedDayInfo.effective?.tipo === 'rodada' ||
+            selectedDayInfo.effective?.tipo === 'final') &&
+            annualSuspendedPlayers.length > 0 && (
+              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/40 space-y-1.5">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-red-600 dark:text-red-300 flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>
+                    Suspensos pela Comissão para o Próximo Baba ({annualSuspendedPlayers.length})
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {annualSuspendedPlayers.map((item) => (
+                    <span
+                      key={item.associado.id}
+                      className="px-2 py-0.5 rounded-lg bg-red-500/15 text-[11px] font-bold text-red-700 dark:text-red-200"
+                    >
+                      {item.associado.apelido || item.associado.nome} ({item.suspensaoBabas}{' '}
+                      {item.suspensaoBabas === 1 ? 'Baba/Jogo' : 'Babas/Jogos'})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
 
           {/* Formulário de Edição de Qualquer Data (exclusivo Diretoria) */}
           {editingSelected && isDirecao ? (

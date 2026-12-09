@@ -10,6 +10,7 @@ import {
   Star,
   UserRound,
   X,
+  Zap,
 } from 'lucide-react';
 import { FIREBASE_CONSOLE_GUIDE } from '../firebase';
 import { ClubStoreState, NivelAcesso } from '../types/club';
@@ -25,6 +26,7 @@ interface MaisMenuModalProps {
   onOpenAuth: () => void;
   onOpenMemorial?: () => void;
   onOpenCopaFacil?: () => void;
+  onOpenBabaRapido?: () => void;
   onOpenDiagnostico?: () => void;
   onTriggerPWAInstall: () => Promise<void>;
   pwaInstalled: boolean;
@@ -41,6 +43,7 @@ export function MaisMenuModal({
   onOpenAuth,
   onOpenMemorial,
   onOpenCopaFacil,
+  onOpenBabaRapido,
   onOpenDiagnostico,
   onTriggerPWAInstall,
   pwaInstalled,
@@ -151,6 +154,27 @@ export function MaisMenuModal({
                 </div>
                 <div className="text-[11px] text-slate-600 dark:text-slate-300">
                   Jogos, rodadas, classificação, artilharia, cartões e penalidades
+                </div>
+              </div>
+            </button>
+          )}
+
+          {isDirecao && onOpenBabaRapido && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenBabaRapido();
+              }}
+              className="w-full min-h-[52px] px-4 py-3 rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 flex items-center gap-3 text-left cursor-pointer"
+            >
+              <Zap className="w-5 h-5 text-amber-500 shrink-0" />
+              <div>
+                <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  Baba Rápido · 4 Times (Texto / PDF)
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Colar ou ler PDF dos times, marcar campeão do dia e lançar gols
                 </div>
               </div>
             </button>

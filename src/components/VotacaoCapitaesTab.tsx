@@ -35,9 +35,11 @@ import {
 } from '../types/club';
 import { ADMIN_NOME, getCapitaesObrigatoriosDosTimes } from '../utils/phoneAuth';
 import {
+  calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
   getJogadoresQueAtuaramNaRodada,
   getRodadasCampeonato,
+  RODADA_SELECAO_CAMPEONATO,
 } from '../utils/tournamentEngine';
 import {
   buildDirectVoteDocId,
@@ -92,6 +94,7 @@ interface VotacaoCapitaesTabProps {
   onHideRevealRodada: (rodada: number) => void;
   onSelectAssociado: (associado: Associado) => void;
   onOpenSelecaoOficial?: (rodada: number) => void;
+  rodadaFixa?: number;
 }
 
 type ZoneTarget = 'GOL' | 'ATA' | 'MEI' | 'ZAG';
@@ -170,6 +173,7 @@ export function VotacaoCapitaesTab({
   onHideRevealRodada,
   onSelectAssociado,
   onOpenSelecaoOficial,
+  rodadaFixa,
 }: VotacaoCapitaesTabProps) {
   const availableRounds = useMemo(
     () =>
@@ -178,9 +182,13 @@ export function VotacaoCapitaesTab({
           ...getRodadasCampeonato(jogos),
           ...Object.keys(selecaoPrazos)
             .map(Number)
-            .filter((n) => Number.isFinite(n) && n >= 1),
-          ...votosCapitaes.map((v) => v.rodada),
-          ...revelacoesRodada.map((r) => r.rodada),
+            .filter((n) => Number.isFinite(n) && n >= 1 && n < RODADA_SELECAO_CAMPEONATO),
+          ...votosCapitaes
+            .map((v) => v.rodada)
+            .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
+          ...revelacoesRodada
+            .map((r) => r.rodada)
+            .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
         ])
       ).sort((a, b) => a - b),
     [jogos, selecaoPrazos, votosCapitaes, revelacoesRodada]
@@ -188,12 +196,26 @@ export function VotacaoCapitaesTab({
 
   const [selectedRodada, setSelectedRodada] = useState<number>(availableRounds[0] || 1);
   useEffect(() => {
-    if (availableRounds.length > 0 && !availableRounds.includes(selectedRodada)) {
+    if (
+      typeof rodadaFixa !== 'number' &&
+      availableRounds.length > 0 &&
+      !availableRounds.includes(selectedRodada)
+    ) {
       setSelectedRodada(availableRounds[0]);
     }
-  }, [availableRounds, selectedRodada]);
+  }, [availableRounds, selectedRodada, rodadaFixa]);
 
-  const activeRodada = selectedRodada;
+  const activeRodada = typeof rodadaFixa === 'number' ? rodadaFixa : selectedRodada;
+  const isSelecaoCampeonato = activeRodada === RODADA_SELECAO_CAMPEONATO;
+  const roundContextLabel = isSelecaoCampeonato
+    ? 'Seleção do Campeonato'
+    : `${activeRodada}ª Rodada`;
+  const roundContextGenitive = isSelecaoCampeonato
+    ? 'do Campeonato'
+    : `da ${activeRodada}ª Rodada`;
+  const roundContextIn = isSelecaoCampeonato
+    ? 'na Seleção do Campeonato'
+    : `na ${activeRodada}ª Rodada`;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -456,7 +478,8 @@ export function VotacaoCapitaesTab({
   const [goleiroId, setGoleiroId] = useState<string>('');
   const [linhaEscalacao, setLinhaEscalacao] = useState<LinhaEscalacaoItem[]>([]);
   const [melhorCapitaoId, setMelhorCapitaoId] = useState<string>('');
-  const [activeZone, setActiveZone] = useState<ZoneTarget>('ATA');
+  const [activeZone, setActiveZone] = useState<ZoneTarget>('GOL');
+  const [showAllPositions, setShowAllPositions] = useState(false);
 
   // Estado da cédula do Convidado (★ Melhor Jogador)
   const [guestSelectedPlayerId, setGuestSelectedPlayerId] = useState<string>('');
@@ -488,21 +511,80 @@ export function VotacaoCapitaesTab({
     setLinhaEscalacao([]);
     setMelhorCapitaoId('');
     setGuestSelectedPlayerId('');
+    setActiveZone('GOL');
+    setShowAllPositions(false);
     setConfirmModalOpen(false);
     setSubmitStatus({ type: 'idle', message: '' });
   }, [activeRodada, voterRoleMode, selectedCaptainEleitorId]);
+
+  const handleSelectZone = (zone: ZoneTarget) => {
+    setActiveZone(zone);
+    setShowAllPositions(false);
+  };
+
+  const artilheiroCampeonato = useMemo(() => {
+    if (!isSelecaoCampeonato) return null;
+    const champGames = jogos.filter(
+      (j) =>
+        j.rodada < RODADA_SELECAO_CAMPEONATO &&
+        j.status !== 'cancelado' &&
+        j.status !== 'adiado'
+    );
+    const stats = calcularEstatisticasJogadores(associados, champGames, eventos, sumulas, []);
+    const list = Object.values(stats)
+      .filter((s) => s.gols > 0)
+      .sort(
+        (a, b) =>
+          b.gols - a.gols ||
+          b.assistencias - a.assistencias ||
+          a.jogos - b.jogos ||
+          (a.associado.apelido || a.associado.nome).localeCompare(
+            b.associado.apelido || b.associado.nome,
+            'pt-BR'
+          )
+      );
+    return list[0] ?? null;
+  }, [isSelecaoCampeonato, associados, jogos, eventos, sumulas]);
 
   const filteredPlayers = useMemo(() => {
     const q = playerSearch.trim().toLowerCase();
     return roundPlayersInfo.jogadores.filter((p) => {
       if (teamFilterId !== 'todos' && p.timeId !== teamFilterId) return false;
+      if (voterRoleMode === 'capitao' && !showAllPositions) {
+        const isGol = Boolean(p.ehGoleiro || p.posicao === 'Goleiro');
+        if (activeZone === 'GOL') {
+          if (!isGol) return false;
+        } else {
+          if (isGol) return false;
+          if (activeZone === 'ZAG') {
+            if (p.posicao !== 'Zagueiro' && p.posicao !== 'Lateral' && p.posicao !== 'Linha') {
+              return false;
+            }
+          } else if (activeZone === 'MEI') {
+            if (p.posicao !== 'Meio-campo' && p.posicao !== 'Linha') {
+              return false;
+            }
+          } else if (activeZone === 'ATA') {
+            if (p.posicao !== 'Atacante' && p.posicao !== 'Linha') {
+              return false;
+            }
+          }
+        }
+      }
       if (!q) return true;
       const nome = (p.nome || '').toLowerCase();
       const apelido = (p.apelido || '').toLowerCase();
       const camisa = String(p.numeroCamisa ?? '');
       return nome.includes(q) || apelido.includes(q) || camisa.includes(q);
     });
-  }, [roundPlayersInfo.jogadores, playerSearch, teamFilterId]);
+  }, [
+    roundPlayersInfo.jogadores,
+    playerSearch,
+    teamFilterId,
+    voterRoleMode,
+    showAllPositions,
+    activeZone,
+  ]);
 
   const selectedLineIds = useMemo(
     () => new Set(linhaEscalacao.map((item) => item.associadoId)),
@@ -534,9 +616,11 @@ export function VotacaoCapitaesTab({
       setLinhaEscalacao((prev) => prev.filter((item) => item.associadoId !== player.id));
       return;
     }
-    // Se zona ativa é GOL (ou jogador é goleiro e vaga de GOL está livre)
+    // Se zona ativa é GOL -> define goleiro e avança para ZAG
     if (activeZone === 'GOL') {
       setGoleiroId(player.id);
+      setActiveZone('ZAG');
+      setShowAllPositions(false);
       return;
     }
     if (linhaEscalacao.length >= 6) {
@@ -766,11 +850,15 @@ export function VotacaoCapitaesTab({
             <div className="flex items-center gap-2">
               <Star className="w-5 h-5 text-amber-500 fill-amber-400 shrink-0" />
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-                Votação da {activeRodada}ª Rodada
+                {isSelecaoCampeonato
+                  ? 'Seleção do Campeonato'
+                  : `Votação da ${activeRodada}ª Rodada`}
               </h2>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-              Vote direto aqui no app: Capitães montam o Time Ideal (1 GOL + 6 Linha) e escolhem o Melhor Jogador; Convidados escolhem o Melhor Jogador.
+              {isSelecaoCampeonato
+                ? 'Eleição oficial da Seleção do Campeonato (1 GOL + 6 Linha) pelos Capitães/Presidência e Melhor Jogador do Campeonato por Capitães e Convidados.'
+                : 'Vote direto aqui no app: Capitães montam o Time Ideal (1 GOL + 6 Linha) e escolhem o Melhor Jogador; Convidados escolhem o Melhor Jogador.'}
             </p>
           </div>
 
@@ -813,30 +901,32 @@ export function VotacaoCapitaesTab({
           )}
         </div>
 
-        {/* Seletor de rodadas */}
-        <div className="flex flex-wrap items-center gap-2">
-          {availableRounds.map((rod) => {
-            const active = rod === activeRodada;
-            return (
-              <button
-                key={rod}
-                type="button"
-                onClick={() => setSelectedRodada(rod)}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#A3E635] text-[#071716]'
-                    : 'bg-slate-100 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-emerald-900/60'
-                }`}
-              >
-                {rod}ª Rodada
-              </button>
-            );
-          })}
-        </div>
+        {/* Seletor de rodadas (oculto no modo Seleção do Campeonato) */}
+        {typeof rodadaFixa !== 'number' && (
+          <div className="flex flex-wrap items-center gap-2">
+            {availableRounds.map((rod) => {
+              const active = rod === activeRodada;
+              return (
+                <button
+                  key={rod}
+                  type="button"
+                  onClick={() => setSelectedRodada(rod)}
+                  className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#A3E635] text-[#071716]'
+                      : 'bg-slate-100 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-emerald-900/60'
+                  }`}
+                >
+                  {rod}ª Rodada
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Prazo da votação */}
         <VotacaoPrazoControls
-          titulo={`Prazo · ${activeRodada}ª Rodada`}
+          titulo={`Prazo · ${roundContextLabel}`}
           prazo={prazoRodada}
           canEdit={isYuri}
           canSeeVoteCount={isYuri}
@@ -848,6 +938,26 @@ export function VotacaoCapitaesTab({
       {/* Resultado oficial publicado (visível para todos quando revelado) */}
       {revelacaoAtiva?.revelada && (
         <div className="space-y-3">
+          {isSelecaoCampeonato && artilheiroCampeonato && (
+            <button
+              type="button"
+              onClick={() => onSelectAssociado(artilheiroCampeonato.associado)}
+              className="w-full bg-white dark:bg-[#0C2422] border border-emerald-500/40 rounded-2xl p-4 flex items-center justify-between gap-3 text-left cursor-pointer"
+            >
+              <div>
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-[#A3E635]">
+                  Artilheiro do Campeonato
+                </p>
+                <p className="font-display text-base font-extrabold text-slate-900 dark:text-white mt-0.5">
+                  {artilheiroCampeonato.associado.apelido || artilheiroCampeonato.associado.nome}
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-xl bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] font-mono text-xs font-extrabold shrink-0">
+                {artilheiroCampeonato.gols} gol(s) · {artilheiroCampeonato.assistencias} assist.
+              </span>
+            </button>
+          )}
+
           <SelecaoRodadaSvg
             rodada={activeRodada}
             jogadores={[]}
@@ -861,7 +971,7 @@ export function VotacaoCapitaesTab({
           {mostrarVotosPublicos && roundVotes.length > 0 && (
             <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 space-y-2.5">
               <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Votos registrados na {activeRodada}ª Rodada ({roundVotes.length})
+                Votos registrados {roundContextIn} ({roundVotes.length})
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {roundVotes.map((v) => {
@@ -935,7 +1045,7 @@ export function VotacaoCapitaesTab({
               <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-300">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>
-                  Painel do Presidente ao vivo ({activeRodadaId}) · {roundVotes.length} voto(s) na {activeRodada}ª Rodada ({captainAndPresVotes.length} capitão/pres. · {guestVotes.length} convidado(s))
+                  Painel do Presidente ao vivo ({activeRodadaId}) · {roundVotes.length} voto(s) {roundContextIn} ({captainAndPresVotes.length} capitão/pres. · {guestVotes.length} convidado(s))
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -1061,7 +1171,7 @@ export function VotacaoCapitaesTab({
             </h3>
             {guestVotes.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-xl p-3 border border-dashed border-slate-200 dark:border-emerald-900/50">
-                Nenhum convidado votou ainda na {activeRodada}ª Rodada.
+                Nenhum convidado votou ainda {roundContextIn}.
               </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1111,7 +1221,7 @@ export function VotacaoCapitaesTab({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  Apuração da {activeRodada}ª Rodada
+                  Apuração {roundContextGenitive}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Ranking ao vivo com todos os votos recebidos.
@@ -1185,11 +1295,26 @@ export function VotacaoCapitaesTab({
               </div>
             </div>
 
+            {isSelecaoCampeonato && artilheiroCampeonato && (
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-extrabold text-emerald-700 dark:text-[#A3E635]">
+                  Artilheiro do Campeonato (Automático)
+                </span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {artilheiroCampeonato.associado.apelido || artilheiroCampeonato.associado.nome} —{' '}
+                  <strong className="font-mono text-emerald-700 dark:text-[#A3E635]">
+                    {artilheiroCampeonato.gols} gol(s)
+                  </strong>{' '}
+                  · {artilheiroCampeonato.assistencias} assist.
+                </span>
+              </div>
+            )}
+
             {roundVotes.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 p-3 space-y-2">
                   <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                    ★ Top Melhor Jogador
+                    {isSelecaoCampeonato ? '★ Melhor Jogador do Campeonato' : '★ Top Melhor Jogador'}
                   </p>
                   {resultadoApurado.rankingMelhor.slice(0, 5).map((item, idx) => (
                     <div key={item.associado.id} className="flex items-center justify-between text-xs gap-2">
@@ -1310,7 +1435,7 @@ export function VotacaoCapitaesTab({
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200 dark:border-emerald-900/50">
             <div>
               <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white">
-                Registrar seu voto · {activeRodada}ª Rodada
+                Registrar seu voto · {roundContextLabel}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Escolha abaixo se você vota como Capitão ou como Convidado.
@@ -1488,7 +1613,7 @@ export function VotacaoCapitaesTab({
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 text-center space-y-1">
               <Clock className="w-6 h-6 text-amber-500 mx-auto" />
               <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Votação encerrada para a {activeRodada}ª Rodada
+                Votação encerrada para {isSelecaoCampeonato ? 'a Seleção do Campeonato' : `a ${activeRodada}ª Rodada`}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-300">
                 Aguarde a Presidência reabrir o prazo ou publicar o resultado.
@@ -1504,7 +1629,9 @@ export function VotacaoCapitaesTab({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <p className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                          2. Monte o Time Ideal (1 GOL + 6 Linha)
+                          {isSelecaoCampeonato
+                            ? '2. Monte a Seleção do Campeonato (1 GOL + 6 Linha)'
+                            : '2. Monte o Time Ideal (1 GOL + 6 Linha)'}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           Escolha a posição abaixo e toque nos jogadores para montar o time em formação livre.
@@ -1519,7 +1646,7 @@ export function VotacaoCapitaesTab({
                     <div className="grid grid-cols-4 gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setActiveZone('GOL')}
+                        onClick={() => handleSelectZone('GOL')}
                         className={`min-h-[42px] px-2 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer border ${
                           activeZone === 'GOL'
                             ? 'bg-amber-400 text-slate-950 border-amber-400'
@@ -1534,7 +1661,7 @@ export function VotacaoCapitaesTab({
                           <button
                             key={z.id}
                             type="button"
-                            onClick={() => setActiveZone(z.id)}
+                            onClick={() => handleSelectZone(z.id)}
                             className={`min-h-[42px] px-2 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer border ${
                               activeZone === z.id
                                 ? 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
@@ -1632,7 +1759,11 @@ export function VotacaoCapitaesTab({
               ) : (
                 <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 px-3.5 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-2">
                   <Star className="w-4 h-4 fill-amber-400 text-amber-500 shrink-0" />
-                  <span>2. Toque em 1 jogador abaixo para votar no Melhor Jogador da {activeRodada}ª Rodada.</span>
+                  <span>
+                    {isSelecaoCampeonato
+                      ? '2. Toque em 1 jogador abaixo para votar no Melhor Jogador do Campeonato.'
+                      : `2. Toque em 1 jogador abaixo para votar no Melhor Jogador da ${activeRodada}ª Rodada.`}
+                  </span>
                 </div>
               )}
 
@@ -1662,10 +1793,40 @@ export function VotacaoCapitaesTab({
                 </select>
               </div>
 
+              {/* Indicação de filtro de posição ativo + botão Ver todos (Capitão/Presidente) */}
+              {voterRoleMode === 'capitao' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    {showAllPositions
+                      ? `Mostrando todos (${filteredPlayers.length})`
+                      : activeZone === 'GOL'
+                      ? `Mostrando: Goleiros (${filteredPlayers.length})`
+                      : activeZone === 'ZAG'
+                      ? `Mostrando: Defesa (${filteredPlayers.length})`
+                      : activeZone === 'MEI'
+                      ? `Mostrando: Meio-campo (${filteredPlayers.length})`
+                      : `Mostrando: Atacantes (${filteredPlayers.length})`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllPositions((prev) => !prev)}
+                    className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                      showAllPositions
+                        ? 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
+                        : 'bg-slate-100 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
+                    }`}
+                  >
+                    {showAllPositions ? 'Filtrar por posição' : 'Ver todos'}
+                  </button>
+                </div>
+              )}
+
               {/* Lista dos jogadores da rodada */}
               {filteredPlayers.length === 0 ? (
                 <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-6">
-                  Nenhum jogador encontrado para o filtro atual.
+                  {voterRoleMode === 'capitao' && !showAllPositions
+                    ? 'Nenhum jogador desta posição atuou nesta rodada'
+                    : 'Nenhum jogador encontrado para o filtro atual.'}
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -1686,6 +1847,10 @@ export function VotacaoCapitaesTab({
                       !isSelected &&
                       activeZone !== 'GOL' &&
                       linhaEscalacao.length >= 6;
+                    const isSemPosicao =
+                      voterRoleMode === 'capitao' &&
+                      player.posicao === 'Linha' &&
+                      !player.ehGoleiro;
 
                     return (
                       <button
@@ -1732,6 +1897,11 @@ export function VotacaoCapitaesTab({
                                 ? ` · ${stat.gols}G ${stat.assistencias}A`
                                 : ''}
                             </p>
+                            {isSemPosicao && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-emerald-900/50 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                                sem posição
+                              </span>
+                            )}
                           </div>
                         </div>
 

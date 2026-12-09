@@ -380,16 +380,16 @@ service cloud.firestore {
       allow list: if isDirecao();
       allow create: if isValidId(docId) && isValidFinanceiroConfig(incoming()) && isDirecao();
       allow update: if isValidId(docId) && isValidFinanceiroConfig(incoming()) && isDirecao();
-      allow delete: if false;
+      allow delete: if isValidId(docId) && isDirecao();
     }
 
-    // Financeiro cash-basis movements (append/reverse audit log — Direção only, never delete)
+    // Financeiro cash-basis movements (append/reverse audit log — Direção only; delete only via full reset)
     match /financeiro_movimentos/{movId} {
       allow get: if isValidId(movId) && isDirecao();
       allow list: if isDirecao();
       allow create: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && isDirecao();
       allow update: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && isDirecao();
-      allow delete: if false;
+      allow delete: if isValidId(movId) && isDirecao();
     }
 
     // Memorial Vinícius "Bolt" Moreira

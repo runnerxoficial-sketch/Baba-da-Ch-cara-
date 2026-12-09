@@ -135,6 +135,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
       competencias: state.competencias,
       associados: state.associados,
       campeonatoAtual: state.campeonatoAtual,
+      disciplinaProcessos: state.disciplinaProcessos || [],
     });
 
     const movs = state.financeiroMovimentos || [];
@@ -262,6 +263,15 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     ...(publicFinanceSummary ? { financeiroResumoPublico: publicFinanceSummary } : {}),
     memorial: state.memorial,
     memorialHomenagens: publicHomenagens,
+    eventosPontuacao: state.eventosPontuacao || [],
+    capasConfig: state.capasConfig || {
+      baba: 1,
+      quadrangularCampeao: 2,
+      campeonatoCampeao: 5,
+      campeonatoVice: 3,
+    },
+    disciplinaProcessos: state.disciplinaProcessos || [],
+    disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
   };
 }
 
@@ -332,6 +342,17 @@ export async function pushPublicStateToFirestore(state: ClubStoreState): Promise
     ...(user?.uid ? { updatedByUid: user.uid } : {}),
     payload,
   };
+
+  try {
+    const approxBytes = new TextEncoder().encode(JSON.stringify(body)).length;
+    if (approxBytes > 700_000) {
+      console.warn(
+        `[Firestore] clube_publico/main aproximando do limite de 1 MB (${Math.round(approxBytes / 1024)} KB).`
+      );
+    }
+  } catch {
+    // ignore size estimate error
+  }
 
   if (!navigator.onLine || !user) {
     if (user) {
@@ -555,6 +576,87 @@ export async function pushFinanceiroMovimentoToFirestore(mov: FinanceiroMoviment
     handleFirestoreError(err, OperationType.WRITE, `financeiro_movimentos/${mov.id}`);
     enqueueOfflineMutation({ kind: 'financeiro_movimento', docId: mov.id, data: body });
     return false;
+  }
+}
+
+export async function resetFinanceiroInFirestore(params: {
+  nextConfig: FinanceiroConfig;
+  resetParticipacoes: ParticipacaoMensal[];
+  nextStateForPrivate: ClubStoreState;
+}): Promise<{ ok: boolean; error?: string }> {
+  const { nextConfig, resetParticipacoes, nextStateForPrivate } = params;
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      ok: false,
+      error: 'Faça login com o Google da Direção antes de zerar os valores no servidor.',
+    };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      error: 'Sem conexão com a internet para zerar os dados do Financeiro no Firestore.',
+    };
+  }
+
+  try {
+    const movSnap = await getDocsFromServer(collection(db, 'financeiro_movimentos'));
+    for (const movDoc of movSnap.docs) {
+      await deleteDoc(doc(db, 'financeiro_movimentos', movDoc.id));
+    }
+
+    const partSnap = await getDocsFromServer(collection(db, 'participacoes_mensais'));
+    const resetPartIds = new Set(resetParticipacoes.map((p) => p.id));
+    for (const partDoc of partSnap.docs) {
+      if (!resetPartIds.has(partDoc.id)) {
+        await deleteDoc(doc(db, 'participacoes_mensais', partDoc.id));
+      }
+    }
+
+    for (const part of resetParticipacoes) {
+      await setDoc(doc(db, 'participacoes_mensais', part.id), {
+        id: part.id,
+        competenciaId: part.competenciaId,
+        associadoId: part.associadoId,
+        status: 'pendente',
+        atualizadoEm: new Date().toISOString(),
+      });
+    }
+
+    await setDoc(doc(db, 'financeiro_config', 'main'), {
+      saldoInicial: 0,
+      saldoInicialData: nextConfig.saldoInicialData.slice(0, 10),
+      categoriasSaida: (nextConfig.categoriasSaida || []).slice(0, 40),
+      mostrarCaixaEGastos: false,
+      mostrarRecebimentos: false,
+      mostrarNomes: false,
+      atualizadoPor: nextConfig.atualizadoPor || 'Yuri Nogueira',
+      atualizadoEm: new Date().toISOString(),
+    });
+
+    const finance = buildPrivateFinancePayload(nextStateForPrivate);
+    await setDoc(doc(db, 'clube_privado', 'finance'), {
+      updatedAt: new Date().toISOString(),
+      pagamentos: [],
+      contatos: finance.contatos,
+    });
+
+    // Limpa fila offline financeira antiga para evitar ressuscitar movimentos apagados
+    const cleanQueue = readOfflineQueue().filter(
+      (item) =>
+        item.kind !== 'financeiro_movimento' &&
+        item.kind !== 'financeiro_config' &&
+        item.kind !== 'participacao' &&
+        item.kind !== 'private_finance'
+    );
+    writeOfflineQueue(cleanQueue);
+
+    await waitForPendingWrites(db);
+    return { ok: true };
+  } catch (err: unknown) {
+    handleFirestoreError(err, OperationType.DELETE, 'financeiro_movimentos');
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
   }
 }
 
@@ -1805,10 +1907,11 @@ export function subscribeRealtimeClubData(
     roundVoteUnsubs.set(rNum, unsubRound);
   };
 
-  // Garante escuta imediata das rodadas padrão 1..10 e de quaisquer rodadas criadas em votacoes_rodada
+  // Garante escuta imediata das rodadas padrão 1..10, rodada 50 (Seleção do Campeonato) e quaisquer rodadas criadas
   for (let r = 1; r <= 10; r++) {
     ensureRoundListener(r);
   }
+  ensureRoundListener(50);
   unsubs.push(
     onSnapshot(
       collection(db, 'votacoes_rodada'),
@@ -1904,7 +2007,7 @@ export function subscribeRealtimeClubData(
         collection(db, 'financeiro_movimentos'),
         (snap) => {
           const list = snap.docs.map((d) => d.data() as FinanceiroMovimento);
-          if (list.length > 0 && callbacks.onFinanceiroMovimentos) {
+          if (callbacks.onFinanceiroMovimentos) {
             callbacks.onFinanceiroMovimentos(list);
           }
         },
@@ -1995,4 +2098,70 @@ export function mergeAssociadosContacts(
       senhaHash: contato.senhaHash || a.senhaHash,
     };
   });
+}
+
+export async function pushBabaRapidoSyncToFirestore(
+  state: ClubStoreState,
+  syncPrivate = false
+): Promise<{ ok: boolean; queued: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!navigator.onLine || !user) {
+    if (user) {
+      enqueueOfflineMutation({
+        kind: 'public_state',
+        docId: 'main',
+        data: {
+          schemaVersion: 2,
+          updatedAt: new Date().toISOString(),
+          updatedByUid: user.uid,
+          payload: buildPublicPayload(state),
+        },
+      });
+      if (syncPrivate) {
+        const finance = buildPrivateFinancePayload(state);
+        enqueueOfflineMutation({
+          kind: 'private_finance',
+          docId: 'finance',
+          data: {
+            updatedAt: new Date().toISOString(),
+            pagamentos: finance.pagamentos,
+            contatos: finance.contatos,
+          },
+        });
+      }
+      return {
+        ok: false,
+        queued: true,
+        error: 'Sem conexão agora. Os dados do Baba foram salvos localmente e serão enviados ao Firestore assim que conectar.',
+      };
+    }
+    return {
+      ok: false,
+      queued: false,
+      error: 'Sessão do Firestore não conectada. Dados salvos localmente; faça login de Direção para sincronizar.',
+    };
+  }
+
+  try {
+    const pubOk = await pushPublicStateToFirestore(state);
+    if (!pubOk) {
+      return {
+        ok: false,
+        queued: true,
+        error: 'Não foi possível confirmar o envio imediato ao Firestore. Alterações na fila de envio.',
+      };
+    }
+    if (syncPrivate) {
+      await pushPrivateFinanceToFirestore(state);
+    }
+    await waitForPendingWrites(db);
+    return { ok: true, queued: false };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      queued: true,
+      error: `Salvo localmente; erro ao confirmar Firestore: ${msg}`,
+    };
+  }
 }

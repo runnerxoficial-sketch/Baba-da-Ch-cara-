@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trophy,
+  Zap,
 } from 'lucide-react';
 import {
   Associado,
@@ -43,6 +44,7 @@ import {
   calcularSelecaoRodada,
   getRodadasCampeonato,
   obterPlacarEfetivoJogo,
+  RODADA_SELECAO_CAMPEONATO,
 } from '../utils/tournamentEngine';
 import { SubmitVoteFirestoreResult } from '../services/firestoreSync';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
@@ -97,6 +99,9 @@ interface CampeonatoAtualProps {
   onHideRevealRodada: (rodada: number) => void;
   onSelectAssociado: (associado: Associado) => void;
   onOpenCopaFacil?: () => void;
+  onOpenDisciplinaAnual?: () => void;
+  onOpenCapasDoAno?: () => void;
+  onOpenBabaRapido?: () => void;
 }
 
 const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
@@ -106,6 +111,7 @@ const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
   { id: 'votacao', label: 'Votação da Rodada' },
   { id: 'disciplina', label: 'Disciplina' },
   { id: 'selecao', label: 'Vencedores / Time Ideal' },
+  { id: 'selecaoCampeonato', label: 'Seleção do Campeonato' },
 ];
 
 export function CampeonatoAtual({
@@ -150,6 +156,9 @@ export function CampeonatoAtual({
   onHideRevealRodada,
   onSelectAssociado,
   onOpenCopaFacil,
+  onOpenDisciplinaAnual,
+  onOpenCapasDoAno,
+  onOpenBabaRapido,
 }: CampeonatoAtualProps) {
   const dynamicRounds = useMemo(
     () =>
@@ -162,7 +171,9 @@ export function CampeonatoAtual({
             .map(Number)
             .filter((n) => Number.isFinite(n) && n >= 1),
         ])
-      ).sort((a, b) => a - b),
+      )
+        .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO)
+        .sort((a, b) => a - b),
     [jogos, revelacoesRodada, votosCapitaes, selecaoPrazos]
   );
 
@@ -462,6 +473,26 @@ export function CampeonatoAtual({
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Importar do Copa Fácil</span>
+              </button>
+            )}
+            {isYuri && onOpenBabaRapido && (
+              <button
+                type="button"
+                onClick={onOpenBabaRapido}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>Lançar Baba (4 Times)</span>
+              </button>
+            )}
+            {onOpenCapasDoAno && (
+              <button
+                type="button"
+                onClick={onOpenCapasDoAno}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>Capas &amp; Artilharia</span>
               </button>
             )}
             <button
@@ -1317,6 +1348,26 @@ export function CampeonatoAtual({
       {/* SUB-ABA 4: DISCIPLINA (Suspensos, Pendurados e Reset) */}
       {effectiveSubTab === 'disciplina' && (
         <div className="space-y-4">
+          {onOpenDisciplinaAnual && (
+            <div className="bg-white dark:bg-[#0C2422] border border-emerald-900/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  Comissão Disciplinar Anual, Babas de Sábado &amp; Multas
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Consulte ocorrências do ano inteiro, decisões da Comissão, regras vigentes e multas enviadas ao Financeiro.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenDisciplinaAnual}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold shrink-0 cursor-pointer"
+              >
+                Abrir Disciplina Anual →
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white dark:bg-[#0C2422] border border-red-500/40 rounded-2xl p-4 sm:p-5 space-y-3">
               <h3 className="font-display text-base font-bold text-red-500 flex items-center gap-2">
@@ -1560,6 +1611,38 @@ export function CampeonatoAtual({
           </div>
         );
       })()}
+
+      {/* SUB-ABA 7: SELEÇÃO DO CAMPEONATO (RODADA FIXA 50) */}
+      {effectiveSubTab === 'selecaoCampeonato' && (
+        <VotacaoCapitaesTab
+          rodadaFixa={RODADA_SELECAO_CAMPEONATO}
+          nivelAcesso={nivelAcesso}
+          loggedAssociado={loggedAssociado}
+          isYuri={isYuri}
+          isFirebaseAdmin={isFirebaseAdmin}
+          votosSelecaoSyncStatus={votosSelecaoSyncStatus}
+          anulacoesVoto={anulacoesVoto}
+          times={times}
+          jogos={jogos}
+          associados={associados}
+          sumulas={sumulas}
+          eventos={eventos}
+          votosCapitaes={votosCapitaes}
+          revelacoesRodada={revelacoesRodada}
+          selecaoPrazos={selecaoPrazos}
+          mostrarVotosIndividuaisPorRodada={mostrarVotosIndividuaisPorRodada}
+          onSubmitVotoCapitao={onSubmitVotoCapitao}
+          onRefreshVotos={onRefreshVotos}
+          onOpenDiagnostico={onOpenDiagnostico}
+          onConnectDirecao={onConnectDirecao}
+          onUpdateSelecaoPrazo={onUpdateSelecaoPrazo}
+          onAnnulVotoCapitao={onAnnulVotoCapitao}
+          onToggleMostrarVotosIndividuais={onToggleMostrarVotosIndividuais}
+          onRevealRodada={onRevealRodada}
+          onHideRevealRodada={onHideRevealRodada}
+          onSelectAssociado={onSelectAssociado}
+        />
+      )}
     </div>
   );
 }

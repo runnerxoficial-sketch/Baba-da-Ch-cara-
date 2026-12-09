@@ -18,6 +18,8 @@ import {
   ZonaCampo,
 } from '../types/club';
 
+export const RODADA_SELECAO_CAMPEONATO = 50;
+
 export interface PlacarCalculado {
   mandante: number;
   visitante: number;
@@ -752,7 +754,7 @@ export function getRodadasCampeonato(jogos: Jogo[] = []): number[] {
 
   for (const j of jogos) {
     const r = Math.trunc(Number(j.rodada));
-    if (!Number.isFinite(r) || r < 1 || r > 50) continue;
+    if (!Number.isFinite(r) || r < 1 || r >= RODADA_SELECAO_CAMPEONATO) continue;
     allSet.add(r);
     if (j.fase !== 'final') {
       nonFinalSet.add(r);
@@ -773,9 +775,17 @@ export function getJogadoresQueAtuaramNaRodada(params: {
   times?: TimeCampeonato[];
 }): JogadoresRodadaResumo {
   const { rodada, jogos, sumulas, eventos, associados, times = [] } = params;
-  const roundGames = jogos.filter(
-    (j) => j.rodada === rodada && j.status !== 'cancelado' && j.status !== 'adiado'
-  );
+  const roundGames =
+    rodada === RODADA_SELECAO_CAMPEONATO
+      ? jogos.filter(
+          (j) =>
+            j.rodada < RODADA_SELECAO_CAMPEONATO &&
+            j.status !== 'cancelado' &&
+            j.status !== 'adiado'
+        )
+      : jogos.filter(
+          (j) => j.rodada === rodada && j.status !== 'cancelado' && j.status !== 'adiado'
+        );
   const roundGameIds = new Set(roundGames.map((j) => j.id));
   const roundEvents = eventos.filter((e) => roundGameIds.has(e.jogoId));
   const roundStats = calcularEstatisticasJogadores(
@@ -851,7 +861,15 @@ export function calcularResultadoSelecaoLivre(params: {
 }): ResultadoSelecaoLivre {
   const { rodada, votos, associados, jogos, eventos, sumulas } = params;
   const assocMap = new Map(associados.map((a) => [a.id, a]));
-  const roundGames = jogos.filter((j) => j.rodada === rodada);
+  const roundGames =
+    rodada === RODADA_SELECAO_CAMPEONATO
+      ? jogos.filter(
+          (j) =>
+            j.rodada < RODADA_SELECAO_CAMPEONATO &&
+            j.status !== 'cancelado' &&
+            j.status !== 'adiado'
+        )
+      : jogos.filter((j) => j.rodada === rodada);
   const roundEvents = eventos.filter((e) => roundGames.some((g) => g.id === e.jogoId));
   const roundStats = calcularEstatisticasJogadores(
     associados,

@@ -20,7 +20,7 @@
         },
         "payload": {
           "type": "object",
-          "description": "Structured non-PII club sports state."
+          "description": "Structured non-PII club sports state including championship data, annual Capas/Artilharia events (eventosPontuacao, capasConfig), and annual disciplinary records/rules (disciplinaProcessos, disciplinaRegulamentoAnual)."
         }
       },
       "required": ["schemaVersion", "updatedAt", "payload"]
@@ -195,7 +195,7 @@
     },
     "FinanceiroMovimento": {
       "title": "FinanceiroMovimento",
-      "description": "Cash-basis entry, expense, or audit reversal (never deleted).",
+      "description": "Cash-basis entry, expense, or audit reversal (reversals preferred; deletion allowed only for Direção during full Financeiro reset).",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -394,11 +394,11 @@
     },
     "/votacoes_rodada/{rodadaId}": {
       "schema": { "$ref": "#/entities/RodadaVotacaoDoc" },
-      "description": "Round voting metadata container keyed by rodadaId (e.g. rodada_1)."
+      "description": "Round voting metadata container keyed by rodadaId (e.g. rodada_1, and reserved rodada_50 for Seleção do Campeonato)."
     },
     "/votacoes_rodada/{rodadaId}/votos/{votoId}": {
       "schema": { "$ref": "#/entities/VotoRodadaUnificado" },
-      "description": "Unified per-round captain, president, and guest votes written directly and read in real time."
+      "description": "Unified per-round (1..50, with 50 reserved for Seleção do Campeonato) captain, president, and guest votes written directly and read in real time."
     },
     "/votacao_privada/{docId}": {
       "schema": { "$ref": "#/entities/VotacaoPrivadaDocument" },

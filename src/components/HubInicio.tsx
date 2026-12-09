@@ -17,14 +17,17 @@ import {
   Trophy,
   UserX,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import {
   Associado,
   Campeonato,
   CampeonatoSubTab,
+  CapasConfig,
   ClassificacaoLinha,
   CompetenciaMensal,
   ConfiguracoesAssociacao,
+  EventoPontuacao,
   Jogo,
   JogoEvento,
   NivelAcesso,
@@ -33,6 +36,10 @@ import {
   TabId,
   TimeCampeonato,
 } from '../types/club';
+import {
+  calcularArtilhariaDoAno,
+  calcularRankingCapasDoAno,
+} from '../utils/capasArtilharia';
 import {
   calcularEstatisticasJogadores,
   calcularPlacarPorEventos,
@@ -52,8 +59,12 @@ interface HubInicioProps {
   associados: Associado[];
   competenciaAtiva?: CompetenciaMensal;
   participacoesMensais: ParticipacaoMensal[];
+  eventosPontuacao?: EventoPontuacao[];
+  capasConfig?: CapasConfig;
   onNavigate: (tab: TabId, subTab?: CampeonatoSubTab) => void;
   onNavigateClubeAssociados?: () => void;
+  onNavigateClubeCapas?: () => void;
+  onOpenBabaRapido?: () => void;
   onApproveAssociado?: (id: string) => void;
   onUpdateParticipacao?: (
     competenciaId: string,
@@ -63,6 +74,12 @@ interface HubInicioProps {
   onUpdateConfig: (patch: Partial<ConfiguracoesAssociacao>) => void;
   onOpenSumula: (jogoId: string) => void;
   onSelectAssociado: (associado: Associado) => void;
+  annualSuspendedPlayers?: Array<{
+    associado: Associado;
+    suspensaoBabas: number;
+    motivo: string;
+  }>;
+  onOpenDisciplinaAnual?: () => void;
 }
 
 function isSafeHttpUrl(url: string): boolean {
@@ -96,13 +113,24 @@ export function HubInicio({
   associados,
   competenciaAtiva,
   participacoesMensais,
+  eventosPontuacao = [],
+  capasConfig = {
+    baba: 1,
+    quadrangularCampeao: 2,
+    campeonatoCampeao: 4,
+    campeonatoVice: 2,
+  },
   onNavigate,
   onNavigateClubeAssociados,
+  onNavigateClubeCapas,
+  onOpenBabaRapido,
   onApproveAssociado,
   onUpdateParticipacao,
   onUpdateConfig,
   onOpenSumula,
   onSelectAssociado,
+  annualSuspendedPlayers = [],
+  onOpenDisciplinaAnual,
 }: HubInicioProps) {
   const [copiedPix, setCopiedPix] = useState(false);
   const [copiedLiveLink, setCopiedLiveLink] = useState(false);
@@ -181,6 +209,36 @@ export function HubInicio({
       .sort((a, b) => b.gols - a.gols || b.assistencias - a.assistencias)
       .slice(0, 3);
   }, [associados, jogos, eventos, sumulas]);
+
+  const currentYear = new Date().getFullYear();
+
+  const top3CapasAno = useMemo(() => {
+    if (eventosPontuacao.length === 0) return [];
+    return calcularRankingCapasDoAno({
+      associados,
+      eventosPontuacao,
+      capasConfig,
+      ano: currentYear,
+    })
+      .filter((item) => item.totalCapas > 0)
+      .slice(0, 3);
+  }, [associados, eventosPontuacao, capasConfig, currentYear]);
+
+  const top3ArtilhariaAno = useMemo(() => {
+    if (eventosPontuacao.length === 0) return [];
+    return calcularArtilhariaDoAno({
+      associados,
+      eventosPontuacao,
+      campeonatoAtual: campeonato,
+      jogos,
+      eventos,
+      sumulas,
+      ano: currentYear,
+      filtroCompeticao: 'todas',
+    })
+      .filter((item) => item.totalGols > 0)
+      .slice(0, 3);
+  }, [associados, eventosPontuacao, campeonato, jogos, eventos, sumulas, currentYear]);
 
   const oficiaisCount = useMemo(
     () =>
@@ -285,6 +343,52 @@ export function HubInicio({
           </div>
         </section>
       )}
+
+      {/* Aviso de jogadores suspensos pela Comissão Disciplinar Anual */}
+      {annualSuspendedPlayers.length > 0 && (() => {
+        const mySuspension = currentUser
+          ? annualSuspendedPlayers.find((s) => s.associado.id === currentUser.id)
+          : undefined;
+        return (
+          <section className="rounded-2xl bg-red-500/10 border border-red-500/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <p className="text-xs font-extrabold text-red-600 dark:text-red-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Shield className="w-4 h-4" />
+                <span>Suspensos para o Próximo Baba ({annualSuspendedPlayers.length})</span>
+              </p>
+              {mySuspension && (
+                <p className="text-xs font-bold text-red-700 dark:text-red-200">
+                  Você está suspenso para o próximo Baba ({mySuspension.suspensaoBabas}{' '}
+                  {mySuspension.suspensaoBabas === 1 ? 'Baba/Jogo' : 'Babas/Jogos'} —{' '}
+                  {mySuspension.motivo}).
+                </p>
+              )}
+              <div className="flex flex-wrap gap-1.5">
+                {annualSuspendedPlayers.map((item) => (
+                  <button
+                    key={item.associado.id}
+                    type="button"
+                    onClick={() => onSelectAssociado(item.associado)}
+                    className="px-2.5 py-1 rounded-lg bg-red-500/15 border border-red-500/35 text-[11px] font-bold text-red-700 dark:text-red-200 hover:bg-red-500/25 cursor-pointer"
+                  >
+                    {item.associado.apelido || item.associado.nome} ({item.suspensaoBabas}{' '}
+                    {item.suspensaoBabas === 1 ? 'Baba/Jogo' : 'Babas/Jogos'})
+                  </button>
+                ))}
+              </div>
+            </div>
+            {onOpenDisciplinaAnual && (
+              <button
+                type="button"
+                onClick={onOpenDisciplinaAnual}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white dark:bg-[#0C2422] border border-red-500/40 text-xs font-bold text-red-700 dark:text-red-200 shrink-0 cursor-pointer"
+              >
+                Ver Disciplina Anual →
+              </button>
+            )}
+          </section>
+        );
+      })()}
 
       {/* SEÇÃO AO VIVO (Exibida no topo sempre que houver partida em andamento) */}
       {liveMatchData && (
@@ -425,6 +529,16 @@ export function HubInicio({
                 <Calendar className="w-4 h-4 text-[#A3E635]" />
                 <span>Calendário &amp; Presença</span>
               </button>
+              {onOpenBabaRapido && (
+                <button
+                  type="button"
+                  onClick={onOpenBabaRapido}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-sm"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>Baba Rápido (4 Times)</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -681,6 +795,102 @@ export function HubInicio({
           )}
         </div>
       </div>
+
+      {/* Resumo Capas & Artilharia do Ano (Babas + Quadrangulares + Campeonato) */}
+      {(top3CapasAno.length > 0 || top3ArtilhariaAno.length > 0 || onOpenBabaRapido) && (
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+              <span>Capas &amp; Artilharia do Ano ({currentYear})</span>
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenBabaRapido && (
+                <button
+                  type="button"
+                  onClick={onOpenBabaRapido}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635]/20 border border-[#A3E635]/50 text-[#3F6212] dark:text-[#A3E635] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>Lançar 4 Times</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (onNavigateClubeCapas) onNavigateClubeCapas();
+                  else onNavigate('clube');
+                }}
+                className="text-xs font-semibold text-[#65A30D] dark:text-[#A3E635] hover:underline cursor-pointer"
+              >
+                Ver ranking completo →
+              </button>
+            </div>
+          </div>
+
+          {top3CapasAno.length === 0 && top3ArtilhariaAno.length === 0 ? (
+            <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-xl border border-dashed border-slate-200 dark:border-emerald-900/60">
+              Nenhum Baba ou Quadrangular lançado em {currentYear}. Importe os 4 times por texto ou PDF para pontuar o grupo do dia.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Top 3 Capas do Ano
+                </p>
+                {top3CapasAno.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                    Sem pontuação de capas ainda.
+                  </p>
+                ) : (
+                  top3CapasAno.map((item, idx) => (
+                    <button
+                      key={item.associado.id}
+                      type="button"
+                      onClick={() => onSelectAssociado(item.associado)}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 hover:border-[#A3E635]/60 text-left cursor-pointer"
+                    >
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {idx + 1}º {item.associado.apelido || item.associado.nome}
+                      </span>
+                      <span className="font-mono text-xs font-extrabold text-[#65A30D] dark:text-[#A3E635] shrink-0">
+                        {item.totalCapas} pt(s)
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Top 3 Gols no Ano (Babas + Camp.)
+                </p>
+                {top3ArtilhariaAno.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                    Sem gols lançados no ano ainda.
+                  </p>
+                ) : (
+                  top3ArtilhariaAno.map((item, idx) => (
+                    <button
+                      key={item.associado.id}
+                      type="button"
+                      onClick={() => onSelectAssociado(item.associado)}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 hover:border-amber-400/60 text-left cursor-pointer"
+                    >
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {idx + 1}º {item.associado.apelido || item.associado.nome}
+                      </span>
+                      <span className="font-mono text-xs font-extrabold text-amber-600 dark:text-amber-300 shrink-0">
+                        {item.totalGols} gol(s)
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Aviso da Direção + Mensalidade/PIX + Canais Oficiais */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

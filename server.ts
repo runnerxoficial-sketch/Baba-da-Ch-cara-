@@ -461,6 +461,57 @@ async function startServer() {
     }
   });
 
+  // Fallback para PDFs escaneados / sem texto selecionável na Importação Rápida dos 4 Times
+  app.post('/api/baba-rapido/extract-pdf', async (req, res) => {
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'application/pdf';
+    if (!dataBase64 || mimeType !== 'application/pdf') {
+      res.status(400).json({
+        ok: false,
+        message: 'Envie um arquivo PDF válido.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(400).json({
+        ok: false,
+        message: 'Este PDF parece ser apenas imagem (escaneado) e a extração por IA não está configurada. Copie e cole os nomes na caixa de texto.',
+      });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            { inlineData: { mimeType: 'application/pdf', data: dataBase64 } },
+            {
+              text: 'Transcreva em texto puro os times sorteados e os nomes dos jogadores exatamente como aparecem (ex: Time A, Time B, Time C, Time D e um jogador por linha, mantendo indicações de goleiro/linha se houver). Retorne apenas o texto organizado, sem explicações.',
+            },
+          ],
+        },
+      });
+      const text = (response.text ?? '').trim();
+      if (!text) {
+        res.status(422).json({
+          ok: false,
+          message: 'Não foi possível extrair nomes do PDF. Cole o texto diretamente na caixa acima.',
+        });
+        return;
+      }
+      res.json({ ok: true, text });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao ler PDF.';
+      res.status(500).json({
+        ok: false,
+        message: `Não foi possível ler o PDF: ${msg}. Cole os nomes na caixa de texto.`,
+      });
+    }
+  });
+
   // ROTAS DO MURAL DO MEMORIAL (permite associados enviarem homenagens com moderação da Direção)
   const MEMORIAL_RELAY_FILE = path.join('/tmp', 'baba_chacara_memorial_relay.json');
   interface RelayMemorialItem {

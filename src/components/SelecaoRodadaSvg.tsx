@@ -1,6 +1,6 @@
 import { Award, Eye, Sparkles, Star } from 'lucide-react';
 import { Associado, LinhaEscalacaoItem, RevelacaoRodada, TimeCampeonato } from '../types/club';
-import { SelecaoJogadorSlot } from '../utils/tournamentEngine';
+import { RODADA_SELECAO_CAMPEONATO, SelecaoJogadorSlot } from '../utils/tournamentEngine';
 
 interface SelecaoRodadaSvgProps {
   rodada: number;
@@ -178,13 +178,17 @@ export function SelecaoRodadaSvg({
     return `1 GOL + ${z}-${m}-${a}`;
   })();
 
+  const isCampeonato = rodada === RODADA_SELECAO_CAMPEONATO;
+
   return (
     <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Vencedores & Time Ideal — {rodada}ª Rodada
+              {isCampeonato
+                ? 'Seleção do Campeonato'
+                : `Vencedores & Time Ideal — ${rodada}ª Rodada`}
             </h3>
             {revelacao?.revelada ? (
               <span className="px-2 py-0.5 rounded-full bg-[#A3E635] text-[#071716] text-[10px] font-extrabold inline-flex items-center gap-1">
@@ -210,7 +214,9 @@ export function SelecaoRodadaSvg({
               (revelacao?.observacao
                 ? revelacao.observacao
                 : hasOfficialData
-                ? 'Time ideal mais votado (1 Goleiro + 6 Linha em formação livre) e Melhor Jogador da rodada.'
+                ? isCampeonato
+                  ? 'Seleção ideal mais votada (1 Goleiro + 6 Linha em formação livre) e Melhor Jogador do Campeonato.'
+                  : 'Time ideal mais votado (1 Goleiro + 6 Linha em formação livre) e Melhor Jogador da rodada.'
                 : 'Apuração e prévia exclusivas de Yuri Nogueira antes do encerramento da votação.')}
           </p>
         </div>
@@ -233,7 +239,11 @@ export function SelecaoRodadaSvg({
             <div className="min-w-0">
               <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300 inline-flex items-center gap-1">
                 <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
-                <span>Melhor Jogador da {rodada}ª Rodada</span>
+                <span>
+                  {isCampeonato
+                    ? 'Melhor Jogador do Campeonato'
+                    : `Melhor Jogador da ${rodada}ª Rodada`}
+                </span>
               </p>
               <p className="font-display text-base sm:text-lg font-extrabold text-white truncate">
                 #{String(melhorJogador.numeroCamisa ?? 0).padStart(2, '0')}{' '}
@@ -257,9 +267,15 @@ export function SelecaoRodadaSvg({
       {positioned.length === 0 ? (
         <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-2xl border border-dashed border-slate-300 dark:border-emerald-900/60">
           {melhorJogador
-            ? `Time Ideal da ${rodada}ª Rodada ainda sem escalação completa de Capitães/Presidência.`
+            ? isCampeonato
+              ? 'Seleção do Campeonato ainda sem escalação completa de Capitães/Presidência.'
+              : `Time Ideal da ${rodada}ª Rodada ainda sem escalação completa de Capitães/Presidência.`
             : isYuri
-            ? `Ainda não há votos suficientes na ${rodada}ª Rodada para montar o Time Ideal.`
+            ? isCampeonato
+              ? 'Ainda não há votos suficientes para montar a Seleção do Campeonato.'
+              : `Ainda não há votos suficientes na ${rodada}ª Rodada para montar o Time Ideal.`
+            : isCampeonato
+            ? 'O resultado da Seleção do Campeonato ficará visível assim que a votação for encerrada.'
             : `O resultado da ${rodada}ª Rodada ficará visível assim que a votação for encerrada.`}
         </div>
       ) : (
@@ -269,7 +285,11 @@ export function SelecaoRodadaSvg({
               viewBox="0 0 360 475"
               className="w-full h-auto rounded-2xl shadow-lg border border-emerald-900/70"
               role="img"
-              aria-label={`Campinho do Time Ideal da ${rodada}ª Rodada`}
+              aria-label={
+                isCampeonato
+                  ? 'Campinho da Seleção do Campeonato'
+                  : `Campinho do Time Ideal da ${rodada}ª Rodada`
+              }
             >
               <defs>
                 <linearGradient id="pitchGrad" x1="0" y1="0" x2="0" y2="1">
