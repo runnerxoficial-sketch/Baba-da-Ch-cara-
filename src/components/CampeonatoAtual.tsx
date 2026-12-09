@@ -44,10 +44,7 @@ import {
   getRodadasCampeonato,
   obterPlacarEfetivoJogo,
 } from '../utils/tournamentEngine';
-import {
-  SubmitVoteFirestoreResult,
-  SyncEleitoresResult,
-} from '../services/firestoreSync';
+import { SubmitVoteFirestoreResult } from '../services/firestoreSync';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
 import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
@@ -60,8 +57,6 @@ interface CampeonatoAtualProps {
   isYuri: boolean;
   isFirebaseAdmin?: boolean;
   votosSelecaoSyncStatus?: VotosSelecaoSyncStatus;
-  syncedEleitorTokens?: string[];
-  eleitoresSyncStatus?: SyncEleitoresResult | null;
   anulacoesVoto?: VotoAnulacaoRegistro[];
   campeonato: Campeonato;
   times: TimeCampeonato[];
@@ -75,8 +70,6 @@ interface CampeonatoAtualProps {
   votosCapitaes: VotoCapitaoRodada[];
   revelacoesRodada: RevelacaoRodada[];
   selecaoPrazos: Record<number, VotacaoPrazoConfig>;
-  eleitoresExtras: EleitorExtraRodada[];
-  eleitoresTokens: Record<string, string>;
   mostrarVotosIndividuaisPorRodada: Record<number, boolean>;
   melhoresPorJogador: Record<string, number>;
   disciplinaConfig: DisciplinaConfig;
@@ -89,19 +82,14 @@ interface CampeonatoAtualProps {
   onOpenSumula: (jogoId: string) => void;
   onUpdateDisciplinaConfig: (patch: Partial<DisciplinaConfig>) => void;
   onSubmitVotoCapitao: (
-    voto: VotoCapitaoRodada,
-    token: string
+    voto: VotoCapitaoRodada
   ) => Promise<SubmitVoteFirestoreResult>;
   onRefreshVotos?: () => Promise<void>;
-  onSyncEleitoresAgora?: () => Promise<SyncEleitoresResult>;
   onOpenDiagnostico?: () => void;
   onConnectDirecao?: () => Promise<void>;
   onUpdateSelecaoPrazo: (rodada: number, next: VotacaoPrazoConfig) => void;
-  onAddEleitorExtra: (extra: Omit<EleitorExtraRodada, 'id' | 'token' | 'criadoEm'>) => void;
-  onRemoveEleitorExtra: (extraId: string, deleteVote: boolean) => void;
   onAnnulVotoCapitao?: (
     voto: VotoCapitaoRodada,
-    token: string,
     motivo: string
   ) => Promise<{ ok: boolean; error?: string }>;
   onToggleMostrarVotosIndividuais: (rodada: number, show: boolean) => void;
@@ -128,8 +116,6 @@ export function CampeonatoAtual({
   isYuri,
   isFirebaseAdmin = false,
   votosSelecaoSyncStatus,
-  syncedEleitorTokens = [],
-  eleitoresSyncStatus = null,
   anulacoesVoto = [],
   campeonato,
   times,
@@ -142,8 +128,6 @@ export function CampeonatoAtual({
   votosCapitaes,
   revelacoesRodada,
   selecaoPrazos,
-  eleitoresExtras,
-  eleitoresTokens,
   mostrarVotosIndividuaisPorRodada,
   melhoresPorJogador,
   disciplinaConfig,
@@ -157,12 +141,9 @@ export function CampeonatoAtual({
   onUpdateDisciplinaConfig,
   onSubmitVotoCapitao,
   onRefreshVotos,
-  onSyncEleitoresAgora,
   onOpenDiagnostico,
   onConnectDirecao,
   onUpdateSelecaoPrazo,
-  onAddEleitorExtra,
-  onRemoveEleitorExtra,
   onAnnulVotoCapitao,
   onToggleMostrarVotosIndividuais,
   onRevealRodada,
@@ -1481,8 +1462,6 @@ export function CampeonatoAtual({
           isYuri={isYuri}
           isFirebaseAdmin={isFirebaseAdmin}
           votosSelecaoSyncStatus={votosSelecaoSyncStatus}
-          syncedEleitorTokens={syncedEleitorTokens}
-          eleitoresSyncStatus={eleitoresSyncStatus}
           anulacoesVoto={anulacoesVoto}
           times={times}
           jogos={jogos}
@@ -1492,17 +1471,12 @@ export function CampeonatoAtual({
           votosCapitaes={votosCapitaes}
           revelacoesRodada={revelacoesRodada}
           selecaoPrazos={selecaoPrazos}
-          eleitoresExtras={eleitoresExtras}
-          eleitoresTokens={eleitoresTokens}
           mostrarVotosIndividuaisPorRodada={mostrarVotosIndividuaisPorRodada}
           onSubmitVotoCapitao={onSubmitVotoCapitao}
           onRefreshVotos={onRefreshVotos}
-          onSyncEleitoresAgora={onSyncEleitoresAgora}
           onOpenDiagnostico={onOpenDiagnostico}
           onConnectDirecao={onConnectDirecao}
           onUpdateSelecaoPrazo={onUpdateSelecaoPrazo}
-          onAddEleitorExtra={onAddEleitorExtra}
-          onRemoveEleitorExtra={onRemoveEleitorExtra}
           onAnnulVotoCapitao={onAnnulVotoCapitao}
           onToggleMostrarVotosIndividuais={onToggleMostrarVotosIndividuais}
           onRevealRodada={onRevealRodada}

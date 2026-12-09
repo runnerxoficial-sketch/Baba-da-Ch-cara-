@@ -21,7 +21,6 @@ import {
   runFirebaseVotacaoDiagnostics,
   runTestarComoEleitorAnonimo,
   runTestarGravacaoDirecao,
-  SyncEleitoresResult,
 } from '../services/firestoreSync';
 import { ClubStoreState } from '../types/club';
 
@@ -29,8 +28,6 @@ interface DiagnosticoFirebaseModalProps {
   open: boolean;
   onClose: () => void;
   isDirecao: boolean;
-  expectedEleitoresCount?: number;
-  onSyncEleitoresAgora?: () => Promise<SyncEleitoresResult>;
   publicStoreForRepair?: ClubStoreState;
 }
 
@@ -49,39 +46,23 @@ service cloud.firestore {
       );
     }
 
-    // Tokens privados, convidados extras e anulações (somente Direção)
+    // Histórico de anulações (somente Direção)
     match /votacao_privada/{docId} {
       allow get, list: if isDirecao();
       allow create, update: if isValidId(docId) && isValidVotacaoPrivada(incoming()) && isDirecao();
       allow delete: if isValidId(docId) && isDirecao();
     }
 
-    // Eleitores autorizados da rodada (chaveados pelo token privado)
-    match /eleitores_votacao/{eleitorDocId} {
-      allow get: if isValidId(eleitorDocId) && (
-        isDirecao() || (isSignedIn() && eleitorDocId.size() >= 12)
-      );
-      allow list: if isDirecao();
-      allow create, update: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecao() &&
-        incoming().id == eleitorDocId && incoming().token == eleitorDocId;
-      allow delete: if isValidId(eleitorDocId) && isDirecao();
-    }
-
-    // Votos definitivos: apenas CREATE para eleitores; UPDATE/DELETE/LIST apenas Direção
+    // Votos diretos no app: CREATE único por votoId; LIST/UPDATE/DELETE apenas Direção
     match /votos_selecao/{votoId} {
-      allow get: if isValidId(votoId) && (
-        isDirecao() ||
-        (isSignedIn() && votoId.size() >= 12 &&
-         exists(/databases/$(database)/documents/eleitores_votacao/$(votoId)))
-      );
+      allow get: if isValidId(votoId) && (isDirecao() || isSignedIn());
       allow list: if isDirecao();
-      allow create: if isValidId(votoId) && isSignedIn() && isValidVotoSelecao(incoming()) && (
-        (isDirecao() && votoId == incoming().token && incoming().id == votoId && incoming().eleitorDocId == votoId) ||
-        isMatchingEleitorForVote(votoId, incoming())
-      );
+      allow create: if isValidId(votoId) && isSignedIn() && isValidVotoSelecao(incoming()) &&
+        incoming().id == votoId &&
+        (isDirecao() || incoming().voterUid == request.auth.uid);
       allow update: if isValidId(votoId) && isDirecao() && isValidVotoSelecao(incoming()) &&
-        votoId == incoming().token && incoming().id == votoId &&
-        incoming().token == existing().token && incoming().eleitorId == existing().eleitorId;
+        incoming().id == votoId &&
+        incoming().eleitorId == existing().eleitorId;
       allow delete: if isValidId(votoId) && isDirecao();
     }
   }
@@ -91,8 +72,6 @@ export function DiagnosticoFirebaseModal({
   open,
   onClose,
   isDirecao,
-  expectedEleitoresCount,
-  onSyncEleitoresAgora,
   publicStoreForRepair,
 }: DiagnosticoFirebaseModalProps) {
   const [loading, setLoading] = useState(false);
@@ -102,7 +81,6 @@ export function DiagnosticoFirebaseModal({
   const [testingVoter, setTestingVoter] = useState(false);
   const [voterResult, setVoterResult] = useState<{ ok: boolean; details: string } | null>(null);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
-  const [syncingInvites, setSyncingInvites] = useState(false);
   const [cleaningPublic, setCleaningPublic] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
 
@@ -136,13 +114,6 @@ export function DiagnosticoFirebaseModal({
     }
   };
 
-  const invitesMatch =
-    overview && overview.eleitoresCount !== null
-      ? typeof expectedEleitoresCount === 'number'
-        ? overview.eleitoresCount >= expectedEleitoresCount
-        : overview.eleitoresCount > 0
-      : false;
-
   return (
     <div
       className="fixed inset-0 z-[85] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
@@ -160,7 +131,7 @@ export function DiagnosticoFirebaseModal({
                 Diagnóstico Firebase &amp; Votação
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                Verifique segurança de tokens, login da Direção, Auth Anônimo e testes ponta a ponta
+                Verifique login da Direção, Auth Anônimo, leitura de votos e testes de gravação
               </p>
             </div>
           </div>
@@ -175,7 +146,6 @@ export function DiagnosticoFirebaseModal({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
-          {/* Ambiente Conectado + Checklist Verde/Vermelho */}
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
@@ -223,7 +193,6 @@ export function DiagnosticoFirebaseModal({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {/* 1. Direção Firebase */}
                   <div
                     className={`p-3 rounded-xl border ${
                       overview.direcaoConectada
@@ -242,7 +211,7 @@ export function DiagnosticoFirebaseModal({
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                       {overview.direcaoConectada
                         ? `Conectado com e-mail verificado (${overview.direcaoEmail}).`
-                        : 'Causa: sessão Google da Direção desconectada ou e-mail não verificado. Ação: conecte abaixo.'}
+                        : 'Sessão Google da Direção desconectada ou e-mail não verificado.'}
                     </p>
                     {!overview.direcaoConectada && (
                       <button
@@ -264,7 +233,6 @@ export function DiagnosticoFirebaseModal({
                     )}
                   </div>
 
-                  {/* 2. Auth Anônimo */}
                   <div
                     className={`p-3 rounded-xl border ${
                       overview.anonymousAuthOk
@@ -278,17 +246,16 @@ export function DiagnosticoFirebaseModal({
                       ) : (
                         <AlertTriangle className="w-4 h-4 text-red-500" />
                       )}
-                      <span>Auth Anônimo (Eleitores)</span>
+                      <span>Auth Anônimo (Votantes)</span>
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                       {overview.anonymousAuthOk
                         ? 'Ativo e funcionando normalmente.'
                         : overview.anonymousAuthError ||
-                          'Causa: login anônimo falhou. Ação: ative Authentication > Anônimo no Console.'}
+                          'Ative Authentication > Anônimo no Console.'}
                     </p>
                   </div>
 
-                  {/* 3. Zero Tokens no Documento Público */}
                   <div
                     className={`p-3 rounded-xl border ${
                       overview.clubePublicoSemTokensOk
@@ -302,13 +269,13 @@ export function DiagnosticoFirebaseModal({
                       ) : (
                         <ShieldAlert className="w-4 h-4 text-red-500" />
                       )}
-                      <span>Segurança: clube_publico/main</span>
+                      <span>Documento Público Limpo</span>
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                       {overview.clubePublicoSemTokensOk
-                        ? 'Zero tokens e zero links privados expostos no documento público ✔'
+                        ? 'Sem dados privados de votação expostos ✔'
                         : overview.publicCheckError ||
-                          `Atenção: encontrados ${overview.exposedTokenCount} token(s) e ${overview.exposedExtrasCount} convidado(s) no doc público. Ação: limpe agora.`}
+                          'Encontrados dados legados no documento público.'}
                     </p>
                     {!overview.clubePublicoSemTokensOk && publicStoreForRepair && (
                       <button
@@ -325,85 +292,11 @@ export function DiagnosticoFirebaseModal({
                         }}
                         className="mt-2 min-h-[32px] px-3 py-1 rounded-lg bg-red-500 text-white font-extrabold cursor-pointer"
                       >
-                        {cleaningPublic ? 'Limpando...' : 'Limpar tokens do público'}
+                        {cleaningPublic ? 'Limpando...' : 'Limpar documento público'}
                       </button>
                     )}
                   </div>
 
-                  {/* 4. Leitura votacao_privada/main */}
-                  <div
-                    className={`p-3 rounded-xl border ${
-                      overview.votacaoPrivadaOk
-                        ? 'bg-[#A3E635]/10 border-[#A3E635]/40'
-                        : 'bg-red-500/10 border-red-500/40'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
-                      {overview.votacaoPrivadaOk ? (
-                        <CheckCircle2 className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-                      ) : (
-                        <AlertTriangle className="w-4 h-4 text-red-500" />
-                      )}
-                      <span>Cofre Privado (votacao_privada)</span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                      {overview.votacaoPrivadaOk
-                        ? `Leitura Direção-only ativa (${overview.votacaoPrivadaTokensCount ?? 0} tokens, ${overview.votacaoPrivadaExtrasCount ?? 0} convidados).`
-                        : overview.votacaoPrivadaError ||
-                          'Causa: sem permissão ou regras não publicadas.'}
-                    </p>
-                  </div>
-
-                  {/* 5. Convites em eleitores_votacao vs Esperado */}
-                  <div
-                    className={`p-3 rounded-xl border ${
-                      invitesMatch
-                        ? 'bg-[#A3E635]/10 border-[#A3E635]/40'
-                        : 'bg-red-500/10 border-red-500/40'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
-                      {invitesMatch ? (
-                        <CheckCircle2 className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-                      ) : (
-                        <AlertTriangle className="w-4 h-4 text-red-500" />
-                      )}
-                      <span>Convites em eleitores_votacao</span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                      Banco:{' '}
-                      <strong className="font-mono">
-                        {overview.eleitoresCount !== null ? overview.eleitoresCount : '—'}
-                      </strong>
-                      {typeof expectedEleitoresCount === 'number' && (
-                        <>
-                          {' '}
-                          · Esperado:{' '}
-                          <strong className="font-mono">{expectedEleitoresCount}</strong>
-                        </>
-                      )}
-                    </p>
-                    {!invitesMatch && onSyncEleitoresAgora && (
-                      <button
-                        type="button"
-                        disabled={syncingInvites}
-                        onClick={async () => {
-                          setSyncingInvites(true);
-                          try {
-                            await onSyncEleitoresAgora();
-                            await loadDiagnostics();
-                          } finally {
-                            setSyncingInvites(false);
-                          }
-                        }}
-                        className="mt-2 min-h-[32px] px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
-                      >
-                        {syncingInvites ? 'Sincronizando...' : 'Sincronizar convites agora'}
-                      </button>
-                    )}
-                  </div>
-
-                  {/* 6. Leitura Tempo Real votos_selecao */}
                   <div
                     className={`p-3 rounded-xl border ${
                       overview.votosRealtimeOk
@@ -424,7 +317,7 @@ export function DiagnosticoFirebaseModal({
                         ? `${overview.votosCount ?? 0} voto(s) confirmados no servidor.`
                         : overview.votosRealtimeError ||
                           overview.countsError ||
-                          'Causa: sem permissão para listar votos_selecao.'}
+                          'Sem permissão para listar votos_selecao.'}
                     </p>
                   </div>
                 </div>
@@ -436,7 +329,6 @@ export function DiagnosticoFirebaseModal({
             )}
           </div>
 
-          {/* Testes Ativos */}
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-3">
             <h4 className="font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
@@ -508,28 +400,16 @@ export function DiagnosticoFirebaseModal({
             )}
           </div>
 
-          {/* Passo a passo de Configuração */}
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-2.5">
             <h4 className="font-display font-bold text-slate-900 dark:text-white">
-              Passo a passo no Firebase Console (Configuração)
+              Regras de Votação no Firestore
             </h4>
-            <ol className="list-decimal list-inside space-y-1.5 text-slate-600 dark:text-slate-300 leading-relaxed">
-              <li>
-                <strong>Ativar login anônimo:</strong> no Firebase Console, abra{' '}
-                <code>Authentication &gt; Método de login &gt; Anônimo</code> e deixe{' '}
-                <strong>Ativado</strong> (para eleitores via link votarem direto no Firestore sem criar conta).
-              </li>
-              <li>
-                <strong>Publicar as regras do Firestore:</strong> em{' '}
-                <code>Firestore Database &gt; Regras</code>, confira que o banco{' '}
-                <code>{overview?.databaseId || '(default)'}</code> tem as regras atualizadas abaixo (incluindo <code>votacao_privada</code> e criação única em <code>votos_selecao</code>).
-              </li>
-              <li>
-                <strong>Conferir URL e banco:</strong> acesse sempre o mesmo endereço publicado e verifique acima que <code>Project ID</code> e <code>Database ID</code> batem com o seu Console.
-              </li>
-            </ol>
-
-            <div className="pt-2 space-y-1.5">
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              Votos diretos no app são gravados em <code>votos_selecao</code> com login anônimo
+              (<code>Authentication &gt; Anônimo</code> ativado) e protegidos contra edição após o
+              envio.
+            </p>
+            <div className="pt-1 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-800 dark:text-slate-200">
                   Trecho atualizado (<code>firestore.rules</code>):

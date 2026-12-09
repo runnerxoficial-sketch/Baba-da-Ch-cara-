@@ -276,7 +276,7 @@
     },
     "VotoSelecao": {
       "title": "VotoSelecao",
-      "description": "Round ballot separated by voter role: captains/president submit Time do Dia + Melhor Jogador; guests submit ONLY Melhor Jogador.",
+      "description": "Round ballot separated by voter role: captains/president submit Time do Dia + Melhor Jogador; guests submit ONLY Melhor Jogador directly inside the app.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -295,7 +295,7 @@
         "voterUid": { "type": "string", "maxLength": 128 },
         "enviadoEm": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "rodada", "eleitorDocId", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "token", "melhorJogadorId", "voterUid", "enviadoEm"]
+      "required": ["id", "rodada", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "melhorJogadorId", "voterUid", "enviadoEm"]
     },
     "VotacaoPrivadaDocument": {
       "title": "VotacaoPrivadaDocument",
