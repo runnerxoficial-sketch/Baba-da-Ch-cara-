@@ -60,11 +60,14 @@ import {
   annulVotoSelecaoByDirector,
   buildDirectVoteDocId,
   flushOfflineQueue,
+  forceFetchPublicStateFromServer,
   forceFetchVotosSelecaoFromServer,
   getAllVotacaoRounds,
   getOfflineQueueCount,
   mergeAssociadosContacts,
   migrateLegacyVotesToUnifiedCollection,
+  PublicPublishResult,
+  PublicSyncFeedback,
   pushFinanceiroConfigToFirestore,
   pushFinanceiroMovimentoToFirestore,
   pushBabaRapidoSyncToFirestore,
@@ -72,6 +75,7 @@ import {
   pushMemorialToFirestore,
   pushParticipacaoToFirestore,
   pushPrivateFinanceToFirestore,
+  pushPublicStateConfirmedToFirestore,
   pushPublicStateToFirestore,
   pushVotoCraqueToFirestore,
   resetFinanceiroInFirestore,
@@ -142,6 +146,7 @@ const SESSION_STORAGE_KEY = 'baba_chacara_access_session_v2';
 const BROADCAST_CHANNEL_NAME = 'baba_chacara_sync_v1';
 const PRESIDENT_SEEN_VOTES_KEY = 'baba_president_seen_votes_v1';
 const PRESIDENT_NOTIFS_KEY = 'baba_president_vote_notifs_v1';
+const PENDING_PUBLIC_PUBLISH_KEY = 'baba_pending_public_publish_v1';
 
 interface VoteNotificationItem {
   id: string;
@@ -467,6 +472,16 @@ export default function App() {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('live');
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState('agora');
   const [pendingQueueCount, setPendingQueueCount] = useState(() => getOfflineQueueCount());
+  const [hasPendingPublicPublish, setHasPendingPublicPublish] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(PENDING_PUBLIC_PUBLISH_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [publicSyncFeedback, setPublicSyncFeedback] = useState<PublicSyncFeedback>({
+    status: 'idle',
+  });
 
   const [activeSumulaJogoId, setActiveSumulaJogoId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -650,6 +665,113 @@ export default function App() {
     };
   }, []);
 
+  const hasPendingPublicPublishRef = useRef(hasPendingPublicPublish);
+  hasPendingPublicPublishRef.current = hasPendingPublicPublish;
+
+  const markPendingPublicPublish = useCallback((flag: boolean) => {
+    hasPendingPublicPublishRef.current = flag;
+    setHasPendingPublicPublish(flag);
+    try {
+      if (flag) localStorage.setItem(PENDING_PUBLIC_PUBLISH_KEY, '1');
+      else localStorage.removeItem(PENDING_PUBLIC_PUBLISH_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const isYuriRef = useRef(isYuri);
+  isYuriRef.current = isYuri;
+  const isDiretoriaAtivaRef = useRef(isDiretoriaAtiva);
+  isDiretoriaAtivaRef.current = isDiretoriaAtiva;
+  const isFirebaseAdminRef = useRef(isFirebaseAdmin);
+  isFirebaseAdminRef.current = isFirebaseAdmin;
+  const isGestorFinanceiroRef = useRef(isGestorFinanceiro);
+  isGestorFinanceiroRef.current = isGestorFinanceiro;
+
+  const applyRemotePublicPayload = useCallback(
+    (
+      payload: Partial<ClubStoreState>,
+      updatedAt: string,
+      meta?: { fromCache: boolean },
+      forceOverwrite = false
+    ) => {
+      // Protege alterações locais feitas pela Direção antes de conectar o Google até que sejam publicadas
+      if (!forceOverwrite && hasPendingPublicPublishRef.current && isDiretoriaAtivaRef.current) {
+        return;
+      }
+
+      applyingRemoteRef.current = true;
+      setStore((prev) => {
+        const remoteAssocs = Array.isArray(payload.associados) ? payload.associados : null;
+        let mergedAssocs = prev.associados;
+        if (remoteAssocs) {
+          const prevMap = new Map(prev.associados.map((a) => [a.id, a]));
+          mergedAssocs = remoteAssocs.map((ra) => {
+            const local = prevMap.get(ra.id);
+            return {
+              ...ra,
+              telefone: ra.telefone || local?.telefone || '',
+              email: ra.email || local?.email || '',
+              senhaHash: ra.senhaHash || local?.senhaHash,
+            };
+          });
+          // Só preserva cadastros locais ausentes no remoto se houver fila offline pendente
+          if (getOfflineQueueCount() > 0 && isDiretoriaAtivaRef.current) {
+            for (const local of prev.associados) {
+              if (!remoteAssocs.some((ra) => ra.id === local.id)) {
+                mergedAssocs.push(local);
+              }
+            }
+          }
+        }
+        const manterFinanceiroPrivado = isGestorFinanceiroRef.current;
+        const isDirecaoPriv = isFirebaseAdminRef.current;
+        const safePayload = { ...payload } as Partial<ClubStoreState>;
+        delete safePayload.eleitoresTokens;
+        delete safePayload.eleitoresExtras;
+        delete safePayload.anulacoesVoto;
+        return hydrateStore({
+          ...prev,
+          ...safePayload,
+          classificacaoImportada: payload.classificacaoImportada ?? null,
+          associados: mergedAssocs,
+          financeiroResumoPublico: payload.financeiroResumoPublico,
+          ...(isDirecaoPriv
+            ? {}
+            : {
+                anulacoesVoto: [],
+              }),
+          ...(manterFinanceiroPrivado
+            ? {}
+            : {
+                pagamentos: [],
+                participacoesMensais: [],
+                financeiroMovimentos: [],
+                financeiroConfig: {
+                  ...INITIAL_STATE.financeiroConfig,
+                  saldoInicial: 0,
+                },
+              }),
+        });
+      });
+      setLastUpdatedLabel(
+        new Date(updatedAt).toLocaleTimeString('pt-BR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      );
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+      } else if (!meta?.fromCache) {
+        setSyncStatus('live');
+      }
+      setTimeout(() => {
+        applyingRemoteRef.current = false;
+      }, 50);
+    },
+    []
+  );
+
   // Startup testConnection + Firebase Auth listener
   useEffect(() => {
     testFirestoreConnection().then((res) => {
@@ -667,24 +789,41 @@ export default function App() {
           user.emailVerified,
           user.isAnonymous
         );
+        isFirebaseAdminRef.current = isAdm;
         setIsFirebaseAdmin(isAdm);
         if (isAdm) {
+          if (hasPendingPublicPublishRef.current) {
+            setPublicSyncFeedback({
+              status: 'saving',
+              message: 'Publicando alterações locais da Direção no Firestore…',
+            });
+            const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current);
+            if (pubRes.ok) {
+              markPendingPublicPublish(false);
+              setSyncStatus('live');
+              setLastUpdatedLabel('agora');
+              setPublicSyncFeedback({
+                status: 'saved',
+                message: 'Alterações pendentes publicadas e sincronizadas para todos.',
+                timestampIso: pubRes.updatedAt,
+              });
+            } else {
+              setPublicSyncFeedback({
+                status: pubRes.needsDirecaoAuth ? 'needs_auth' : 'error',
+                message: pubRes.message,
+              });
+            }
+          }
           await flushOfflineQueue();
           setPendingQueueCount(getOfflineQueueCount());
         }
       } else {
+        isFirebaseAdminRef.current = false;
         setIsFirebaseAdmin(false);
       }
     });
     return () => unsubAuth();
-  }, []);
-
-  const isYuriRef = useRef(isYuri);
-  isYuriRef.current = isYuri;
-  const isFirebaseAdminRef = useRef(isFirebaseAdmin);
-  isFirebaseAdminRef.current = isFirebaseAdmin;
-  const isGestorFinanceiroRef = useRef(isGestorFinanceiro);
-  isGestorFinanceiroRef.current = isGestorFinanceiro;
+  }, [markPendingPublicPublish]);
 
   // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
   const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {
@@ -789,68 +928,8 @@ export default function App() {
   // Subscrições em tempo real do Firestore
   useEffect(() => {
     const unsub = subscribeRealtimeClubData(isFirebaseAdmin, {
-      onPublicPayload: (payload, updatedAt) => {
-        applyingRemoteRef.current = true;
-        setStore((prev) => {
-          const remoteAssocs = Array.isArray(payload.associados) ? payload.associados : null;
-          let mergedAssocs = prev.associados;
-          if (remoteAssocs) {
-            const prevMap = new Map(prev.associados.map((a) => [a.id, a]));
-            mergedAssocs = remoteAssocs.map((ra) => {
-              const local = prevMap.get(ra.id);
-              return {
-                ...ra,
-                telefone: ra.telefone || local?.telefone || '',
-                email: ra.email || local?.email || '',
-                senhaHash: ra.senhaHash || local?.senhaHash,
-              };
-            });
-            // Preserva cadastros pendentes locais ainda não enviados ao Firestore
-            for (const local of prev.associados) {
-              if (!remoteAssocs.some((ra) => ra.id === local.id)) {
-                mergedAssocs.push(local);
-              }
-            }
-          }
-        const manterFinanceiroPrivado = isGestorFinanceiroRef.current;
-          const isDirecaoPriv = isFirebaseAdminRef.current;
-          const safePayload = { ...payload } as Partial<ClubStoreState>;
-          delete safePayload.eleitoresTokens;
-          delete safePayload.eleitoresExtras;
-          delete safePayload.anulacoesVoto;
-          return hydrateStore({
-            ...prev,
-            ...safePayload,
-            associados: mergedAssocs,
-            financeiroResumoPublico: payload.financeiroResumoPublico,
-            ...(isDirecaoPriv
-              ? {}
-              : {
-                  anulacoesVoto: [],
-                }),
-            ...(manterFinanceiroPrivado
-              ? {}
-              : {
-                  pagamentos: [],
-                  participacoesMensais: [],
-                  financeiroMovimentos: [],
-                  financeiroConfig: {
-                    ...INITIAL_STATE.financeiroConfig,
-                    saldoInicial: 0,
-                  },
-                }),
-          });
-        });
-        setLastUpdatedLabel(
-          new Date(updatedAt).toLocaleTimeString('pt-BR', {
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-        );
-        setSyncStatus(navigator.onLine ? 'live' : 'offline');
-        setTimeout(() => {
-          applyingRemoteRef.current = false;
-        }, 50);
+      onPublicPayload: (payload, updatedAt, meta) => {
+        applyRemotePublicPayload(payload, updatedAt, meta);
       },
       onPrivateFinance: (priv) => {
         applyingRemoteRef.current = true;
@@ -951,7 +1030,7 @@ export default function App() {
       },
     });
     return () => unsub();
-  }, [isFirebaseAdmin, processPresidentVoteNotifications]);
+  }, [isFirebaseAdmin, processPresidentVoteNotifications, applyRemotePublicPayload]);
 
   const handleRefreshVotosSelecao = useCallback(async () => {
     const rounds = getAllVotacaoRounds(storeRef.current);
@@ -1011,36 +1090,159 @@ export default function App() {
 
   // Push automático para Firestore quando a Direção autenticada altera o store
   const syncStoreToCloud = useCallback(
-    async (nextStore: ClubStoreState, includeFinance = false) => {
-      if (!isFirebaseAdmin || applyingRemoteRef.current) return;
+    async (
+      nextStore: ClubStoreState,
+      includeFinance = false,
+      showFeedback = false
+    ): Promise<PublicPublishResult> => {
+      if (applyingRemoteRef.current) {
+        return { ok: true, message: '' };
+      }
+      if (!isFirebaseAdminRef.current) {
+        if (isDiretoriaAtivaRef.current) {
+          markPendingPublicPublish(true);
+          setSyncStatus('offline');
+          if (showFeedback) {
+            setPublicSyncFeedback({
+              status: 'needs_auth',
+              message:
+                'Alteração salva apenas neste aparelho. Conecte a conta Google da Direção para publicar para todos os perfis.',
+            });
+          }
+        }
+        return {
+          ok: false,
+          needsDirecaoAuth: true,
+          message:
+            'Conecte a conta Google da Direção para publicar para todos os perfis.',
+        };
+      }
+
       setSyncStatus(navigator.onLine ? 'syncing' : 'offline');
-      const okPublic = await pushPublicStateToFirestore(nextStore);
+      if (showFeedback) {
+        setPublicSyncFeedback({
+          status: 'saving',
+          message: 'Salvando e sincronizando Classificação Oficial no Firestore…',
+        });
+      }
+
+      const pubRes = await pushPublicStateConfirmedToFirestore(nextStore);
       let okPriv = true;
       if (includeFinance) {
         okPriv = await pushPrivateFinanceToFirestore(nextStore);
       }
       setPendingQueueCount(getOfflineQueueCount());
-      if (!navigator.onLine) setSyncStatus('offline');
-      else if (okPublic && okPriv) {
-        setSyncStatus('live');
+
+      if (pubRes.ok) {
+        markPendingPublicPublish(false);
+        setSyncStatus(okPriv ? 'live' : 'syncing');
         setLastUpdatedLabel('agora');
+        if (showFeedback) {
+          setPublicSyncFeedback({
+            status: 'saved',
+            message: pubRes.message,
+            timestampIso: pubRes.updatedAt,
+          });
+        }
       } else {
+        if (pubRes.queued) {
+          markPendingPublicPublish(true);
+        }
         setSyncStatus('offline');
+        if (showFeedback || pubRes.permissionDenied || pubRes.sizeExceeded) {
+          setPublicSyncFeedback({
+            status: pubRes.needsDirecaoAuth ? 'needs_auth' : 'error',
+            message: pubRes.message,
+          });
+        }
       }
+      return pubRes;
     },
-    [isFirebaseAdmin]
+    [markPendingPublicPublish]
   );
 
   const commitStore = useCallback(
-    (updater: (prev: ClubStoreState) => ClubStoreState, includeFinance = false) => {
-      setStore((prev) => {
-        const next = updater(prev);
-        void syncStoreToCloud(next, includeFinance);
-        return next;
-      });
+    (
+      updater: (prev: ClubStoreState) => ClubStoreState,
+      includeFinance = false,
+      showPublicFeedback = false
+    ) => {
+      const next = updater(storeRef.current);
+      storeRef.current = next;
+      setStore(next);
+      void syncStoreToCloud(next, includeFinance, showPublicFeedback);
     },
     [syncStoreToCloud]
   );
+
+  const commitStoreConfirmed = useCallback(
+    async (
+      updater: (prev: ClubStoreState) => ClubStoreState,
+      includeFinance = false
+    ): Promise<PublicPublishResult> => {
+      const next = updater(storeRef.current);
+      storeRef.current = next;
+      setStore(next);
+      return syncStoreToCloud(next, includeFinance, true);
+    },
+    [syncStoreToCloud]
+  );
+
+  const handlePublishClassificacaoOficial = useCallback(async () => {
+    if (!isDiretoriaAtivaRef.current) {
+      return {
+        ok: false,
+        message: 'Somente a Diretoria pode publicar a Classificação Oficial.',
+      };
+    }
+    if (!isFirebaseAdminRef.current) {
+      try {
+        const user = await loginDirecaoGoogle();
+        const isAdm = await verifyIsFirebaseAdmin(
+          user.uid,
+          user.email,
+          user.emailVerified,
+          user.isAnonymous
+        );
+        isFirebaseAdminRef.current = isAdm;
+        setIsFirebaseAdmin(isAdm);
+        if (!isAdm) {
+          const msg =
+            'A conta Google escolhida não está autorizada como Direção no Firestore.';
+          setPublicSyncFeedback({ status: 'error', message: msg });
+          return { ok: false, message: msg };
+        }
+      } catch {
+        setAuthModalOpen(true);
+        return {
+          ok: false,
+          needsDirecaoAuth: true,
+          message: 'Faça login com o Google da Direção para publicar para todos.',
+        };
+      }
+    }
+    return syncStoreToCloud(storeRef.current, false, true);
+  }, [syncStoreToCloud]);
+
+  const handleRefreshPublicState = useCallback(async () => {
+    const res = await forceFetchPublicStateFromServer();
+    if (res.ok && res.payload) {
+      applyRemotePublicPayload(
+        res.payload,
+        res.updatedAt || new Date().toISOString(),
+        { fromCache: false },
+        true
+      );
+      return {
+        ok: true,
+        message: 'Classificação oficial atualizada direto do servidor.',
+      };
+    }
+    return {
+      ok: false,
+      message: res.message || 'Não foi possível atualizar do servidor.',
+    };
+  }, [applyRemotePublicPayload]);
 
   const openBabaRapido = useCallback((editEvento?: EventoPontuacao) => {
     setBabaRapidoEditingEvent(editEvento ?? null);
@@ -1501,27 +1703,31 @@ export default function App() {
   };
 
   const handleCancelarPartidaZero = (jogoId: string, sumulaZerada: SumulaJogo) => {
-    commitStore((prev) => ({
-      ...prev,
-      classificacaoImportada: null,
-      eventos: prev.eventos.filter((e) => e.jogoId !== jogoId),
-      votosCraque: prev.votosCraque.filter((v) => v.jogoId !== jogoId),
-      jogos: prev.jogos.map((j) =>
-        j.id === jogoId
-          ? {
-              ...j,
-              status: 'agendado' as const,
-              placarMandante: null,
-              placarVisitante: null,
-              motivoAdiamento: undefined,
-              novaDataAdiamento: undefined,
-            }
-          : j
-      ),
-      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
-        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaZerada : s))
-        : [...prev.sumulas, sumulaZerada],
-    }));
+    commitStore(
+      (prev) => ({
+        ...prev,
+        classificacaoImportada: null,
+        eventos: prev.eventos.filter((e) => e.jogoId !== jogoId),
+        votosCraque: prev.votosCraque.filter((v) => v.jogoId !== jogoId),
+        jogos: prev.jogos.map((j) =>
+          j.id === jogoId
+            ? {
+                ...j,
+                status: 'agendado' as const,
+                placarMandante: null,
+                placarVisitante: null,
+                motivoAdiamento: undefined,
+                novaDataAdiamento: undefined,
+              }
+            : j
+        ),
+        sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+          ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaZerada : s))
+          : [...prev.sumulas, sumulaZerada],
+      }),
+      false,
+      true
+    );
     closeSumula();
   };
 
@@ -1531,25 +1737,29 @@ export default function App() {
     novaData: string,
     sumulaAtualizada: SumulaJogo
   ) => {
-    commitStore((prev) => ({
-      ...prev,
-      classificacaoImportada: null,
-      jogos: prev.jogos.map((j) =>
-        j.id === jogoId
-          ? {
-              ...j,
-              status: 'adiado' as const,
-              placarMandante: null,
-              placarVisitante: null,
-              motivoAdiamento: motivo.trim() || undefined,
-              novaDataAdiamento: novaData.trim() || undefined,
-            }
-          : j
-      ),
-      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
-        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaAtualizada : s))
-        : [...prev.sumulas, sumulaAtualizada],
-    }));
+    commitStore(
+      (prev) => ({
+        ...prev,
+        classificacaoImportada: null,
+        jogos: prev.jogos.map((j) =>
+          j.id === jogoId
+            ? {
+                ...j,
+                status: 'adiado' as const,
+                placarMandante: null,
+                placarVisitante: null,
+                motivoAdiamento: motivo.trim() || undefined,
+                novaDataAdiamento: novaData.trim() || undefined,
+              }
+            : j
+        ),
+        sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+          ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaAtualizada : s))
+          : [...prev.sumulas, sumulaAtualizada],
+      }),
+      false,
+      true
+    );
     closeSumula();
   };
 
@@ -1654,57 +1864,65 @@ export default function App() {
     placarVisitante: number,
     sumulaFinal: SumulaJogo
   ) => {
-    commitStore((prev) => ({
-      ...prev,
-      classificacaoImportada: null,
-      jogos: prev.jogos.map((j) =>
-        j.id === jogoId
-          ? {
-              ...j,
-              placarMandante,
-              placarVisitante,
-              status: 'finalizado',
-            }
-          : j
-      ),
-      sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
-        ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaFinal : s))
-        : [...prev.sumulas, sumulaFinal],
-    }));
+    commitStore(
+      (prev) => ({
+        ...prev,
+        classificacaoImportada: null,
+        jogos: prev.jogos.map((j) =>
+          j.id === jogoId
+            ? {
+                ...j,
+                placarMandante,
+                placarVisitante,
+                status: 'finalizado',
+              }
+            : j
+        ),
+        sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+          ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaFinal : s))
+          : [...prev.sumulas, sumulaFinal],
+      }),
+      false,
+      true
+    );
   };
 
   const handleReabrirSumula = (jogoId: string) => {
     const autorNome =
       loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente;
-    commitStore((prev) => ({
-      ...prev,
-      classificacaoImportada: null,
-      jogos: prev.jogos.map((j) =>
-        j.id === jogoId ? { ...j, status: 'em_andamento' } : j
-      ),
-      sumulas: prev.sumulas.map((s) =>
-        s.jogoId === jogoId
-          ? {
-              ...s,
-              encerrada: false,
-              periodoAtual: s.periodoAtual === 'encerrado' ? '2T' : s.periodoAtual,
-              parada: true,
-              cronometroIniciadoEm: null,
-              historico: [
-                ...(s.historico ?? []),
-                {
-                  id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                  acao: 'reabriu' as const,
-                  descricao: 'Súmula reaberta pela Direção',
-                  autorNome,
-                  autorId: loggedAssociado?.id,
-                  dataHora: new Date().toISOString(),
-                },
-              ].slice(-60),
-            }
-          : s
-      ),
-    }));
+    commitStore(
+      (prev) => ({
+        ...prev,
+        classificacaoImportada: null,
+        jogos: prev.jogos.map((j) =>
+          j.id === jogoId ? { ...j, status: 'em_andamento' } : j
+        ),
+        sumulas: prev.sumulas.map((s) =>
+          s.jogoId === jogoId
+            ? {
+                ...s,
+                encerrada: false,
+                periodoAtual: s.periodoAtual === 'encerrado' ? '2T' : s.periodoAtual,
+                parada: true,
+                cronometroIniciadoEm: null,
+                historico: [
+                  ...(s.historico ?? []),
+                  {
+                    id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    acao: 'reabriu' as const,
+                    descricao: 'Súmula reaberta pela Direção',
+                    autorNome,
+                    autorId: loggedAssociado?.id,
+                    dataHora: new Date().toISOString(),
+                  },
+                ].slice(-60),
+              }
+            : s
+        ),
+      }),
+      false,
+      true
+    );
   };
 
   const handleUpsertCalendarEvento = (dataIso: string, payload: Omit<CalendarioEvento, 'id'>) => {
@@ -2044,24 +2262,28 @@ export default function App() {
   };
 
   const handleUpdateTime = (timeId: string, patch: Partial<TimeCampeonato>) => {
-    commitStore((prev) => {
-      const nextTimes = prev.times.map((t) => (t.id === timeId ? { ...t, ...patch } : t));
-      const captainIds = new Set(
-        nextTimes.map((t) => t.capitaoAssociadoId).filter((id): id is string => Boolean(id))
-      );
-      const nextAssocs =
-        'capitaoAssociadoId' in patch
-          ? prev.associados.map((a) => ({
-              ...a,
-              ehCapitao: captainIds.has(a.id),
-            }))
-          : prev.associados;
-      return {
-        ...prev,
-        times: nextTimes,
-        associados: nextAssocs,
-      };
-    });
+    commitStore(
+      (prev) => {
+        const nextTimes = prev.times.map((t) => (t.id === timeId ? { ...t, ...patch } : t));
+        const captainIds = new Set(
+          nextTimes.map((t) => t.capitaoAssociadoId).filter((id): id is string => Boolean(id))
+        );
+        const nextAssocs =
+          'capitaoAssociadoId' in patch
+            ? prev.associados.map((a) => ({
+                ...a,
+                ehCapitao: captainIds.has(a.id),
+              }))
+            : prev.associados;
+        return {
+          ...prev,
+          times: nextTimes,
+          associados: nextAssocs,
+        };
+      },
+      false,
+      true
+    );
   };
 
   const handleUpdateParticipacao = (
@@ -2571,31 +2793,48 @@ export default function App() {
               </span>
 
               {/* Indicador de Sincronização em Tempo Real */}
-              <div
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                  syncStatus === 'live'
-                    ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635]'
-                    : syncStatus === 'syncing'
-                    ? 'bg-amber-400/15 border-amber-400/40 text-amber-600 dark:text-amber-300'
-                    : 'bg-slate-200 dark:bg-[#112E2B] border-slate-300 dark:border-emerald-900 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {syncStatus === 'offline' ? (
+              {nivelAcesso === 'direcao' && !isFirebaseAdmin ? (
+                <button
+                  type="button"
+                  onClick={handleConnectDirecao}
+                  title="Conecte sua conta Google da Direção para publicar alterações para todos os perfis"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border bg-amber-400/15 border-amber-400/50 text-amber-700 dark:text-amber-300 hover:bg-amber-400/25 cursor-pointer"
+                >
                   <WifiOff className="w-3 h-3 shrink-0" />
-                ) : (
-                  <Wifi className="w-3 h-3 shrink-0" />
-                )}
-                <span className="hidden sm:inline">
-                  {syncStatus === 'live'
-                    ? `Ao vivo • atualizado ${lastUpdatedLabel}`
-                    : syncStatus === 'syncing'
-                    ? 'Sincronizando…'
-                    : `Offline${pendingQueueCount > 0 ? ` (${pendingQueueCount} na fila)` : ''}`}
-                </span>
-                <span className="sm:hidden">
-                  {syncStatus === 'live' ? 'Ao vivo' : syncStatus === 'syncing' ? 'Sincr.' : 'Offline'}
-                </span>
-              </div>
+                  <span className="hidden sm:inline">
+                    {hasPendingPublicPublish
+                      ? 'Sync Google pendente (alterações locais)'
+                      : 'Conectar Google para publicar'}
+                  </span>
+                  <span className="sm:hidden">Sync pendente</span>
+                </button>
+              ) : (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    syncStatus === 'live'
+                      ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635]'
+                      : syncStatus === 'syncing'
+                      ? 'bg-amber-400/15 border-amber-400/40 text-amber-600 dark:text-amber-300'
+                      : 'bg-slate-200 dark:bg-[#112E2B] border-slate-300 dark:border-emerald-900 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {syncStatus === 'offline' ? (
+                    <WifiOff className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Wifi className="w-3 h-3 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {syncStatus === 'live'
+                      ? `Ao vivo • atualizado ${lastUpdatedLabel}`
+                      : syncStatus === 'syncing'
+                      ? 'Sincronizando…'
+                      : `Offline${pendingQueueCount > 0 ? ` (${pendingQueueCount} na fila)` : ''}`}
+                  </span>
+                  <span className="sm:hidden">
+                    {syncStatus === 'live' ? 'Ao vivo' : syncStatus === 'syncing' ? 'Sincr.' : 'Offline'}
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -2901,6 +3140,13 @@ export default function App() {
                   loggedAssociado={loggedAssociado}
                   isYuri={isYuri}
                   isFirebaseAdmin={isFirebaseAdmin}
+                  hasPendingPublicPublish={hasPendingPublicPublish}
+                  publicSyncFeedback={publicSyncFeedback}
+                  onDismissPublicSyncFeedback={() =>
+                    setPublicSyncFeedback({ status: 'idle' })
+                  }
+                  onPublishClassificacaoOficial={handlePublishClassificacaoOficial}
+                  onRefreshPublicState={handleRefreshPublicState}
                   votosSelecaoSyncStatus={votosSelecaoSyncStatus}
                   anulacoesVoto={store.anulacoesVoto || []}
                   campeonato={store.campeonatoAtual}
@@ -2923,32 +3169,68 @@ export default function App() {
                   classificacao={classificacao}
                   explicacoesDesempate={explicacoesDesempate}
                   onUpdateCampeonato={(patch: Partial<Campeonato>) =>
-                    commitStore((prev) => ({
-                      ...prev,
-                      campeonatoAtual: { ...prev.campeonatoAtual, ...patch },
-                    }))
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        campeonatoAtual: { ...prev.campeonatoAtual, ...patch },
+                      }),
+                      false,
+                      true
+                    )
                   }
                   onUpdateTime={handleUpdateTime}
                   onUpdateJogo={(jogoId: string, patch: Partial<Jogo>) =>
-                    commitStore((prev) => ({
-                      ...prev,
-                      classificacaoImportada: null,
-                      jogos: prev.jogos.map((j) => (j.id === jogoId ? { ...j, ...patch } : j)),
-                    }))
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        classificacaoImportada: null,
+                        jogos: prev.jogos.map((j) => (j.id === jogoId ? { ...j, ...patch } : j)),
+                      }),
+                      false,
+                      true
+                    )
+                  }
+                  onBatchUpdateJogosAndCampeonato={(updates, campPatch) =>
+                    commitStoreConfirmed((prev) => {
+                      const patchMap = new Map(updates.map((u) => [u.jogoId, u.patch]));
+                      return {
+                        ...prev,
+                        classificacaoImportada:
+                          updates.length > 0 ? null : prev.classificacaoImportada,
+                        jogos:
+                          updates.length > 0
+                            ? prev.jogos.map((j) => {
+                                const p = patchMap.get(j.id);
+                                return p ? { ...j, ...p } : j;
+                              })
+                            : prev.jogos,
+                        campeonatoAtual: campPatch
+                          ? { ...prev.campeonatoAtual, ...campPatch }
+                          : prev.campeonatoAtual,
+                      };
+                    })
                   }
                   onRegenerarTabela={() =>
-                    commitStore((prev) => ({
-                      ...prev,
-                      classificacaoImportada: null,
-                      jogos: gerarTabelaTurnoReturno(prev.times, prev.campeonatoAtual.id),
-                    }))
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        classificacaoImportada: null,
+                        jogos: gerarTabelaTurnoReturno(prev.times, prev.campeonatoAtual.id),
+                      }),
+                      false,
+                      true
+                    )
                   }
                   onOpenSumula={openSumula}
                   onUpdateDisciplinaConfig={(patch: Partial<DisciplinaConfig>) =>
-                    commitStore((prev) => ({
-                      ...prev,
-                      disciplinaConfig: { ...prev.disciplinaConfig, ...patch },
-                    }))
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        disciplinaConfig: { ...prev.disciplinaConfig, ...patch },
+                      }),
+                      false,
+                      true
+                    )
                   }
                   onSubmitVotoCapitao={handleSubmitVotoCapitao}
                   onRefreshVotos={handleRefreshVotosSelecao}
@@ -3519,12 +3801,12 @@ export default function App() {
         onApplyImport={(nextStore) => {
           setCopaBackupStore(store);
           const hydrated = hydrateStore(nextStore);
-          commitStore(() => hydrated, true);
+          commitStore(() => hydrated, true, true);
         }}
         onUndoImport={() => {
           if (!copaBackupStore) return;
           const restored = hydrateStore(copaBackupStore);
-          commitStore(() => restored, true);
+          commitStore(() => restored, true, true);
           setCopaBackupStore(null);
         }}
       />

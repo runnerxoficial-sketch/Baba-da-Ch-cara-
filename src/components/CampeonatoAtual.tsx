@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Cloud,
   Copy,
   Download,
   Edit3,
   ExternalLink,
   HelpCircle,
+  Loader2,
   Play,
   RefreshCw,
   RotateCcw,
@@ -15,6 +17,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trophy,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -46,7 +49,11 @@ import {
   obterPlacarEfetivoJogo,
   RODADA_SELECAO_CAMPEONATO,
 } from '../utils/tournamentEngine';
-import { SubmitVoteFirestoreResult } from '../services/firestoreSync';
+import {
+  PublicPublishResult,
+  PublicSyncFeedback,
+  SubmitVoteFirestoreResult,
+} from '../services/firestoreSync';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
 import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
@@ -58,6 +65,11 @@ interface CampeonatoAtualProps {
   loggedAssociado: Associado | null;
   isYuri: boolean;
   isFirebaseAdmin?: boolean;
+  hasPendingPublicPublish?: boolean;
+  publicSyncFeedback?: PublicSyncFeedback;
+  onDismissPublicSyncFeedback?: () => void;
+  onPublishClassificacaoOficial?: () => Promise<PublicPublishResult | { ok: boolean; message: string }>;
+  onRefreshPublicState?: () => Promise<{ ok: boolean; message: string }>;
   votosSelecaoSyncStatus?: VotosSelecaoSyncStatus;
   anulacoesVoto?: VotoAnulacaoRegistro[];
   campeonato: Campeonato;
@@ -80,6 +92,10 @@ interface CampeonatoAtualProps {
   onUpdateCampeonato: (patch: Partial<Campeonato>) => void;
   onUpdateTime: (timeId: string, patch: Partial<TimeCampeonato>) => void;
   onUpdateJogo: (jogoId: string, patch: Partial<Jogo>) => void;
+  onBatchUpdateJogosAndCampeonato?: (
+    updates: Array<{ jogoId: string; patch: Partial<Jogo> }>,
+    campPatch?: Partial<Campeonato>
+  ) => Promise<PublicPublishResult>;
   onRegenerarTabela: () => void;
   onOpenSumula: (jogoId: string) => void;
   onUpdateDisciplinaConfig: (patch: Partial<DisciplinaConfig>) => void;
@@ -121,6 +137,11 @@ export function CampeonatoAtual({
   loggedAssociado,
   isYuri,
   isFirebaseAdmin = false,
+  hasPendingPublicPublish = false,
+  publicSyncFeedback,
+  onDismissPublicSyncFeedback,
+  onPublishClassificacaoOficial,
+  onRefreshPublicState,
   votosSelecaoSyncStatus,
   anulacoesVoto = [],
   campeonato,
@@ -142,6 +163,7 @@ export function CampeonatoAtual({
   onUpdateCampeonato,
   onUpdateTime,
   onUpdateJogo,
+  onBatchUpdateJogosAndCampeonato,
   onRegenerarTabela,
   onOpenSumula,
   onUpdateDisciplinaConfig,
@@ -201,11 +223,14 @@ export function CampeonatoAtual({
   const [linkCopaDraft, setLinkCopaDraft] = useState(campeonato.linkCopaFacil);
   const [obsLayoutDraft, setObsLayoutDraft] = useState(campeonato.layoutObservacoes);
 
-  // Sincronização Copa Fácil
+  // Sincronização Copa Fácil & Firestore
   const [showCopaSync, setShowCopaSync] = useState(false);
   const [copiedCopaTabela, setCopiedCopaTabela] = useState(false);
   const [copaPasteText, setCopaPasteText] = useState('');
   const [copaSyncMsg, setCopaSyncMsg] = useState('');
+  const [publishingNow, setPublishingNow] = useState(false);
+  const [refreshingNow, setRefreshingNow] = useState(false);
+  const [refreshStatusMsg, setRefreshStatusMsg] = useState<string | null>(null);
 
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
   const sumulaMap = useMemo(() => new Map(sumulas.map((s) => [s.jogoId, s])), [sumulas]);
@@ -324,7 +349,30 @@ export function CampeonatoAtual({
     URL.revokeObjectURL(url);
   };
 
-  const handleApplyCopaPaste = () => {
+  const handlePublishClick = async () => {
+    if (!onPublishClassificacaoOficial) return;
+    setPublishingNow(true);
+    try {
+      await onPublishClassificacaoOficial();
+    } finally {
+      setPublishingNow(false);
+    }
+  };
+
+  const handleRefreshClick = async () => {
+    if (!onRefreshPublicState) return;
+    setRefreshingNow(true);
+    setRefreshStatusMsg(null);
+    try {
+      const res = await onRefreshPublicState();
+      setRefreshStatusMsg(res.message);
+      setTimeout(() => setRefreshStatusMsg(null), 4000);
+    } finally {
+      setRefreshingNow(false);
+    }
+  };
+
+  const handleApplyCopaPaste = async () => {
     if (nivelAcesso !== 'direcao') return;
     const raw = copaPasteText.trim();
     if (!raw) {
@@ -337,7 +385,7 @@ export function CampeonatoAtual({
       .map((l) => l.trim())
       .filter(Boolean);
 
-    let atualizados = 0;
+    const updatesMap = new Map<string, Partial<Jogo>>();
     const normalizeTeam = (txt: string) =>
       txt
         .toLowerCase()
@@ -354,12 +402,11 @@ export function CampeonatoAtual({
         const gvStr = csvParts[6].trim();
         const jogoMatch = jogos.find((j) => j.numeroJogo === numJogo);
         if (jogoMatch && gmStr !== '' && gvStr !== '' && !Number.isNaN(Number(gmStr)) && !Number.isNaN(Number(gvStr))) {
-          onUpdateJogo(jogoMatch.id, {
+          updatesMap.set(jogoMatch.id, {
             placarMandante: Number(gmStr),
             placarVisitante: Number(gvStr),
             status: 'finalizado',
           });
-          atualizados++;
           continue;
         }
       }
@@ -375,12 +422,11 @@ export function CampeonatoAtual({
           const numJogo = Number(numPrefix[1]);
           const jogoByNum = jogos.find((j) => j.numeroJogo === numJogo);
           if (jogoByNum) {
-            onUpdateJogo(jogoByNum.id, {
+            updatesMap.set(jogoByNum.id, {
               placarMandante: gm,
               placarVisitante: gv,
               status: 'finalizado',
             });
-            atualizados++;
             continue;
           }
         }
@@ -399,29 +445,47 @@ export function CampeonatoAtual({
           ) || jogos.find((j) => j.timeMandanteId === firstTeam.id && j.timeVisitanteId === secondTeam.id);
 
           if (targetJogo) {
-            onUpdateJogo(targetJogo.id, {
+            updatesMap.set(targetJogo.id, {
               placarMandante: gm,
               placarVisitante: gv,
               status: 'finalizado',
             });
-            atualizados++;
           }
         }
       }
     }
 
-    onUpdateCampeonato({
+    const updates = Array.from(updatesMap.entries()).map(([jogoId, patch]) => ({
+      jogoId,
+      patch,
+    }));
+    const atualizados = updates.length;
+    const campPatch: Partial<Campeonato> = {
       layoutObservacoes:
         atualizados > 0
           ? `Sincronizado manualmente com Copa Fácil (${atualizados} placar(es) atualizado(s)).`
           : raw.slice(0, 260),
-    });
-    setCopaSyncMsg(
-      atualizados > 0
-        ? `${atualizados} jogo(s) atualizado(s) na tabela e classificação!`
-        : 'Notas de sincronização do Copa Fácil atualizadas.'
-    );
-    setTimeout(() => setCopaSyncMsg(''), 4000);
+    };
+
+    if (onBatchUpdateJogosAndCampeonato) {
+      const res = await onBatchUpdateJogosAndCampeonato(updates, campPatch);
+      setCopaSyncMsg(
+        res.ok
+          ? `${atualizados} jogo(s) atualizado(s) e publicados no Firestore para todos!`
+          : res.message
+      );
+    } else {
+      for (const u of updates) {
+        onUpdateJogo(u.jogoId, u.patch);
+      }
+      onUpdateCampeonato(campPatch);
+      setCopaSyncMsg(
+        atualizados > 0
+          ? `${atualizados} jogo(s) atualizado(s) na tabela e classificação!`
+          : 'Notas de sincronização do Copa Fácil atualizadas.'
+      );
+    }
+    setTimeout(() => setCopaSyncMsg(''), 5000);
   };
 
   return (
@@ -742,17 +806,128 @@ export function CampeonatoAtual({
         </div>
       </div>
 
+      {/* Banner de Sincronização Pública da Direção / Confirmação Firestore */}
+      {nivelAcesso === 'direcao' && !isFirebaseAdmin && (
+        <div className="rounded-2xl p-4 bg-amber-500/12 border border-amber-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-0.5">
+              <p className="font-bold text-amber-800 dark:text-amber-200">
+                {hasPendingPublicPublish
+                  ? 'Alterações locais pendentes de publicação no Firestore'
+                  : 'Conta Google da Direção não conectada neste aparelho'}
+              </p>
+              <p className="text-amber-700 dark:text-amber-300/90">
+                {hasPendingPublicPublish
+                  ? 'As alterações feitas na Classificação Oficial estão apenas neste aparelho. Conecte o Google da Direção para publicar para Associados, Capitães e Convidados.'
+                  : 'Para que placares, súmulas e alterações da Classificação Oficial apareçam para todos os perfis em tempo real, conecte sua conta Google da Direção.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={publishingNow}
+            onClick={handlePublishClick}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+          >
+            {publishingNow ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Cloud className="w-4 h-4" />
+            )}
+            <span>
+              {hasPendingPublicPublish
+                ? 'Conectar Google e Publicar'
+                : 'Conectar Google da Direção'}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {publicSyncFeedback &&
+        publicSyncFeedback.status !== 'idle' &&
+        !(nivelAcesso === 'direcao' && !isFirebaseAdmin && publicSyncFeedback.status === 'needs_auth') && (
+          <div
+            className={`rounded-2xl px-4 py-3 border text-xs flex items-center justify-between gap-3 ${
+              publicSyncFeedback.status === 'saved'
+                ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-emerald-900 dark:text-[#A3E635]'
+                : publicSyncFeedback.status === 'saving'
+                ? 'bg-sky-500/12 border-sky-500/40 text-sky-700 dark:text-sky-300'
+                : publicSyncFeedback.status === 'needs_auth'
+                ? 'bg-amber-500/12 border-amber-500/40 text-amber-800 dark:text-amber-200'
+                : 'bg-red-500/12 border-red-500/45 text-red-700 dark:text-red-300'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {publicSyncFeedback.status === 'saving' ? (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+              ) : publicSyncFeedback.status === 'saved' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span className="font-semibold">{publicSyncFeedback.message}</span>
+            </div>
+            {onDismissPublicSyncFeedback && publicSyncFeedback.status !== 'saving' && (
+              <button
+                type="button"
+                onClick={onDismissPublicSyncFeedback}
+                aria-label="Fechar aviso de sincronização"
+                className="p-1 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
+
       {/* SUB-ABA 1: CLASSIFICAÇÃO (8 Critérios + Últimos 5 + Status Final) */}
       {effectiveSubTab === 'classificacao' && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                Classificação Oficial (100% via Súmulas)
-              </h2>
-              <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
-                Top 2 avançam à Grande Final
-              </span>
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Classificação Oficial (100% via Súmulas)
+                </h2>
+                <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                  Top 2 avançam à Grande Final
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {refreshStatusMsg && (
+                  <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                    {refreshStatusMsg}
+                  </span>
+                )}
+                {onRefreshPublicState && (
+                  <button
+                    type="button"
+                    disabled={refreshingNow}
+                    onClick={handleRefreshClick}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingNow ? 'animate-spin' : ''}`} />
+                    <span>{refreshingNow ? 'Atualizando…' : 'Atualizar'}</span>
+                  </button>
+                )}
+                {nivelAcesso === 'direcao' && onPublishClassificacaoOficial && (
+                  <button
+                    type="button"
+                    disabled={publishingNow}
+                    onClick={handlePublishClick}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {publishingNow ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5" />
+                    )}
+                    <span>{publishingNow ? 'Publicando…' : 'Publicar Agora'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -913,7 +1088,7 @@ export function CampeonatoAtual({
                       onUpdateJogo(finalJogo.id, {
                         timeMandanteId: classificacao[0].time.id,
                         timeVisitanteId: classificacao[1].time.id,
-                        rotuloConfronto: undefined,
+                        rotuloConfronto: '',
                       })
                     }
                     className="min-h-[40px] px-3 py-2 rounded-xl bg-[#071716] border border-emerald-800 text-xs font-semibold text-slate-200 cursor-pointer"

@@ -105,6 +105,31 @@ export function getOfflineQueueCount(): number {
   return readOfflineQueue().length;
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => stripUndefinedDeep(item))
+      .filter((item) => item !== undefined) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      const cleaned = stripUndefinedDeep(v);
+      if (cleaned !== undefined) {
+        out[k] = cleaned;
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export function buildPublicPayload(state: ClubStoreState): Record<string, unknown> {
   // Strip private PII (telefone / email / senhaHash) from public document
   const sanitizedAssociados = state.associados.map((a) => {
@@ -120,6 +145,12 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
   const publicHomenagens = (state.memorialHomenagens || []).filter(
     (h) => h.status !== 'removido'
   );
+
+  // Evita estourar o limite de 1 MB de clube_publico/main com imagem base64 duplicada (já salva em memorial/bolt)
+  const publicMemorial =
+    state.memorial?.fotoDataUrl && state.memorial.fotoDataUrl.length > 200_000
+      ? { ...state.memorial, fotoDataUrl: undefined }
+      : state.memorial;
 
   // Transparência financeira para associados: por padrão TODOS desligados -> ZERO campos financeiros no público
   const showCaixaEGastos = Boolean(state.financeiroConfig?.mostrarCaixaEGastos);
@@ -232,7 +263,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
   // SEGURANÇA: Tokens de eleitores (eleitoresTokens), lista de tokens convidados (eleitoresExtras),
   // anulações (anulacoesVoto) e votos individuais (votos_selecao) NUNCA entram no clube_publico/main.
   // Apenas o resultado agregado publicado/encerrado (revelacoesRodada) fica no documento público.
-  return {
+  return stripUndefinedDeep({
     configuracoes: state.configuracoes,
     campeonatoAtual: state.campeonatoAtual,
     times: state.times,
@@ -261,7 +292,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     },
     classificacaoImportada: state.classificacaoImportada ?? null,
     ...(publicFinanceSummary ? { financeiroResumoPublico: publicFinanceSummary } : {}),
-    memorial: state.memorial,
+    memorial: publicMemorial,
     memorialHomenagens: publicHomenagens,
     eventosPontuacao: state.eventosPontuacao || [],
     capasConfig: state.capasConfig || {
@@ -272,7 +303,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     },
     disciplinaProcessos: state.disciplinaProcessos || [],
     disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
-  };
+  });
 }
 
 export function buildPrivateFinancePayload(state: ClubStoreState): {
@@ -333,41 +364,186 @@ export async function verifyIsFirebaseAdmin(
   }
 }
 
-export async function pushPublicStateToFirestore(state: ClubStoreState): Promise<boolean> {
+export interface PublicSyncFeedback {
+  status: 'idle' | 'saving' | 'saved' | 'needs_auth' | 'error';
+  message?: string;
+  timestampIso?: string;
+}
+
+export interface PublicPublishResult {
+  ok: boolean;
+  needsDirecaoAuth?: boolean;
+  permissionDenied?: boolean;
+  offline?: boolean;
+  queued?: boolean;
+  sizeExceeded?: boolean;
+  updatedAt?: string;
+  message: string;
+}
+
+export async function pushPublicStateConfirmedToFirestore(
+  state: ClubStoreState
+): Promise<PublicPublishResult> {
   const user = auth.currentUser;
+  if (!user || user.isAnonymous || !user.emailVerified) {
+    return {
+      ok: false,
+      needsDirecaoAuth: true,
+      message:
+        'Conecte sua conta Google da Direção para publicar a Classificação Oficial e alterações do campeonato para todos os perfis.',
+    };
+  }
+
   const payload = buildPublicPayload(state);
+  const updatedAt = new Date().toISOString();
   const body = {
     schemaVersion: 2,
-    updatedAt: new Date().toISOString(),
-    ...(user?.uid ? { updatedByUid: user.uid } : {}),
+    updatedAt,
+    updatedByUid: user.uid,
     payload,
   };
 
   try {
     const approxBytes = new TextEncoder().encode(JSON.stringify(body)).length;
+    if (approxBytes > 980_000) {
+      return {
+        ok: false,
+        sizeExceeded: true,
+        message: `Os dados públicos do campeonato atingiram ${Math.round(
+          approxBytes / 1024
+        )} KB (limite 980 KB do Firestore). Remova imagens ou arquivos grandes antes de publicar.`,
+      };
+    }
     if (approxBytes > 700_000) {
       console.warn(
-        `[Firestore] clube_publico/main aproximando do limite de 1 MB (${Math.round(approxBytes / 1024)} KB).`
+        `[Firestore] clube_publico/main aproximando do limite de 1 MB (${Math.round(
+          approxBytes / 1024
+        )} KB).`
       );
     }
   } catch {
     // ignore size estimate error
   }
 
-  if (!navigator.onLine || !user) {
-    if (user) {
-      enqueueOfflineMutation({ kind: 'public_state', docId: 'main', data: body });
-    }
-    return false;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineMutation({ kind: 'public_state', docId: 'main', data: body });
+    return {
+      ok: false,
+      offline: true,
+      queued: true,
+      message:
+        'Sem conexão com a internet. A alteração foi salva neste aparelho e será publicada automaticamente ao reconectar.',
+    };
   }
 
   try {
-    await setDoc(doc(db, 'clube_publico', 'main'), body);
-    return true;
-  } catch (err) {
+    const publicRef = doc(db, 'clube_publico', 'main');
+    await setDoc(publicRef, body);
+    await waitForPendingWrites(db);
+    const verifySnap = await getDocFromServer(publicRef);
+    if (!verifySnap.exists()) {
+      return {
+        ok: false,
+        message:
+          'O servidor do Firestore não confirmou a publicação em clube_publico/main. Tente novamente.',
+      };
+    }
+    const cleanQueue = readOfflineQueue().filter(
+      (item) => !(item.kind === 'public_state' && item.docId === 'main')
+    );
+    writeOfflineQueue(cleanQueue);
+    return {
+      ok: true,
+      updatedAt,
+      message: 'Classificação oficial salva e sincronizada para todos.',
+    };
+  } catch (err: unknown) {
     handleFirestoreError(err, OperationType.WRITE, PUBLIC_DOC_PATH);
-    enqueueOfflineMutation({ kind: 'public_state', docId: 'main', data: body });
-    return false;
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+
+    if (
+      code === 'permission-denied' ||
+      msg.includes('PERMISSION_DENIED') ||
+      msg.toLowerCase().includes('permission')
+    ) {
+      return {
+        ok: false,
+        permissionDenied: true,
+        message:
+          'Permissão negada no Firestore ao gravar clube_publico/main. Confirme se o login Google ativo pertence à Direção.',
+      };
+    }
+
+    if (
+      code === 'unavailable' ||
+      msg.toLowerCase().includes('offline') ||
+      msg.toLowerCase().includes('network')
+    ) {
+      enqueueOfflineMutation({ kind: 'public_state', docId: 'main', data: body });
+      return {
+        ok: false,
+        offline: true,
+        queued: true,
+        message:
+          'Conexão instável com o Firestore. Alteração colocada na fila local para reenvio automático.',
+      };
+    }
+
+    return {
+      ok: false,
+      message: `Falha ao salvar Classificação Oficial no Firestore (${code || msg}).`,
+    };
+  }
+}
+
+export async function pushPublicStateToFirestore(state: ClubStoreState): Promise<boolean> {
+  const res = await pushPublicStateConfirmedToFirestore(state);
+  return res.ok;
+}
+
+export async function forceFetchPublicStateFromServer(): Promise<{
+  ok: boolean;
+  payload?: Partial<ClubStoreState>;
+  updatedAt?: string;
+  message?: string;
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      message: 'Sem conexão com a internet para consultar o servidor.',
+    };
+  }
+  try {
+    const snap = await getDocFromServer(doc(db, 'clube_publico', 'main'));
+    if (!snap.exists()) {
+      return {
+        ok: false,
+        message: 'Nenhum dado publicado encontrado no Firestore (clube_publico/main).',
+      };
+    }
+    const raw = snap.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
+    if (!raw?.payload) {
+      return {
+        ok: false,
+        message: 'Documento público no servidor ainda sem conteúdo.',
+      };
+    }
+    return {
+      ok: true,
+      payload: raw.payload,
+      updatedAt: raw.updatedAt || new Date().toISOString(),
+    };
+  } catch (err: unknown) {
+    handleFirestoreError(err, OperationType.GET, PUBLIC_DOC_PATH);
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      message: `Não foi possível atualizar do servidor (${msg}).`,
+    };
   }
 }
 
@@ -1814,7 +1990,11 @@ export async function runTestarComoEleitorAnonimo(): Promise<{
 }
 
 export interface RealtimeSubscriptionsCallbacks {
-  onPublicPayload: (payload: Partial<ClubStoreState>, updatedAt: string) => void;
+  onPublicPayload: (
+    payload: Partial<ClubStoreState>,
+    updatedAt: string,
+    meta?: { fromCache: boolean }
+  ) => void;
   onPrivateFinance: (data: {
     pagamentos?: Pagamento[];
     contatos?: Record<string, { telefone: string; email: string }>;
@@ -1840,15 +2020,36 @@ export function subscribeRealtimeClubData(
   callbacks: RealtimeSubscriptionsCallbacks
 ): () => void {
   const unsubs: Unsubscribe[] = [];
+  let active = true;
+
+  // Busca imediata direto no servidor do Firestore para sobrescrever cache local antigo ao abrir qualquer perfil
+  if (typeof navigator === 'undefined' || navigator.onLine) {
+    void getDocFromServer(doc(db, 'clube_publico', 'main'))
+      .then((snap) => {
+        if (!active || !snap.exists()) return;
+        const raw = snap.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
+        if (raw?.payload) {
+          callbacks.onPublicPayload(raw.payload, raw.updatedAt || new Date().toISOString(), {
+            fromCache: false,
+          });
+        }
+      })
+      .catch(() => {
+        // onSnapshot abaixo assume caso o primeiro getDocFromServer oscile
+      });
+  }
 
   unsubs.push(
     onSnapshot(
       doc(db, 'clube_publico', 'main'),
+      { includeMetadataChanges: true },
       (snapshot) => {
         if (snapshot.exists()) {
           const raw = snapshot.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
           if (raw?.payload) {
-            callbacks.onPublicPayload(raw.payload, raw.updatedAt || new Date().toISOString());
+            callbacks.onPublicPayload(raw.payload, raw.updatedAt || new Date().toISOString(), {
+              fromCache: snapshot.metadata.fromCache,
+            });
           }
         }
       },
@@ -2079,6 +2280,7 @@ export function subscribeRealtimeClubData(
   );
 
   return () => {
+    active = false;
     unsubs.forEach((fn) => fn());
   };
 }
