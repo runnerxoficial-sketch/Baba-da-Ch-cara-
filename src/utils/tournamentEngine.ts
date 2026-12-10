@@ -71,6 +71,8 @@ export interface ClassificacaoResultado {
   explicacoesDesempate: string[];
 }
 
+export const VAGAS_CLASSIFICACAO = 2;
+
 export function calcularClassificacaoCompleta(
   times: TimeCampeonato[],
   jogos: Jogo[],
@@ -283,7 +285,7 @@ export function calcularClassificacaoCompleta(
     if (totalJogosPorTime > 0 && jogosClassificatorios.length > 0) {
       const todosEncerrados = sorted.every((s) => s.jogos >= totalJogosPorTime);
       if (todosEncerrados) {
-        statusVaga = idx < 2 ? 'classificado' : 'eliminado';
+        statusVaga = idx < VAGAS_CLASSIFICACAO ? 'classificado' : 'eliminado';
       } else {
         // Quantos times ainda podem terminar estritamente acima ou empatar com row.pontos?
         const timesQuePodemPassar = sorted.filter((other) => {
@@ -292,7 +294,7 @@ export function calcularClassificacaoCompleta(
           return other.pontos + restOther * 3 >= row.pontos;
         }).length;
 
-        if (idx < 2 && timesQuePodemPassar < 2) {
+        if (idx < VAGAS_CLASSIFICACAO && timesQuePodemPassar < VAGAS_CLASSIFICACAO) {
           statusVaga = 'classificado';
         } else if (segundoColocado && maxPts < segundoColocado.pontos) {
           statusVaga = 'eliminado';
@@ -720,7 +722,11 @@ export function calcularClassificacaoComImportada(
       const todosEncerrados = arr.every((r) => r.jogos >= totalJogosPorTime && totalJogosPorTime > 0);
       return {
         ...row,
-        statusVaga: todosEncerrados ? (idx < 2 ? 'classificado' : 'eliminado') : idx < 2 ? 'na_briga' : 'na_briga',
+        statusVaga: todosEncerrados
+          ? idx < VAGAS_CLASSIFICACAO
+            ? 'classificado'
+            : 'eliminado'
+          : 'na_briga',
       };
     });
 

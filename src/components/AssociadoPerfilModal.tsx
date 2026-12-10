@@ -1,10 +1,13 @@
 import { ChangeEvent, useMemo, useState } from 'react';
-import { Award, Camera, CheckCircle2, Phone, Scale, Shield, Star, Trophy, User, X } from 'lucide-react';
+import { Award, CalendarDays, Camera, CheckCircle2, Phone, Scale, Shield, Star, Trophy, X } from 'lucide-react';
 import {
   Associado,
   CampeaoHistorico,
+  Jogo,
+  JogoEvento,
   NivelAcesso,
   ProcessoDisciplinarAnual,
+  SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
 import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
@@ -24,7 +27,20 @@ interface AssociadoPerfilModalProps {
   campeonatoAtualRotulo: string;
   campeoesHistoricos?: CampeaoHistorico[];
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
+  jogos?: Jogo[];
+  eventos?: JogoEvento[];
+  sumulas?: SumulaJogo[];
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
+}
+
+function getAthleteInitials(nome: string): string {
+  const parts = nome
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'BC';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 async function comprimirFotoParaBase64(file: File): Promise<string> {
@@ -66,6 +82,7 @@ export function AssociadoPerfilModal({
   campeonatoAtualRotulo,
   campeoesHistoricos = [],
   disciplinaProcessos = [],
+  jogos = [],
   onUpdateAssociado,
 }: AssociadoPerfilModalProps) {
   const [apelido, setApelido] = useState(associado?.apelido || '');
@@ -82,6 +99,41 @@ export function AssociadoPerfilModal({
       participou: Boolean(time),
     });
   }, [associado, campeoesHistoricos, campeonatoAtualRotulo, time]);
+
+  const timelineEdicoes = useMemo(() => {
+    if (!associado || !historicoAtleta) return [];
+    const items: Array<{
+      id: string;
+      rotulo: string;
+      detalhe: string;
+      status: 'em_disputa' | 'campeao' | 'participou';
+    }> = [];
+
+    if (time || (stats?.jogos ?? 0) > 0) {
+      const jogosCamp = jogos.filter((j) => j.status === 'finalizado').length;
+      items.push({
+        id: 'edicao-atual',
+        rotulo: campeonatoAtualRotulo,
+        detalhe: `${time ? time.nomeTime : 'Participante'} · ${stats?.jogos ?? 0}J, ${
+          stats?.gols ?? 0
+        }G, ${stats?.assistencias ?? 0}A (${jogosCamp} jogos oficiais até aqui)`,
+        status: 'em_disputa',
+      });
+    }
+
+    for (const t of historicoAtleta.titulos) {
+      items.push({
+        id: t.campeaoId,
+        rotulo: `${t.rotuloEdicao}${t.temaCampeonato ? ` · ${t.temaCampeonato}` : ''}`,
+        detalhe: `Campeão pelo ${t.nomeTimeCampeao}${t.ehCapitao ? ' (Capitão)' : ''}${
+          t.ehGoleiro ? ' (Goleiro)' : ''
+        }`,
+        status: 'campeao',
+      });
+    }
+
+    return items;
+  }, [associado, historicoAtleta, time, stats, jogos, campeonatoAtualRotulo]);
 
   const processosAtleta = useMemo(() => {
     if (!associado) return [];
@@ -160,7 +212,9 @@ export function AssociadoPerfilModal({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <User className="w-9 h-9 text-[#A3E635]" />
+                <span className="font-display text-2xl font-extrabold text-[#A3E635] tracking-tight">
+                  {getAthleteInitials(associado.apelido || associado.nome)}
+                </span>
               )}
               {canEditProfile && (
                 <label
@@ -364,6 +418,38 @@ export function AssociadoPerfilModal({
                 : ''}
             </p>
           </div>
+
+          {timelineEdicoes.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5 text-xs">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="w-4 h-4 text-sky-500 shrink-0" />
+                <span className="font-bold text-slate-900 dark:text-white">
+                  Linha do Tempo por Campeonato
+                </span>
+              </div>
+              <div className="space-y-2 pl-2 border-l-2 border-[#A3E635]/50">
+                {timelineEdicoes.map((ev) => (
+                  <div key={ev.id} className="pl-2.5 space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-slate-900 dark:text-white truncate">
+                        {ev.rotulo}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                          ev.status === 'campeao'
+                            ? 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
+                            : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                        }`}
+                      >
+                        {ev.status === 'campeao' ? 'Campeão' : 'Em disputa'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">{ev.detalhe}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {(suspensaoAtiva || processosAtleta.length > 0) && (
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2 text-xs">

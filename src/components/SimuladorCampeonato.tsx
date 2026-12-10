@@ -1,0 +1,927 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  BarChart3,
+  Check,
+  Copy,
+  Dices,
+  Eraser,
+  Lock,
+  RotateCcw,
+  Sparkles,
+  Target,
+} from 'lucide-react';
+import {
+  ClassificacaoImportadaItem,
+  Jogo,
+  JogoEvento,
+  SumulaJogo,
+  TimeCampeonato,
+} from '../types/club';
+import { VAGAS_CLASSIFICACAO } from '../utils/tournamentEngine';
+import {
+  buildSimulacaoSnapshot,
+  calcularCenarioExtremoTime,
+  calcularJogosDecisivosParaTime,
+  formatarAproveitamento,
+  gerarTextoResumoSimulacao,
+  JogoDecisivoImpacto,
+  MonteCarloResultado,
+  runMonteCarloSimulacaoAsync,
+  SimulacaoEstadoMapa,
+  sortearJogosRestantesSimulados,
+} from '../utils/simuladorEngine';
+
+interface SimuladorCampeonatoProps {
+  campeonatoRotulo: string;
+  times: TimeCampeonato[];
+  jogos: Jogo[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  classificacaoImportada?: ClassificacaoImportadaItem[] | null;
+}
+
+function clampPlacar(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) return null;
+  return Math.max(0, Math.min(20, Math.trunc(num)));
+}
+
+export function SimuladorCampeonato({
+  campeonatoRotulo,
+  times,
+  jogos,
+  eventos,
+  sumulas,
+  classificacaoImportada,
+}: SimuladorCampeonatoProps) {
+  const [simulados, setSimulados] = useState<SimulacaoEstadoMapa>({});
+  const [considerarMando, setConsiderarMando] = useState(false);
+  const [monteCarlo, setMonteCarlo] = useState<MonteCarloResultado | null>(null);
+  const [timeFocoId, setTimeFocoId] = useState<string>(() => times[0]?.id || '');
+  const [sliderPontos, setSliderPontos] = useState<number>(12);
+  const [jogosDecisivos, setJogosDecisivos] = useState<JogoDecisivoImpacto[] | null>(null);
+  const [calculandoDecisivos, setCalculandoDecisivos] = useState(false);
+  const [copiadoResumo, setCopiadoResumo] = useState(false);
+  const [mostrarComparativo, setMostrarComparativo] = useState(false);
+
+  const snapshot = useMemo(
+    () =>
+      buildSimulacaoSnapshot({
+        times,
+        jogos,
+        eventos,
+        sumulas,
+        classificacaoImportada,
+        simulados,
+      }),
+    [times, jogos, eventos, sumulas, classificacaoImportada, simulados]
+  );
+
+  const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
+
+  // Mantém time foco válido
+  const effectiveTimeFocoId = useMemo(() => {
+    if (times.some((t) => t.id === timeFocoId)) return timeFocoId;
+    return snapshot.linhasSimuladas[0]?.time.id || times[0]?.id || '';
+  }, [times, timeFocoId, snapshot.linhasSimuladas]);
+
+  // Dispara Monte Carlo assíncrono em lotes sempre que o cenário muda
+  useEffect(() => {
+    const cancel = runMonteCarloSimulacaoAsync({
+      times,
+      jogos,
+      eventos,
+      sumulas,
+      classificacaoImportada,
+      simulados,
+      considerarMando,
+      onProgress: (res) => {
+        setMonteCarlo(res);
+      },
+    });
+    setJogosDecisivos(null);
+    return cancel;
+  }, [times, jogos, eventos, sumulas, classificacaoImportada, simulados, considerarMando]);
+
+  // Atualiza valor inicial do slider para o intervalo plausível do time foco
+  const linhaFoco = useMemo(
+    () => snapshot.linhasSimuladas.find((l) => l.time.id === effectiveTimeFocoId) || null,
+    [snapshot.linhasSimuladas, effectiveTimeFocoId]
+  );
+
+  useEffect(() => {
+    if (linhaFoco) {
+      setSliderPontos(
+        Math.min(
+          linhaFoco.pontosMaxPossiveis,
+          Math.max(linhaFoco.pontos, Math.round((linhaFoco.pontos + linhaFoco.pontosMaxPossiveis) / 2))
+        )
+      );
+    }
+  }, [effectiveTimeFocoId, linhaFoco]);
+
+  const cenarioExtremoFoco = useMemo(() => {
+    if (!effectiveTimeFocoId) return null;
+    return calcularCenarioExtremoTime({
+      timeId: effectiveTimeFocoId,
+      times,
+      jogos,
+      eventos,
+      sumulas,
+      classificacaoImportada,
+      simulados,
+      notaCorte90: monteCarlo?.notaCorte.pct90,
+    });
+  }, [
+    effectiveTimeFocoId,
+    times,
+    jogos,
+    eventos,
+    sumulas,
+    classificacaoImportada,
+    simulados,
+    monteCarlo?.notaCorte.pct90,
+  ]);
+
+  const handleSetPlacarJogo = (jogoId: string, gM: number | null, gV: number | null, travado = true) => {
+    setSimulados((prev) => {
+      if (gM === null && gV === null) {
+        const next = { ...prev };
+        delete next[jogoId];
+        return next;
+      }
+      return {
+        ...prev,
+        [jogoId]: {
+          placarMandante: gM,
+          placarVisitante: gV,
+          travado,
+        },
+      };
+    });
+  };
+
+  const handleQuickOutcome = (jogoId: string, outcome: 'M' | 'E' | 'V') => {
+    if (outcome === 'M') handleSetPlacarJogo(jogoId, 2, 0, true);
+    else if (outcome === 'E') handleSetPlacarJogo(jogoId, 1, 1, true);
+    else handleSetPlacarJogo(jogoId, 0, 2, true);
+  };
+
+  const handleResetAll = () => {
+    setSimulados({});
+    setJogosDecisivos(null);
+  };
+
+  const handleSortearRestantes = () => {
+    setSimulados((prev) =>
+      sortearJogosRestantesSimulados({
+        snapshot,
+        simuladosAtuais: prev,
+        considerarMando,
+      })
+    );
+  };
+
+  const handleCopyResumo = async () => {
+    const text = gerarTextoResumoSimulacao({
+      campeonatoRotulo,
+      linhasSimuladas: snapshot.linhasSimuladas,
+      monteCarlo,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiadoResumo(true);
+      window.setTimeout(() => setCopiadoResumo(false), 2600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCalcularJogosDecisivos = () => {
+    if (!effectiveTimeFocoId) return;
+    setCalculandoDecisivos(true);
+    window.setTimeout(() => {
+      try {
+        const res = calcularJogosDecisivosParaTime({
+          timeId: effectiveTimeFocoId,
+          times,
+          jogos,
+          eventos,
+          sumulas,
+          classificacaoImportada,
+          simulados,
+          considerarMando,
+        });
+        setJogosDecisivos(res);
+      } finally {
+        setCalculandoDecisivos(false);
+      }
+    }, 10);
+  };
+
+  const simuladosCount = Object.values(simulados).filter(
+    (s) => s.placarMandante !== null && s.placarVisitante !== null
+  ).length;
+
+  const chanceNoSlider = useMemo(() => {
+    if (!monteCarlo || !linhaFoco) return null;
+    if (sliderPontos < linhaFoco.pontos || sliderPontos > linhaFoco.pontosMaxPossiveis) {
+      return null;
+    }
+    const found = monteCarlo.chancePorPontos.find((c) => c.pontos === sliderPontos);
+    return found ?? null;
+  }, [monteCarlo, linhaFoco, sliderPontos]);
+
+  const progressPct = monteCarlo
+    ? Math.min(100, Math.round((monteCarlo.iteracoes / (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4 ? 3000 : 10000)) * 100))
+    : 0;
+
+  return (
+    <div className="space-y-4">
+      {/* Banner Fixo de Aviso de Simulação */}
+      <div className="sticky top-[58px] z-10 rounded-2xl px-4 py-3 bg-amber-500/15 border-2 border-amber-500/60 backdrop-blur-md flex flex-wrap items-center justify-between gap-2 shadow-sm">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+          <p className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+            SIMULAÇÃO — não altera a classificação oficial
+            {simuladosCount > 0 ? ` (${simuladosCount} jogo(s) simulado(s))` : ''}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleResetAll}
+          className="min-h-[34px] px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>Resetar</span>
+        </button>
+      </div>
+
+      {snapshot.usandoBaseImportada && (
+        <div className="rounded-xl px-3.5 py-2.5 bg-sky-500/10 border border-sky-500/40 text-xs text-sky-700 dark:text-sky-300 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Usando pontuação inicial importada do Copa Fácil (base importada: confronto direto indisponível para jogos anteriores).
+          </span>
+        </div>
+      )}
+
+      {/* Barra de Ações do Simulador */}
+      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSortearRestantes}
+            disabled={snapshot.jogosRestantes.length === 0}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Dices className="w-3.5 h-3.5" />
+            <span>Sortear restantes</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleResetAll}
+            disabled={simuladosCount === 0}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Eraser className="w-3.5 h-3.5" />
+            <span>Limpar jogos simulados</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyResumo}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            {copiadoResumo ? (
+              <Check className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiadoResumo ? 'Resumo copiado!' : 'Copiar resumo'}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-600 dark:text-slate-300 font-semibold">
+            <input
+              type="checkbox"
+              checked={considerarMando}
+              onChange={(e) => setConsiderarMando(e.target.checked)}
+              className="rounded border-emerald-700 accent-[#A3E635]"
+            />
+            <span>Considerar mando</span>
+          </label>
+          <button
+            type="button"
+            onClick={() => setMostrarComparativo((v) => !v)}
+            className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold border cursor-pointer ${
+              mostrarComparativo
+                ? 'bg-sky-500/15 border-sky-500/50 text-sky-600 dark:text-sky-300'
+                : 'bg-slate-50 dark:bg-[#071716] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {mostrarComparativo ? 'Ocultar Oficial × Simulado' : 'Comparar Oficial × Simulado'}
+          </button>
+        </div>
+      </div>
+
+      {/* Progresso da Simulação Monte Carlo */}
+      {monteCarlo && !monteCarlo.concluido && (
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-xl px-4 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            <span>Calculando probabilidades Monte Carlo (Poisson)…</span>
+            <span className="font-mono">{monteCarlo.iteracoes.toLocaleString('pt-BR')} iterações</span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-[#071716] overflow-hidden">
+            <div
+              className="h-full bg-[#A3E635] transition-all duration-150"
+              style={{ width: `${Math.max(10, progressPct)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Tabela Principal Simulada + Probabilidades */}
+      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Classificação Simulada &amp; Probabilidades ({campeonatoRotulo})
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Top {VAGAS_CLASSIFICACAO} avançam à Grande Final ·{' '}
+              {monteCarlo
+                ? `${monteCarlo.iteracoes.toLocaleString('pt-BR')} simulações Monte Carlo (Poisson)`
+                : 'Iniciando simulações…'}
+            </p>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[920px] text-left text-xs border-collapse">
+            <thead className="bg-slate-50 dark:bg-[#071716]/70 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-emerald-900/50">
+              <tr>
+                <th className="py-3 pl-4 pr-2 w-10 text-center">#</th>
+                <th className="py-3 px-2 min-w-[160px]">Time</th>
+                <th className="py-3 px-1.5 w-10 text-center">P</th>
+                <th className="py-3 px-1.5 w-9 text-center">J</th>
+                <th className="py-3 px-1.5 w-9 text-center">V</th>
+                <th className="py-3 px-1.5 w-9 text-center">E</th>
+                <th className="py-3 px-1.5 w-9 text-center">D</th>
+                <th className="py-3 px-1.5 w-11 text-center">SG</th>
+                <th className="py-3 px-2 w-16 text-center">Aprov. %</th>
+                <th className="py-3 px-2 w-36 text-left">Prob. classificar %</th>
+                <th className="py-3 px-2 w-20 text-center">Prob. 1º %</th>
+                <th className="py-3 px-2 w-20 text-center">Pts esp.</th>
+                <th className="py-3 px-2 w-20 text-center">Pts máx.</th>
+                <th className="py-3 pl-2 pr-4 w-16 text-center">vs Ofic.</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-emerald-900/40">
+              {snapshot.linhasSimuladas.map((row, idx) => {
+                const isFinalZone = idx < VAGAS_CLASSIFICACAO;
+                const isCutoffLine = idx === VAGAS_CLASSIFICACAO - 1;
+                const prob = monteCarlo?.porTime[row.time.id];
+                const barWidth = prob ? Math.min(100, Math.max(0, prob.probClassificarRaw)) : 0;
+
+                return (
+                  <tr
+                    key={row.time.id}
+                    onClick={() => setTimeFocoId(row.time.id)}
+                    className={`cursor-pointer transition-colors ${
+                      isFinalZone
+                        ? 'bg-[#A3E635]/6 dark:bg-[#A3E635]/10'
+                        : 'hover:bg-slate-50/70 dark:hover:bg-[#112E2B]/40'
+                    } ${
+                      isCutoffLine
+                        ? 'border-b-2 border-b-[#65A30D] dark:border-b-[#A3E635]'
+                        : ''
+                    }`}
+                  >
+                    <td className="py-3 pl-4 pr-2 font-mono font-bold text-center tabular-nums">
+                      <span
+                        className={`inline-flex w-6 h-6 rounded-full items-center justify-center text-[11px] ${
+                          isFinalZone
+                            ? 'bg-[#A3E635] text-[#071716]'
+                            : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                    </td>
+                    <td className="py-3 px-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0"
+                          style={{ backgroundColor: row.time.corPrimaria }}
+                        />
+                        <span className="font-display font-bold text-slate-900 dark:text-white truncate">
+                          {row.time.nomeTime}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-3 px-1.5 text-center font-display text-sm font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                      {row.pontos}
+                    </td>
+                    <td className="py-3 px-1.5 text-center tabular-nums">{row.jogos}</td>
+                    <td className="py-3 px-1.5 text-center tabular-nums">{row.vitorias}</td>
+                    <td className="py-3 px-1.5 text-center tabular-nums">{row.empates}</td>
+                    <td className="py-3 px-1.5 text-center tabular-nums">{row.derrotas}</td>
+                    <td className="py-3 px-1.5 text-center font-mono tabular-nums">
+                      {row.saldoGols >= 0 ? `+${row.saldoGols}` : row.saldoGols}
+                    </td>
+                    <td className="py-3 px-2 text-center font-mono tabular-nums">
+                      {formatarAproveitamento(row.aproveitamento)}
+                    </td>
+                    <td className="py-3 px-2">
+                      {prob ? (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-mono font-bold">
+                            <span
+                              className={
+                                prob.matematicamenteGarantido
+                                  ? 'text-[#65A30D] dark:text-[#A3E635]'
+                                  : prob.matematicamenteEliminado
+                                  ? 'text-red-500'
+                                  : 'text-slate-900 dark:text-white'
+                              }
+                            >
+                              {prob.displayClassificar}
+                            </span>
+                            {prob.matematicamenteGarantido && (
+                              <span className="text-[9px] uppercase text-[#65A30D] dark:text-[#A3E635]">
+                                Garantido
+                              </span>
+                            )}
+                            {prob.matematicamenteEliminado && (
+                              <span className="text-[9px] uppercase text-red-500">Eliminado</span>
+                            )}
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-[#071716] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                isFinalZone ? 'bg-[#A3E635]' : 'bg-sky-500'
+                              }`}
+                              style={{ width: `${barWidth}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-2 text-center font-mono tabular-nums">
+                      {prob ? `${prob.probPrimeiroPct.toFixed(1)}%` : '—'}
+                    </td>
+                    <td className="py-3 px-2 text-center font-mono tabular-nums">
+                      {prob ? prob.pontosEsperados.toFixed(1) : '—'}
+                    </td>
+                    <td className="py-3 px-2 text-center font-mono tabular-nums">
+                      {row.pontosMaxPossiveis}
+                    </td>
+                    <td className="py-3 pl-2 pr-4 text-center font-mono font-bold tabular-nums">
+                      {row.diffPosicao > 0 ? (
+                        <span className="inline-flex items-center gap-0.5 text-[#65A30D] dark:text-[#A3E635]">
+                          <ArrowUp className="w-3 h-3" />
+                          {row.diffPosicao}
+                        </span>
+                      ) : row.diffPosicao < 0 ? (
+                        <span className="inline-flex items-center gap-0.5 text-red-500">
+                          <ArrowDown className="w-3 h-3" />
+                          {Math.abs(row.diffPosicao)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="px-4 sm:px-5 py-3 bg-slate-50 dark:bg-[#071716]/70 border-t border-slate-200 dark:border-emerald-900/50 space-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="font-semibold">
+            Estimativa estatística baseada na pontuação e no desempenho de gols; não é garantia.
+          </p>
+          {snapshot.explicacoesDesempate.length > 0 && (
+            <p className="text-[#65A30D] dark:text-[#A3E635]">
+              Desempates aplicados: {snapshot.explicacoesDesempate.join(' · ')}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Comparativo Lado a Lado Oficial × Simulado */}
+      {mostrarComparativo && (
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+          <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+            Comparativo Lado a Lado: Oficial × Simulado
+          </h4>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2">
+              <p className="font-bold text-slate-700 dark:text-slate-200">Tabela Oficial Atual</p>
+              {snapshot.linhasOficiais.map((l, i) => (
+                <div key={l.time.id} className="flex items-center justify-between py-1 border-b border-slate-200/60 dark:border-emerald-900/30 last:border-0">
+                  <span className="font-semibold">
+                    {i + 1}º {l.time.nomeTime}
+                  </span>
+                  <span className="font-mono">
+                    {l.pontos} pts · {formatarAproveitamento(l.aproveitamento)}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="p-3 rounded-xl bg-amber-500/8 border border-amber-500/35 space-y-2">
+              <p className="font-bold text-amber-800 dark:text-amber-200">Cenário Simulado</p>
+              {snapshot.linhasSimuladas.map((l, i) => (
+                <div key={l.time.id} className="flex items-center justify-between py-1 border-b border-amber-500/20 last:border-0">
+                  <span className="font-semibold">
+                    {i + 1}º {l.time.nomeTime}{' '}
+                    {l.diffPosicao > 0 ? `(↑${l.diffPosicao})` : l.diffPosicao < 0 ? `(↓${Math.abs(l.diffPosicao)})` : ''}
+                  </span>
+                  <span className="font-mono font-bold">
+                    {l.pontos} pts · {formatarAproveitamento(l.aproveitamento)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Simulador Manual "E se..." para jogos restantes */}
+      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+              Jogos Restantes (&quot;E se...&quot;)
+            </h4>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Preencha placares ou escolha V mandante / Empate / V visitante. Jogos preenchidos ficam travados no Monte Carlo.
+            </p>
+          </div>
+          <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
+            {snapshot.jogosRestantes.length} restante(s)
+          </span>
+        </div>
+
+        {snapshot.jogosRestantes.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+            Todos os jogos da fase classificatória já estão finalizados.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {snapshot.jogosRestantes.map((j) => {
+              const mandante = teamMap.get(j.timeMandanteId);
+              const visitante = teamMap.get(j.timeVisitanteId);
+              const sim = simulados[j.id];
+              const gM = sim?.placarMandante ?? null;
+              const gV = sim?.placarVisitante ?? null;
+              const hasScore = gM !== null && gV !== null;
+
+              return (
+                <div
+                  key={j.id}
+                  className={`p-3 rounded-xl border space-y-2.5 ${
+                    hasScore
+                      ? 'bg-amber-500/8 border-amber-500/45'
+                      : 'bg-slate-50 dark:bg-[#071716]/70 border-slate-200 dark:border-emerald-900/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    <span>
+                      JOGO {String(j.numeroJogo ?? '').padStart(2, '0')} · {j.rodada}ª RODADA
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {sim?.travado && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-400/25 text-amber-700 dark:text-amber-300 font-bold">
+                          <Lock className="w-2.5 h-2.5" />
+                          Travado
+                        </span>
+                      )}
+                      {hasScore && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetPlacarJogo(j.id, null, null, false)}
+                          className="text-red-500 hover:underline font-bold cursor-pointer"
+                        >
+                          Limpar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white text-right truncate">
+                      {mandante?.nomeTime || 'Mandante'}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        aria-label={`Gols simulados ${mandante?.nomeTime || 'Mandante'}`}
+                        value={gM === null ? '' : gM}
+                        onChange={(e) => {
+                          const val = clampPlacar(e.target.value);
+                          handleSetPlacarJogo(j.id, val, val !== null && gV === null ? 0 : gV, true);
+                        }}
+                        className="w-11 min-h-[34px] rounded-lg border border-slate-300 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-center font-mono font-bold text-xs"
+                      />
+                      <span className="text-slate-400 font-bold">×</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        aria-label={`Gols simulados ${visitante?.nomeTime || 'Visitante'}`}
+                        value={gV === null ? '' : gV}
+                        onChange={(e) => {
+                          const val = clampPlacar(e.target.value);
+                          handleSetPlacarJogo(j.id, val !== null && gM === null ? 0 : gM, val, true);
+                        }}
+                        className="w-11 min-h-[34px] rounded-lg border border-slate-300 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-center font-mono font-bold text-xs"
+                      />
+                    </div>
+                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {visitante?.nomeTime || 'Visitante'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => handleQuickOutcome(j.id, 'M')}
+                      className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
+                        hasScore && gM! > gV!
+                          ? 'bg-[#A3E635] text-[#071716]'
+                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      V {mandante?.sigla || 'Mand.'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickOutcome(j.id, 'E')}
+                      className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
+                        hasScore && gM === gV
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Empate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickOutcome(j.id, 'V')}
+                      className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
+                        hasScore && gV! > gM!
+                          ? 'bg-[#A3E635] text-[#071716]'
+                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      V {visitante?.sigla || 'Visit.'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Análise Detalhada por Time: Cenários, O que precisa, Distribuição e Jogos Decisivos */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Target className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+              <span>Análise do Time &amp; Cenários</span>
+            </h4>
+            <select
+              value={effectiveTimeFocoId}
+              onChange={(e) => {
+                setTimeFocoId(e.target.value);
+                setJogosDecisivos(null);
+              }}
+              className="min-h-[36px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-bold"
+            >
+              {times.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.nomeTime}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {cenarioExtremoFoco && (
+            <div className="space-y-3 text-xs">
+              <div className="p-3 rounded-xl bg-[#A3E635]/10 border border-[#A3E635]/40">
+                <p className="font-bold text-slate-900 dark:text-[#A3E635] mb-0.5">
+                  O que preciso para me classificar:
+                </p>
+                <p className="text-slate-700 dark:text-slate-200">
+                  {cenarioExtremoFoco.resumoOQuePrecisa}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35">
+                  <p className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">
+                    Melhor cenário
+                  </p>
+                  <p className="font-display text-lg font-extrabold text-slate-900 dark:text-white">
+                    {cenarioExtremoFoco.melhorPosicao}º ({cenarioExtremoFoco.melhorPontos} pts)
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/35">
+                  <p className="text-[10px] font-bold uppercase text-red-500">Pior cenário</p>
+                  <p className="font-display text-lg font-extrabold text-slate-900 dark:text-white">
+                    {cenarioExtremoFoco.piorPosicao}º ({cenarioExtremoFoco.piorPontos} pts)
+                  </p>
+                </div>
+              </div>
+
+              {/* Distribuição por Posição */}
+              {monteCarlo?.porTime[effectiveTimeFocoId] && (
+                <div className="space-y-2 pt-1">
+                  <p className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <BarChart3 className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
+                    <span>Distribuição por Posição Final</span>
+                  </p>
+                  <div className="space-y-1.5">
+                    {monteCarlo.porTime[effectiveTimeFocoId].distribuicaoPosicoes.map(
+                      (pct, posIdx) => (
+                        <div key={posIdx} className="flex items-center gap-2 text-[11px]">
+                          <span className="w-8 font-mono font-bold text-slate-500 dark:text-slate-400">
+                            {posIdx + 1}º
+                          </span>
+                          <div className="flex-1 h-2.5 rounded-full bg-slate-100 dark:bg-[#071716] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                posIdx < VAGAS_CLASSIFICACAO ? 'bg-[#A3E635]' : 'bg-slate-400'
+                              }`}
+                              style={{ width: `${Math.min(100, pct)}%` }}
+                            />
+                          </div>
+                          <span className="w-12 text-right font-mono font-bold tabular-nums">
+                            {pct.toFixed(1)}%
+                          </span>
+                        </div>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Jogos Decisivos sob demanda */}
+              <div className="pt-2 border-t border-slate-200 dark:border-emerald-900/50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                    Jogos decisivos para este time
+                  </span>
+                  <button
+                    type="button"
+                    disabled={calculandoDecisivos || snapshot.jogosRestantes.length === 0}
+                    onClick={handleCalcularJogosDecisivos}
+                    className="min-h-[34px] px-3 py-1 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {calculandoDecisivos ? 'Calculando…' : 'Calcular Jogos Decisivos'}
+                  </button>
+                </div>
+                {jogosDecisivos && (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {jogosDecisivos.slice(0, 5).map((item) => (
+                      <div
+                        key={item.jogo.id}
+                        className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-1 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between font-bold">
+                          <span>
+                            {item.mandante.nomeTime} × {item.visitante.nomeTime}
+                          </span>
+                          <span className="font-mono text-sky-500">
+                            Impacto ±{item.swingMax.toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          <span>V Mand.: {item.probSeMandanteVence.toFixed(1)}%</span>
+                          <span>Empate: {item.probSeEmpate.toFixed(1)}%</span>
+                          <span>V Visit.: {item.probSeVisitanteVence.toFixed(1)}%</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Chance por Pontuação Final + Nota de Corte + Slider */}
+        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div>
+            <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+              Chance por Pontuação Final &amp; Nota de Corte
+            </h4>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Estimativa de classificação para cada pontuação final (exibe &quot;—&quot; quando há menos de 30 amostras).
+            </p>
+          </div>
+
+          {monteCarlo && (
+            <>
+              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50">
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                    Corte ≥50%
+                  </span>
+                  <strong className="font-display text-base text-slate-900 dark:text-white">
+                    {monteCarlo.notaCorte.pct50 !== null ? `${monteCarlo.notaCorte.pct50} pts` : '—'}
+                  </strong>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50">
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                    Corte ≥90%
+                  </span>
+                  <strong className="font-display text-base text-[#65A30D] dark:text-[#A3E635]">
+                    {monteCarlo.notaCorte.pct90 !== null ? `${monteCarlo.notaCorte.pct90} pts` : '—'}
+                  </strong>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50">
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                    Corte ≥99%
+                  </span>
+                  <strong className="font-display text-base text-[#65A30D] dark:text-[#A3E635]">
+                    {monteCarlo.notaCorte.pct99 !== null ? `${monteCarlo.notaCorte.pct99} pts` : '—'}
+                  </strong>
+                </div>
+              </div>
+
+              {/* Slider Interativo */}
+              {linhaFoco && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 space-y-2 text-xs">
+                  <p className="font-bold text-slate-800 dark:text-slate-200">
+                    Se <span className="text-[#65A30D] dark:text-[#A3E635]">{linhaFoco.time.nomeTime}</span> terminar com{' '}
+                    <span className="font-mono">{sliderPontos}</span> ponto(s) → chance de classificar ={' '}
+                    <span className="font-mono font-extrabold text-[#65A30D] dark:text-[#A3E635]">
+                      {chanceNoSlider?.taxaPct !== null && chanceNoSlider?.taxaPct !== undefined
+                        ? `${chanceNoSlider.taxaPct.toFixed(1)}%`
+                        : '—'}
+                    </span>
+                  </p>
+                  <input
+                    type="range"
+                    min={linhaFoco.pontos}
+                    max={Math.max(linhaFoco.pontos, linhaFoco.pontosMaxPossiveis)}
+                    value={Math.min(Math.max(sliderPontos, linhaFoco.pontos), Math.max(linhaFoco.pontos, linhaFoco.pontosMaxPossiveis))}
+                    onChange={(e) => setSliderPontos(Number(e.target.value))}
+                    className="w-full accent-[#A3E635] cursor-pointer"
+                  />
+                  <div className="flex justify-between text-[10px] font-mono text-slate-400">
+                    <span>Mín atual: {linhaFoco.pontos} pts</span>
+                    <span>Máx possível: {linhaFoco.pontosMaxPossiveis} pts</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Tabela k = 0..maxPts */}
+              <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-emerald-900/50">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="bg-slate-50 dark:bg-[#071716] text-slate-500 dark:text-slate-400 sticky top-0">
+                    <tr>
+                      <th className="py-2 px-3">Pontos finais</th>
+                      <th className="py-2 px-3 text-center">Amostras</th>
+                      <th className="py-2 px-3 text-right">Chance de classificar</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-emerald-900/40">
+                    {monteCarlo.chancePorPontos
+                      .filter((c) => c.amostras > 0 || c.pontos <= 24)
+                      .map((item) => (
+                        <tr key={item.pontos}>
+                          <td className="py-1.5 px-3 font-mono font-bold">{item.pontos} pts</td>
+                          <td className="py-1.5 px-3 text-center font-mono text-slate-500 dark:text-slate-400">
+                            {item.amostras}
+                          </td>
+                          <td className="py-1.5 px-3 text-right font-mono font-bold">
+                            {item.taxaPct !== null ? `${item.taxaPct.toFixed(1)}%` : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -12,9 +12,11 @@ import {
   HelpCircle,
   Loader2,
   LogIn,
+  Monitor,
   Play,
   RefreshCw,
   RotateCcw,
+  Share2,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -24,12 +26,15 @@ import {
 } from 'lucide-react';
 import {
   Associado,
+  CalendarioPresencaRegistro,
+  CampeaoHistorico,
   Campeonato,
   CampeonatoSubTab,
+  ClassificacaoImportadaItem,
   ClassificacaoLinha,
   DisciplinaConfig,
-  EleitorExtraRodada,
   ElencoJogador,
+  EventoPontuacao,
   GolRegistro,
   Jogo,
   JogoEvento,
@@ -42,6 +47,7 @@ import {
   VotoCapitaoRodada,
   VotoCraque,
 } from '../types/club';
+import { calcularAproveitamentoPct, formatarAproveitamento } from '../utils/simuladorEngine';
 import {
   calcularDisciplina,
   calcularEstatisticasJogadores,
@@ -50,13 +56,23 @@ import {
   getRodadasCampeonato,
   obterPlacarEfetivoJogo,
   RODADA_SELECAO_CAMPEONATO,
+  VAGAS_CLASSIFICACAO,
 } from '../utils/tournamentEngine';
+import {
+  buildTextoClassificacaoWhatsApp,
+  buildTextoRodadaWhatsApp,
+  compartilharClassificacaoWhatsApp,
+  compartilharRodadaWhatsApp,
+} from '../utils/whatsappShare';
 import {
   PublicPublishResult,
   PublicSyncFeedback,
   SubmitVoteFirestoreResult,
 } from '../services/firestoreSync';
+import { ModoTelaoModal } from './ModoTelaoModal';
+import { RankingsTab } from './RankingsTab';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
+import { SimuladorCampeonato } from './SimuladorCampeonato';
 import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 
@@ -90,6 +106,11 @@ interface CampeonatoAtualProps {
   melhoresPorJogador: Record<string, number>;
   disciplinaConfig: DisciplinaConfig;
   classificacao: ClassificacaoLinha[];
+  classificacaoImportada?: ClassificacaoImportadaItem[] | null;
+  lastServerUpdatedIso?: string | null;
+  campeoesHistoricos?: CampeaoHistorico[];
+  eventosPontuacao?: EventoPontuacao[];
+  calendarioPresencas?: CalendarioPresencaRegistro[];
   explicacoesDesempate: string[];
   onUpdateCampeonato: (patch: Partial<Campeonato>) => void;
   onUpdateTime: (timeId: string, patch: Partial<TimeCampeonato>) => void;
@@ -128,6 +149,7 @@ const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
   { id: 'classificacao', label: 'Classificação' },
   { id: 'tabela', label: 'Tabela de Jogos' },
   { id: 'elencos', label: 'Elencos' },
+  { id: 'rankings', label: 'Rankings' },
   { id: 'votacao', label: 'Votação da Rodada' },
   { id: 'disciplina', label: 'Disciplina' },
   { id: 'selecao', label: 'Vencedores / Time Ideal' },
@@ -141,7 +163,6 @@ export function CampeonatoAtual({
   loggedAssociado,
   isYuri,
   isFirebaseAdmin = false,
-  hasPendingPublicPublish = false,
   publicSyncFeedback,
   onDismissPublicSyncFeedback,
   onPublishClassificacaoOficial,
@@ -163,6 +184,11 @@ export function CampeonatoAtual({
   melhoresPorJogador,
   disciplinaConfig,
   classificacao,
+  classificacaoImportada = null,
+  lastServerUpdatedIso = null,
+  campeoesHistoricos = [],
+  eventosPontuacao = [],
+  calendarioPresencas = [],
   explicacoesDesempate,
   onUpdateCampeonato,
   onUpdateTime,
@@ -237,6 +263,10 @@ export function CampeonatoAtual({
   const [publishingNow, setPublishingNow] = useState(false);
   const [refreshingNow, setRefreshingNow] = useState(false);
   const [refreshStatusMsg, setRefreshStatusMsg] = useState<string | null>(null);
+  const [modoTabela, setModoTabela] = useState<'oficial' | 'simulador'>('oficial');
+  const [telaoOpen, setTelaoOpen] = useState(false);
+  const [shareClassMsg, setShareClassMsg] = useState<string | null>(null);
+  const [shareRodadaMsg, setShareRodadaMsg] = useState<{ rodada: number; msg: string } | null>(null);
 
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
   const sumulaMap = useMemo(() => new Map(sumulas.map((s) => [s.jogoId, s])), [sumulas]);
@@ -377,6 +407,88 @@ export function CampeonatoAtual({
       setRefreshingNow(false);
     }
   };
+
+  const handleShareClassificacao = async () => {
+    const res = await compartilharClassificacaoWhatsApp({ campeonato, classificacao });
+    setShareClassMsg(
+      res.shared
+        ? 'Card compartilhado!'
+        : res.downloaded
+        ? 'Imagem PNG salva!'
+        : 'Não foi possível gerar imagem.'
+    );
+    setTimeout(() => setShareClassMsg(null), 3500);
+  };
+
+  const handleCopyClassificacaoTexto = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        buildTextoClassificacaoWhatsApp({ campeonato, classificacao })
+      );
+      setShareClassMsg('Texto copiado para WhatsApp!');
+      setTimeout(() => setShareClassMsg(null), 3500);
+    } catch {
+      setShareClassMsg('Erro ao copiar texto.');
+      setTimeout(() => setShareClassMsg(null), 3500);
+    }
+  };
+
+  const handleShareRodada = async (
+    rodadaNumero: number,
+    tituloRodada: string,
+    listaJogos: Jogo[]
+  ) => {
+    const res = await compartilharRodadaWhatsApp({
+      campeonato,
+      rodadaNumero,
+      tituloRodada,
+      jogos: listaJogos,
+      times,
+      eventos,
+      sumulas,
+    });
+    setShareRodadaMsg({
+      rodada: rodadaNumero,
+      msg: res.shared ? 'Card compartilhado!' : res.downloaded ? 'PNG salvo!' : 'Falha ao gerar PNG',
+    });
+    setTimeout(() => setShareRodadaMsg(null), 3500);
+  };
+
+  const handleCopyRodadaTexto = async (
+    rodadaNumero: number,
+    tituloRodada: string,
+    listaJogos: Jogo[]
+  ) => {
+    try {
+      await navigator.clipboard.writeText(
+        buildTextoRodadaWhatsApp({
+          campeonato,
+          tituloRodada,
+          jogos: listaJogos,
+          times,
+          eventos,
+          sumulas,
+        })
+      );
+      setShareRodadaMsg({ rodada: rodadaNumero, msg: 'Resumo copiado!' });
+      setTimeout(() => setShareRodadaMsg(null), 3500);
+    } catch {
+      setShareRodadaMsg({ rodada: rodadaNumero, msg: 'Erro ao copiar.' });
+      setTimeout(() => setShareRodadaMsg(null), 3500);
+    }
+  };
+
+  const formattedServerUpdate = useMemo(() => {
+    if (!lastServerUpdatedIso) return null;
+    const ms = Date.parse(lastServerUpdatedIso);
+    if (!Number.isFinite(ms)) return null;
+    return new Date(ms).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }, [lastServerUpdatedIso]);
 
   const handleApplyCopaPaste = async () => {
     if (nivelAcesso !== 'direcao') return;
@@ -583,6 +695,14 @@ export function CampeonatoAtual({
                 <span>Capas &amp; Artilharia</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setTelaoOpen(true)}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-[#112E2B] border border-emerald-800/60 text-[#A3E635] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Modo Telão</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowCopaSync(!showCopaSync)}
@@ -830,44 +950,6 @@ export function CampeonatoAtual({
         </div>
       </div>
 
-      {/* Banner de Sincronização Pública da Direção / Confirmação Firestore */}
-      {nivelAcesso === 'direcao' && !isFirebaseAdmin && (
-        <div className="rounded-2xl p-4 bg-amber-500/12 border border-amber-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-            <div className="text-xs space-y-0.5">
-              <p className="font-bold text-amber-800 dark:text-amber-200">
-                {hasPendingPublicPublish
-                  ? 'Alterações locais pendentes de publicação no Firestore'
-                  : 'Conta Google da Direção não conectada neste aparelho'}
-              </p>
-              <p className="text-amber-700 dark:text-amber-300/90">
-                {hasPendingPublicPublish
-                  ? 'As alterações feitas na Classificação Oficial estão apenas neste aparelho. Conecte o Google da Direção para publicar para Associados, Capitães e Convidados.'
-                  : 'Para que placares, súmulas e alterações da Classificação Oficial apareçam para todos os perfis em tempo real, conecte sua conta Google da Direção.'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={publishingNow}
-            onClick={handlePublishClick}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-          >
-            {publishingNow ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Cloud className="w-4 h-4" />
-            )}
-            <span>
-              {hasPendingPublicPublish
-                ? 'Conectar Google e Publicar'
-                : 'Conectar Google da Direção'}
-            </span>
-          </button>
-        </div>
-      )}
-
       {publicSyncFeedback &&
         publicSyncFeedback.status !== 'idle' &&
         !(nivelAcesso === 'direcao' && !isFirebaseAdmin && publicSyncFeedback.status === 'needs_auth') && (
@@ -905,169 +987,237 @@ export function CampeonatoAtual({
           </div>
         )}
 
-      {/* SUB-ABA 1: CLASSIFICAÇÃO (8 Critérios + Últimos 5 + Status Final) */}
+      {/* SUB-ABA 1: CLASSIFICAÇÃO (Oficial + Modo Simulador) */}
       {effectiveSubTab === 'classificacao' && (
         <div className="space-y-4">
-          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl overflow-hidden">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Classificação Oficial (100% via Súmulas)
-                </h2>
-                <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
-                  Top 2 avançam à Grande Final
-                </span>
-              </div>
+          {/* Alternância Tabela Oficial | Modo Simulador */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-xl p-1 bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60">
+              <button
+                type="button"
+                onClick={() => setModoTabela('oficial')}
+                className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                  modoTabela === 'oficial'
+                    ? 'bg-[#A3E635] text-[#071716]'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Tabela Oficial
+              </button>
+              <button
+                type="button"
+                onClick={() => setModoTabela('simulador')}
+                className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                  modoTabela === 'simulador'
+                    ? 'bg-[#A3E635] text-[#071716]'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Modo Simulador
+              </button>
+            </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {refreshStatusMsg && (
-                  <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
-                    {refreshStatusMsg}
-                  </span>
-                )}
-                {onRefreshPublicState && (
-                  <button
-                    type="button"
-                    disabled={refreshingNow}
-                    onClick={handleRefreshClick}
-                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingNow ? 'animate-spin' : ''}`} />
-                    <span>{refreshingNow ? 'Atualizando…' : 'Atualizar'}</span>
-                  </button>
-                )}
-                {nivelAcesso === 'direcao' && onPublishClassificacaoOficial && (
-                  <button
-                    type="button"
-                    disabled={publishingNow}
-                    onClick={handlePublishClick}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {publishingNow ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Cloud className="w-3.5 h-3.5" />
+            {formattedServerUpdate && (
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                Última atualização do servidor: <strong>{formattedServerUpdate}</strong>
+              </span>
+            )}
+          </div>
+
+          {modoTabela === 'simulador' ? (
+            <SimuladorCampeonato
+              campeonatoRotulo={`${campeonato.rotuloEdicao} · ${campeonato.tema}`}
+              times={times}
+              jogos={jogos}
+              eventos={eventos}
+              sumulas={sumulas}
+              classificacaoImportada={classificacaoImportada}
+            />
+          ) : (
+            <>
+              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl overflow-hidden">
+                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                      Classificação Oficial (100% via Súmulas)
+                    </h2>
+                    <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                      Top {VAGAS_CLASSIFICACAO} avançam à Grande Final
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(refreshStatusMsg || shareClassMsg) && (
+                      <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                        {shareClassMsg || refreshStatusMsg}
+                      </span>
                     )}
-                    <span>{publishingNow ? 'Publicando…' : 'Publicar Agora'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[680px] text-left text-xs border-collapse">
-                <thead className="bg-slate-50 dark:bg-[#071716]/70 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-emerald-900/50">
-                  <tr>
-                    <th className="py-3 pl-4 pr-2 w-12 text-center">#</th>
-                    <th className="py-3 px-2 min-w-[190px]">Clube (5 equipes)</th>
-                    <th className="py-3 px-2 w-12 text-center">PTS</th>
-                    <th className="py-3 px-2 w-10 text-center">J</th>
-                    <th className="py-3 px-2 w-10 text-center">V</th>
-                    <th className="py-3 px-2 w-10 text-center">E</th>
-                    <th className="py-3 px-2 w-10 text-center">D</th>
-                    <th className="py-3 px-2 w-11 text-center">GP</th>
-                    <th className="py-3 px-2 w-11 text-center">GC</th>
-                    <th className="py-3 px-2 w-12 text-center">SG</th>
-                    <th className="py-3 px-2 w-28 text-center">Últimos 5</th>
-                    <th className="py-3 pl-2 pr-4 w-28 text-right">Situação</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-emerald-900/40">
-                  {classificacao.slice(0, 5).map((row, idx) => {
-                    const isFinalZone = idx < 2;
-                    return (
-                      <tr
-                        key={row.time.id}
-                        className={
-                          isFinalZone
-                            ? 'bg-[#A3E635]/5 dark:bg-[#A3E635]/8'
-                            : 'hover:bg-slate-50/70 dark:hover:bg-[#112E2B]/40'
-                        }
+                    <button
+                      type="button"
+                      onClick={handleShareClassificacao}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Compartilhar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyClassificacaoTexto}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copiar texto</span>
+                    </button>
+                    {onRefreshPublicState && (
+                      <button
+                        type="button"
+                        disabled={refreshingNow}
+                        onClick={handleRefreshClick}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                       >
-                        <td className="py-3 pl-4 pr-2 font-mono font-bold tabular-nums text-center">
-                          <span
-                            className={`inline-flex w-6 h-6 rounded-full items-center justify-center text-[11px] ${
-                              isFinalZone
-                                ? 'bg-[#A3E635] text-[#071716]'
-                                : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-400'
-                            }`}
-                          >
-                            {idx + 1}
-                          </span>
-                        </td>
-                        <td className="py-3 px-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-3 h-3 rounded-full shrink-0"
-                              style={{ backgroundColor: row.time.corPrimaria }}
-                            />
-                            <span className="font-display font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                              {row.time.nomeTime}
-                            </span>
-                            {row.time.sigla && (
-                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#071716] text-slate-500 dark:text-[#A3E635] shrink-0">
-                                {row.time.sigla}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 px-2 text-center font-display text-sm font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
-                          {row.pontos}
-                        </td>
-                        <td className="py-3 px-2 text-center tabular-nums">{row.jogos}</td>
-                        <td className="py-3 px-2 text-center tabular-nums">{row.vitorias}</td>
-                        <td className="py-3 px-2 text-center tabular-nums">{row.empates}</td>
-                        <td className="py-3 px-2 text-center tabular-nums">{row.derrotas}</td>
-                        <td className="py-3 px-2 text-center tabular-nums">{row.golsPro}</td>
-                        <td className="py-3 px-2 text-center tabular-nums">{row.golsContra}</td>
-                        <td className="py-3 px-2 text-center font-mono tabular-nums">
-                          {row.saldoGols >= 0 ? `+${row.saldoGols}` : row.saldoGols}
-                        </td>
-                        <td className="py-3 px-2">
-                          <div className="flex items-center justify-center gap-1">
-                            {row.ultimos5.length === 0 ? (
-                              <span className="text-[10px] text-slate-400">—</span>
-                            ) : (
-                              row.ultimos5.map((res, rIdx) => (
-                                <span
-                                  key={rIdx}
-                                  className={`w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center ${
-                                    res === 'V'
-                                      ? 'bg-[#A3E635] text-[#071716]'
-                                      : res === 'E'
-                                      ? 'bg-amber-400 text-slate-950'
-                                      : 'bg-red-500 text-white'
-                                  }`}
-                                >
-                                  {res}
-                                </span>
-                              ))
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 pl-2 pr-4 text-right whitespace-nowrap">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              row.statusVaga === 'classificado'
-                                ? 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
-                                : row.statusVaga === 'eliminado'
-                                ? 'bg-red-500/15 text-red-500'
-                                : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                            }`}
-                          >
-                            {row.statusVaga === 'classificado'
-                              ? 'Classificado'
-                              : row.statusVaga === 'eliminado'
-                              ? 'Eliminado'
-                              : 'Na briga'}
-                          </span>
-                        </td>
+                        <RefreshCw className={`w-3.5 h-3.5 ${refreshingNow ? 'animate-spin' : ''}`} />
+                        <span>{refreshingNow ? 'Atualizando…' : 'Atualizar tabela'}</span>
+                      </button>
+                    )}
+                    {nivelAcesso === 'direcao' && onPublishClassificacaoOficial && (
+                      <button
+                        type="button"
+                        disabled={publishingNow}
+                        onClick={handlePublishClick}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {publishingNow ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Cloud className="w-3.5 h-3.5" />
+                        )}
+                        <span>{publishingNow ? 'Publicando…' : 'Publicar Agora'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[740px] text-left text-xs border-collapse">
+                    <thead className="bg-slate-50 dark:bg-[#071716]/70 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-emerald-900/50">
+                      <tr>
+                        <th className="py-3 pl-4 pr-2 w-12 text-center">#</th>
+                        <th className="py-3 px-2 min-w-[190px]">Clube (5 equipes)</th>
+                        <th className="py-3 px-2 w-12 text-center">PTS</th>
+                        <th className="py-3 px-2 w-10 text-center">J</th>
+                        <th className="py-3 px-2 w-10 text-center">V</th>
+                        <th className="py-3 px-2 w-10 text-center">E</th>
+                        <th className="py-3 px-2 w-10 text-center">D</th>
+                        <th className="py-3 px-2 w-11 text-center">GP</th>
+                        <th className="py-3 px-2 w-11 text-center">GC</th>
+                        <th className="py-3 px-2 w-12 text-center">SG</th>
+                        <th className="py-3 px-2 w-16 text-center">Aprov.</th>
+                        <th className="py-3 px-2 w-28 text-center">Últimos 5</th>
+                        <th className="py-3 pl-2 pr-4 w-28 text-right">Situação</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-emerald-900/40">
+                      {classificacao.slice(0, 5).map((row, idx) => {
+                        const isFinalZone = idx < VAGAS_CLASSIFICACAO;
+                        const aprovStr = formatarAproveitamento(
+                          calcularAproveitamentoPct(row.pontos, row.jogos)
+                        );
+                        return (
+                          <tr
+                            key={row.time.id}
+                            className={
+                              isFinalZone
+                                ? 'bg-[#A3E635]/5 dark:bg-[#A3E635]/8'
+                                : 'hover:bg-slate-50/70 dark:hover:bg-[#112E2B]/40'
+                            }
+                          >
+                            <td className="py-3 pl-4 pr-2 font-mono font-bold tabular-nums text-center">
+                              <span
+                                className={`inline-flex w-6 h-6 rounded-full items-center justify-center text-[11px] ${
+                                  isFinalZone
+                                    ? 'bg-[#A3E635] text-[#071716]'
+                                    : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                            </td>
+                            <td className="py-3 px-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-3 h-3 rounded-full shrink-0"
+                                  style={{ backgroundColor: row.time.corPrimaria }}
+                                />
+                                <span className="font-display font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                  {row.time.nomeTime}
+                                </span>
+                                {row.time.sigla && (
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#071716] text-slate-500 dark:text-[#A3E635] shrink-0">
+                                    {row.time.sigla}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-2 text-center font-display text-sm font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                              {row.pontos}
+                            </td>
+                            <td className="py-3 px-2 text-center tabular-nums">{row.jogos}</td>
+                            <td className="py-3 px-2 text-center tabular-nums">{row.vitorias}</td>
+                            <td className="py-3 px-2 text-center tabular-nums">{row.empates}</td>
+                            <td className="py-3 px-2 text-center tabular-nums">{row.derrotas}</td>
+                            <td className="py-3 px-2 text-center tabular-nums">{row.golsPro}</td>
+                            <td className="py-3 px-2 text-center tabular-nums">{row.golsContra}</td>
+                            <td className="py-3 px-2 text-center font-mono tabular-nums">
+                              {row.saldoGols >= 0 ? `+${row.saldoGols}` : row.saldoGols}
+                            </td>
+                            <td className="py-3 px-2 text-center font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                              {aprovStr}
+                            </td>
+                            <td className="py-3 px-2">
+                              <div className="flex items-center justify-center gap-1">
+                                {row.ultimos5.length === 0 ? (
+                                  <span className="text-[10px] text-slate-400">—</span>
+                                ) : (
+                                  row.ultimos5.map((res, rIdx) => (
+                                    <span
+                                      key={rIdx}
+                                      className={`w-5 h-5 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                                        res === 'V'
+                                          ? 'bg-[#A3E635] text-[#071716]'
+                                          : res === 'E'
+                                          ? 'bg-amber-400 text-slate-950'
+                                          : 'bg-red-500 text-white'
+                                      }`}
+                                    >
+                                      {res}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 pl-2 pr-4 text-right whitespace-nowrap">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  row.statusVaga === 'classificado'
+                                    ? 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
+                                    : row.statusVaga === 'eliminado'
+                                    ? 'bg-red-500/15 text-red-500'
+                                    : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                }`}
+                              >
+                                {row.statusVaga === 'classificado'
+                                  ? 'Classificado'
+                                  : row.statusVaga === 'eliminado'
+                                  ? 'Eliminado'
+                                  : 'Na briga'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
 
             {/* Explicação dos Critérios de Desempate */}
             <div className="px-4 sm:px-5 py-3.5 bg-slate-50 dark:bg-[#071716]/70 border-t border-slate-200 dark:border-emerald-900/50 space-y-2 text-xs">
@@ -1088,47 +1238,49 @@ export function CampeonatoAtual({
             </div>
           </div>
 
-          {/* Card Grande Final (Jogo 21) */}
-          {finalJogo && (
-            <div className="bg-gradient-to-r from-[#0C2422] to-[#112E2B] border border-[#A3E635]/40 rounded-2xl p-4 sm:p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#A3E635]">
-                  Grande Final · Jogo 21
-                </span>
-                <h3 className="font-display text-lg font-bold">
-                  {finalJogo.rotuloConfronto
-                    ? finalJogo.rotuloConfronto
-                    : `${teamMap.get(finalJogo.timeMandanteId)?.nomeTime || '1º Colocado'} × ${teamMap.get(finalJogo.timeVisitanteId)?.nomeTime || '2º Colocado'}`}
-                </h3>
-                <p className="text-xs text-slate-300">
-                  {finalJogo.rotuloData} · Em caso de empate, disputa de pênaltis na súmula.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {nivelAcesso === 'direcao' && classificacao.length >= 2 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateJogo(finalJogo.id, {
-                        timeMandanteId: classificacao[0].time.id,
-                        timeVisitanteId: classificacao[1].time.id,
-                        rotuloConfronto: '',
-                      })
-                    }
-                    className="min-h-[40px] px-3 py-2 rounded-xl bg-[#071716] border border-emerald-800 text-xs font-semibold text-slate-200 cursor-pointer"
-                  >
-                    Puxar 1º × 2º atuais
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onOpenSumula(finalJogo.id)}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer"
-                >
-                  Abrir Súmula da Final
-                </button>
-              </div>
-            </div>
+              {/* Card Grande Final (Jogo 21) */}
+              {finalJogo && (
+                <div className="bg-gradient-to-r from-[#0C2422] to-[#112E2B] border border-[#A3E635]/40 rounded-2xl p-4 sm:p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#A3E635]">
+                      Grande Final · Jogo 21
+                    </span>
+                    <h3 className="font-display text-lg font-bold">
+                      {finalJogo.rotuloConfronto
+                        ? finalJogo.rotuloConfronto
+                        : `${teamMap.get(finalJogo.timeMandanteId)?.nomeTime || '1º Colocado'} × ${teamMap.get(finalJogo.timeVisitanteId)?.nomeTime || '2º Colocado'}`}
+                    </h3>
+                    <p className="text-xs text-slate-300">
+                      {finalJogo.rotuloData} · Em caso de empate, disputa de pênaltis na súmula.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {nivelAcesso === 'direcao' && classificacao.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateJogo(finalJogo.id, {
+                            timeMandanteId: classificacao[0].time.id,
+                            timeVisitanteId: classificacao[1].time.id,
+                            rotuloConfronto: '',
+                          })
+                        }
+                        className="min-h-[40px] px-3 py-2 rounded-xl bg-[#071716] border border-emerald-800 text-xs font-semibold text-slate-200 cursor-pointer"
+                      >
+                        Puxar 1º × 2º atuais
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenSumula(finalJogo.id)}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer"
+                    >
+                      Abrir Súmula da Final
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -1174,13 +1326,39 @@ export function CampeonatoAtual({
 
               return (
                 <div key={grupo.rodada} className="space-y-3">
-                  <div className="flex items-center justify-between px-1">
-                    <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-[#A3E635]">
-                      {grupo.titulo}
-                    </h3>
-                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      {lista.length} jogo(s)
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div>
+                      <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-[#A3E635]">
+                        {grupo.titulo}
+                      </h3>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {lista.length} jogo(s)
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {shareRodadaMsg && shareRodadaMsg.rodada === grupo.rodada && (
+                        <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                          {shareRodadaMsg.msg}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleShareRodada(grupo.rodada, grupo.titulo, lista)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Compartilhar rodada</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyRodadaTexto(grupo.rodada, grupo.titulo, lista)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar texto</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1544,6 +1722,27 @@ export function CampeonatoAtual({
         </div>
       )}
 
+      {/* SUB-ABA: RANKINGS & COMPARADOR DE ATLETAS */}
+      {effectiveSubTab === 'rankings' && (
+        <RankingsTab
+          associados={associados}
+          times={times}
+          jogos={jogos}
+          eventos={eventos}
+          sumulas={sumulas}
+          golsLegacy={golsLegacy}
+          votosCapitaes={votosCapitaes}
+          revelacoesRodada={revelacoesRodada}
+          melhoresPorJogador={melhoresPorJogador}
+          campeoesHistoricos={campeoesHistoricos}
+          eventosPontuacao={eventosPontuacao}
+          calendarioPresencas={calendarioPresencas}
+          disciplinaConfig={disciplinaConfig}
+          campeonato={campeonato}
+          onSelectAssociado={onSelectAssociado}
+        />
+      )}
+
       {/* SUB-ABA 4: DISCIPLINA (Suspensos, Pendurados e Reset) */}
       {effectiveSubTab === 'disciplina' && (
         <div className="space-y-4">
@@ -1842,6 +2041,18 @@ export function CampeonatoAtual({
           onSelectAssociado={onSelectAssociado}
         />
       )}
+
+      <ModoTelaoModal
+        open={telaoOpen}
+        onClose={() => setTelaoOpen(false)}
+        campeonato={campeonato}
+        times={times}
+        jogos={jogos}
+        eventos={eventos}
+        sumulas={sumulas}
+        associados={associados}
+        classificacao={classificacao}
+      />
     </div>
   );
 }

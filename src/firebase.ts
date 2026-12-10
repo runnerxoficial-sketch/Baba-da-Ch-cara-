@@ -1,12 +1,14 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   createUserWithEmailAndPassword,
   User,
@@ -178,9 +180,40 @@ export function getDiagnosticFirebaseInstances(): {
   return { diagApp, diagAuth, diagDb };
 }
 
-export async function loginDirecaoGoogle(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
+const REDIRECT_FALLBACK_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/popup-closed-by-user',
+  'auth/operation-not-supported-in-this-environment',
+]);
+
+export async function loginDirecaoGoogle(): Promise<User | null> {
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    return cred.user;
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (REDIRECT_FALLBACK_CODES.has(code)) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function handleDirecaoRedirectResult(): Promise<{
+  user: User | null;
+  error?: string;
+}> {
+  try {
+    const cred = await getRedirectResult(auth);
+    return { user: cred?.user ?? null };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { user: null, error: msg };
+  }
 }
 
 export async function loginDirecaoEmail(email: string, senha: string): Promise<User> {

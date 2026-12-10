@@ -4,6 +4,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Copy,
   Eye,
   History,
   LogIn,
@@ -36,6 +37,7 @@ import {
   VotoCraque,
 } from '../types/club';
 import { calcularPlacarPorEventos, gerarImagemSumulaPNG } from '../utils/tournamentEngine';
+import { buildTextoSumulaWhatsApp } from '../utils/whatsappShare';
 import { CraqueVotacaoModal } from './CraqueVotacaoModal';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 
@@ -703,6 +705,27 @@ export function SumulaModal({
     setTimeout(() => setShareMsg(''), 3000);
   };
 
+  const handleCopySumulaWhatsApp = async () => {
+    const texto = buildTextoSumulaWhatsApp({
+      campeonato,
+      jogo,
+      mandante,
+      visitante,
+      placarMandante: placar.mandante,
+      placarVisitante: placar.visitante,
+      eventos: eventosJogo,
+      associados,
+    });
+    try {
+      await navigator.clipboard.writeText(texto);
+      setShareMsg('Resumo copiado para colar no WhatsApp!');
+      setTimeout(() => setShareMsg(''), 3000);
+    } catch {
+      setShareMsg('Não foi possível copiar o resumo.');
+      setTimeout(() => setShareMsg(''), 3000);
+    }
+  };
+
   const teamPlayersForSheet = (selectedTeamId === mandante.id ? mandanteRoster : visitanteRoster)
     .slice()
     .sort((a, b) => (a.numeroCamisa ?? 99) - (b.numeroCamisa ?? 99));
@@ -758,18 +781,25 @@ export function SumulaModal({
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              {sumula.encerrada && (
-                <button
-                  type="button"
-                  onClick={handleShareSumula}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Compartilhar súmula</span>
-                  <span className="sm:hidden">Card</span>
-                </button>
-              )}
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={handleShareSumula}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Compartilhar Card</span>
+                <span className="sm:hidden">Card</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopySumulaWhatsApp}
+                title="Copiar resumo para WhatsApp"
+                className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 border border-emerald-800/70 text-[#A3E635] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">WhatsApp</span>
+              </button>
               <button
                 type="button"
                 onClick={handleAttemptTopClose}

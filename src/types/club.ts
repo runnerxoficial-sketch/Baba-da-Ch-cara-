@@ -6,6 +6,7 @@ export type CampeonatoSubTab =
   | 'classificacao'
   | 'tabela'
   | 'elencos'
+  | 'rankings'
   | 'votacao'
   | 'disciplina'
   | 'selecao'

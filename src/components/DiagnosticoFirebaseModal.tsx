@@ -21,6 +21,8 @@ import {
   runFirebaseVotacaoDiagnostics,
   runTestarComoEleitorAnonimo,
   runTestarGravacaoDirecao,
+  runTestarSincronizacaoTabela,
+  TabelaSyncDiagnosticResult,
 } from '../services/firestoreSync';
 import { ClubStoreState } from '../types/club';
 
@@ -87,6 +89,8 @@ export function DiagnosticoFirebaseModal({
   const [writeResult, setWriteResult] = useState<{ ok: boolean; details: string } | null>(null);
   const [testingVoter, setTestingVoter] = useState(false);
   const [voterResult, setVoterResult] = useState<{ ok: boolean; details: string } | null>(null);
+  const [testingTabelaSync, setTestingTabelaSync] = useState(false);
+  const [tabelaSyncResult, setTabelaSyncResult] = useState<TabelaSyncDiagnosticResult | null>(null);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [cleaningPublic, setCleaningPublic] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
@@ -105,6 +109,7 @@ export function DiagnosticoFirebaseModal({
     if (open && isDirecao) {
       setWriteResult(null);
       setVoterResult(null);
+      setTabelaSyncResult(null);
       void loadDiagnostics();
     }
   }, [open, isDirecao]);
@@ -284,6 +289,20 @@ export function DiagnosticoFirebaseModal({
                         : overview.publicCheckError ||
                           'Encontrados dados legados no documento público.'}
                     </p>
+                    {overview.publicDocSizeKb !== null && overview.publicDocSizeKb !== undefined && (
+                      <p
+                        className={`text-[11px] font-mono mt-1 font-bold ${
+                          overview.publicDocSizeWarning
+                            ? 'text-red-500'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Tamanho clube_publico/main: {overview.publicDocSizeKb} KB
+                        {overview.publicDocSizeWarning
+                          ? ' ⚠️ Próximo do limite de 1 MB!'
+                          : ' / 980 KB'}
+                      </p>
+                    )}
                     {!overview.clubePublicoSemTokensOk && publicStoreForRepair && (
                       <button
                         type="button"
@@ -380,7 +399,90 @@ export function DiagnosticoFirebaseModal({
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>{testingVoter ? 'Simulando eleitor...' : 'Testar como eleitor'}</span>
               </button>
+              <button
+                type="button"
+                disabled={testingWrite || testingVoter || testingTabelaSync || !publicStoreForRepair}
+                onClick={async () => {
+                  if (!publicStoreForRepair) return;
+                  setTestingTabelaSync(true);
+                  try {
+                    const res = await runTestarSincronizacaoTabela(publicStoreForRepair);
+                    setTabelaSyncResult(res);
+                    await loadDiagnostics();
+                  } finally {
+                    setTestingTabelaSync(false);
+                  }
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${testingTabelaSync ? 'animate-spin' : ''}`} />
+                <span>
+                  {testingTabelaSync
+                    ? 'Verificando tabela...'
+                    : 'Teste de sincronização da tabela'}
+                </span>
+              </button>
             </div>
+
+            {tabelaSyncResult && (
+              <div
+                className={`p-3 rounded-xl border space-y-1.5 ${
+                  tabelaSyncResult.ok && tabelaSyncResult.matches && tabelaSyncResult.direcaoAutorizada
+                    ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635]'
+                    : tabelaSyncResult.ok && tabelaSyncResult.matches
+                    ? 'bg-amber-500/12 border-amber-500/45 text-amber-800 dark:text-amber-200'
+                    : 'bg-red-500/10 border-red-500/40 text-red-600 dark:text-red-300'
+                }`}
+              >
+                <p className="font-bold">Teste de sincronização da tabela (clube_publico/main):</p>
+                <ul className="space-y-1 text-[11px] font-medium">
+                  <li>
+                    • Login Google e autorização Direção:{' '}
+                    <strong>
+                      {tabelaSyncResult.direcaoConectada && tabelaSyncResult.direcaoAutorizada
+                        ? `Autorizado (${tabelaSyncResult.direcaoEmail})`
+                        : tabelaSyncResult.direcaoConectada
+                        ? `Conta ${tabelaSyncResult.direcaoEmail} sem autorização Direção`
+                        : 'Desconectado neste aparelho'}
+                    </strong>
+                  </li>
+                  <li>
+                    • Servidor (<code>clube_publico/main</code>):{' '}
+                    <strong>
+                      {tabelaSyncResult.serverExists
+                        ? `Atualizado em ${
+                            tabelaSyncResult.serverUpdatedAt
+                              ? new Date(tabelaSyncResult.serverUpdatedAt).toLocaleString('pt-BR', {
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : 'data desconhecida'
+                          } · ${tabelaSyncResult.serverSizeKb ?? 0} KB`
+                        : 'Documento ainda não publicado'}
+                    </strong>
+                  </li>
+                  <li>
+                    • Local × Servidor:{' '}
+                    <strong>
+                      Local ({tabelaSyncResult.localJogosFinalizados} finalizados · 1º{' '}
+                      {tabelaSyncResult.localPrimeiroNome} {tabelaSyncResult.localPrimeiroPontos} pts)
+                      {' vs '}
+                      Servidor (
+                      {tabelaSyncResult.serverJogosFinalizados !== null
+                        ? `${tabelaSyncResult.serverJogosFinalizados} finalizados · 1º ${tabelaSyncResult.serverPrimeiroNome} ${tabelaSyncResult.serverPrimeiroPontos} pts`
+                        : 'indisponível'}
+                      )
+                    </strong>
+                  </li>
+                </ul>
+                <p className="text-[11px] font-bold pt-0.5">{tabelaSyncResult.summaryPtBr}</p>
+                <p className="text-[11px] opacity-90">
+                  <strong>Ação sugerida:</strong> {tabelaSyncResult.suggestedAction}
+                </p>
+              </div>
+            )}
 
             {writeResult && (
               <div

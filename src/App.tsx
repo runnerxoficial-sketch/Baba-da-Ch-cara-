@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   Award,
   Bell,
   Calendar,
   CheckCircle2,
+  Cloud,
   Download,
   Flame,
   Home,
+  Loader2,
   LogIn,
   Moon,
   MoreHorizontal,
@@ -54,7 +57,12 @@ import {
   INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
   INITIAL_STATE,
 } from './data/initialData';
-import { auth, loginDirecaoGoogle, testFirestoreConnection } from './firebase';
+import {
+  auth,
+  handleDirecaoRedirectResult,
+  loginDirecaoGoogle,
+  testFirestoreConnection,
+} from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
@@ -486,6 +494,9 @@ export default function App() {
       return false;
     }
   });
+  const [lastServerUpdatedIso, setLastServerUpdatedIso] = useState<string | null>(null);
+  const [publishedGreenMsg, setPublishedGreenMsg] = useState<string | null>(null);
+  const [publishingGlobalBanner, setPublishingGlobalBanner] = useState(false);
   const [publicSyncFeedback, setPublicSyncFeedback] = useState<PublicSyncFeedback>({
     status: 'idle',
   });
@@ -528,6 +539,9 @@ export default function App() {
   const applyingRemoteRef = useRef(false);
   const storeRef = useRef(store);
   storeRef.current = store;
+  const autoPromptedGoogleRef = useRef(false);
+  const lastVisibilityRefreshRef = useRef(0);
+  const publishedGreenTimerRef = useRef<number | null>(null);
   const seenVoteKeysRef = useRef<Set<string>>(
     (() => {
       try {
@@ -770,6 +784,9 @@ export default function App() {
               }),
         });
       });
+      if (updatedAt) {
+        setLastServerUpdatedIso(updatedAt);
+      }
       setLastUpdatedLabel(
         new Date(updatedAt).toLocaleTimeString('pt-BR', {
           hour: '2-digit',
@@ -788,11 +805,48 @@ export default function App() {
     []
   );
 
-  // Startup testConnection + Firebase Auth listener
+  const triggerPublishedGreenBanner = useCallback((iso?: string) => {
+    const hora = new Date(iso || Date.now()).toLocaleTimeString('pt-BR', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    setPublishedGreenMsg(`✅ Publicado para todos às ${hora}`);
+    if (publishedGreenTimerRef.current !== null) {
+      window.clearTimeout(publishedGreenTimerRef.current);
+    }
+    publishedGreenTimerRef.current = window.setTimeout(() => {
+      setPublishedGreenMsg(null);
+      publishedGreenTimerRef.current = null;
+    }, 6500);
+  }, []);
+
+  // Startup testConnection + Redirect Result + Firebase Auth listener
   useEffect(() => {
     testFirestoreConnection().then((res) => {
       if (!res.ok && res.offline) {
         setSyncStatus('offline');
+      }
+    });
+
+    void handleDirecaoRedirectResult().then(async (redirectRes) => {
+      if (redirectRes.error) {
+        setPublicSyncFeedback({
+          status: 'error',
+          message: `Falha ao retornar do login Google: ${redirectRes.error}`,
+        });
+        return;
+      }
+      const redirectUser = redirectRes.user;
+      if (!redirectUser) return;
+      const isAdm = await verifyIsFirebaseAdmin(
+        redirectUser.uid,
+        redirectUser.email,
+        redirectUser.emailVerified,
+        redirectUser.isAnonymous
+      );
+      if (isAdm) {
+        isFirebaseAdminRef.current = true;
+        setIsFirebaseAdmin(true);
       }
     });
 
@@ -818,6 +872,8 @@ export default function App() {
               markPendingPublicPublish(false);
               setSyncStatus('live');
               setLastUpdatedLabel('agora');
+              setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
+              triggerPublishedGreenBanner(pubRes.updatedAt);
               setPublicSyncFeedback({
                 status: 'saved',
                 message: 'Alterações pendentes publicadas e sincronizadas para todos.',
@@ -839,7 +895,7 @@ export default function App() {
       }
     });
     return () => unsubAuth();
-  }, [markPendingPublicPublish]);
+  }, [markPendingPublicPublish, triggerPublishedGreenBanner]);
 
   // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
   const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {
@@ -1153,7 +1209,9 @@ export default function App() {
         markPendingPublicPublish(false);
         setSyncStatus(okPriv ? 'live' : 'syncing');
         setLastUpdatedLabel('agora');
+        setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
         if (showFeedback) {
+          triggerPublishedGreenBanner(pubRes.updatedAt);
           setPublicSyncFeedback({
             status: 'saved',
             message: pubRes.message,
@@ -1174,7 +1232,7 @@ export default function App() {
       }
       return pubRes;
     },
-    [markPendingPublicPublish]
+    [markPendingPublicPublish, triggerPublishedGreenBanner]
   );
 
   const commitStore = useCallback(
@@ -1186,9 +1244,18 @@ export default function App() {
       const next = updater(storeRef.current);
       storeRef.current = next;
       setStore(next);
+      if (
+        showPublicFeedback &&
+        isDiretoriaAtivaRef.current &&
+        !isFirebaseAdminRef.current &&
+        !autoPromptedGoogleRef.current
+      ) {
+        autoPromptedGoogleRef.current = true;
+        void handleConnectDirecao();
+      }
       void syncStoreToCloud(next, includeFinance, showPublicFeedback);
     },
-    [syncStoreToCloud]
+    [syncStoreToCloud, handleConnectDirecao]
   );
 
   const commitStoreConfirmed = useCallback(
@@ -1214,6 +1281,13 @@ export default function App() {
     if (!isFirebaseAdminRef.current) {
       try {
         const user = await loginDirecaoGoogle();
+        if (!user) {
+          return {
+            ok: false,
+            needsDirecaoAuth: true,
+            message: 'Redirecionando para o login Google da Direção…',
+          };
+        }
         const isAdm = await verifyIsFirebaseAdmin(
           user.uid,
           user.email,
@@ -1243,11 +1317,13 @@ export default function App() {
   const handleRefreshPublicState = useCallback(async () => {
     const res = await forceFetchPublicStateFromServer();
     if (res.ok && res.payload) {
+      const serverTs = res.updatedAt || new Date().toISOString();
+      setLastServerUpdatedIso(serverTs);
       applyRemotePublicPayload(
         res.payload,
-        res.updatedAt || new Date().toISOString(),
+        serverTs,
         { fromCache: false },
-        true
+        !isDiretoriaAtivaRef.current || !hasPendingPublicPublishRef.current
       );
       return {
         ok: true,
@@ -1259,6 +1335,24 @@ export default function App() {
       message: res.message || 'Não foi possível atualizar do servidor.',
     };
   }, [applyRemotePublicPayload]);
+
+  // Auto-refresh debounced quando o aparelho retorna ao app ou recupera conexão
+  useEffect(() => {
+    const tryRefreshFromServer = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastVisibilityRefreshRef.current < 5000) return;
+      lastVisibilityRefreshRef.current = now;
+      void handleRefreshPublicState();
+    };
+    window.addEventListener('online', tryRefreshFromServer);
+    document.addEventListener('visibilitychange', tryRefreshFromServer);
+    return () => {
+      window.removeEventListener('online', tryRefreshFromServer);
+      document.removeEventListener('visibilitychange', tryRefreshFromServer);
+    };
+  }, [handleRefreshPublicState]);
 
   const openBabaRapido = useCallback((editEvento?: EventoPontuacao) => {
     setBabaRapidoEditingEvent(editEvento ?? null);
@@ -3050,6 +3144,63 @@ export default function App() {
           </div>
         </header>
 
+        {/* Banner Global Vermelho/Verde de Sincronização da Direção em TODAS as abas */}
+        {isDiretoriaAtiva && (!isFirebaseAdmin || hasPendingPublicPublish) ? (
+          <div className="bg-red-600 text-white border-b border-red-700 shadow-lg">
+            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start sm:items-center gap-2.5 text-xs">
+                <AlertTriangle className="w-4 h-4 text-amber-200 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="font-extrabold leading-snug">
+                  ⚠️ Suas alterações AINDA NÃO estão publicadas para os outros aparelhos
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={publishingGlobalBanner}
+                onClick={async () => {
+                  setPublishingGlobalBanner(true);
+                  try {
+                    await handlePublishClassificacaoOficial();
+                  } finally {
+                    setPublishingGlobalBanner(false);
+                  }
+                }}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white hover:bg-amber-50 disabled:opacity-70 text-red-700 text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow cursor-pointer"
+              >
+                {publishingGlobalBanner ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Cloud className="w-4 h-4" />
+                )}
+                <span>
+                  {!isFirebaseAdmin
+                    ? 'Conectar Google e Publicar agora'
+                    : 'Publicar agora para todos'}
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          publishedGreenMsg && (
+            <div className="bg-emerald-600 text-white border-b border-emerald-700 shadow">
+              <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2 text-xs font-extrabold">
+                <span className="inline-flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{publishedGreenMsg}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPublishedGreenMsg(null)}
+                  aria-label="Fechar aviso"
+                  className="opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )
+        )}
+
         {isYuri && activeVoteToasts.length > 0 && (
           <div className="fixed top-16 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-32px)] pointer-events-none">
             {activeVoteToasts.map((toast) => (
@@ -3216,6 +3367,11 @@ export default function App() {
                   melhoresPorJogador={melhoresPorJogador}
                   disciplinaConfig={store.disciplinaConfig}
                   classificacao={classificacao}
+                  classificacaoImportada={store.classificacaoImportada ?? null}
+                  lastServerUpdatedIso={lastServerUpdatedIso}
+                  campeoesHistoricos={store.campeoesHistoricos}
+                  eventosPontuacao={store.eventosPontuacao || []}
+                  calendarioPresencas={store.calendarioPresencas || []}
                   explicacoesDesempate={explicacoesDesempate}
                   onUpdateCampeonato={(patch: Partial<Campeonato>) => {
                     if (!isDiretoriaAtiva) return;
@@ -3781,6 +3937,9 @@ export default function App() {
         campeonatoAtualRotulo={`${store.campeonatoAtual.rotuloEdicao} (${store.campeonatoAtual.tema})`}
         campeoesHistoricos={store.campeoesHistoricos}
         disciplinaProcessos={store.disciplinaProcessos || []}
+        jogos={store.jogos}
+        eventos={store.eventos}
+        sumulas={store.sumulas}
         onUpdateAssociado={(id, patch) => {
           if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) return;
           commitStore(

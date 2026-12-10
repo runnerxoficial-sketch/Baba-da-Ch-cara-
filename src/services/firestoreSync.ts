@@ -43,7 +43,10 @@ import {
   buildAutoEntradasEAreceber,
   calcularFluxoCaixaExtrato,
 } from '../utils/financeiroHelpers';
-import { getRodadasCampeonato } from '../utils/tournamentEngine';
+import {
+  calcularClassificacaoComImportada,
+  getRodadasCampeonato,
+} from '../utils/tournamentEngine';
 
 const PUBLIC_DOC_PATH = 'clube_publico/main';
 const PRIVATE_DOC_PATH = 'clube_privado/finance';
@@ -130,13 +133,72 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
+const MAX_INLINE_BASE64_CHARS = 150_000;
+
+function sanitizeLargeInlineAssets<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    const isDataOrBase64 =
+      value.startsWith('data:') || (/^[A-Za-z0-9+/=\s]+$/.test(value.slice(0, 128)) && !/^https?:\/\//i.test(value));
+    if (isDataOrBase64 && value.length > MAX_INLINE_BASE64_CHARS) {
+      return undefined as unknown as T;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizeLargeInlineAssets(item))
+      .filter((item) => item !== undefined) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      if (
+        (k === 'layoutImagemDataUrl' || k === 'fotoDataUrl' || k === 'comprovanteDataUrl') &&
+        typeof v === 'string' &&
+        v.length > MAX_INLINE_BASE64_CHARS &&
+        !/^https?:\/\//i.test(v)
+      ) {
+        continue;
+      }
+      const cleaned = sanitizeLargeInlineAssets(v);
+      if (cleaned !== undefined) {
+        out[k] = cleaned;
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export function estimateJsonSizeKb(value: unknown): number {
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify(value)).length;
+    return Math.round((bytes / 1024) * 10) / 10;
+  } catch {
+    return 0;
+  }
+}
+
 export function buildPublicPayload(state: ClubStoreState): Record<string, unknown> {
-  // Strip private PII (telefone / email / senhaHash) from public document
+  // Strip private PII (telefone / email / senhaHash) and oversized base64 images from public document
   const sanitizedAssociados = state.associados.map((a) => {
     const rest = { ...a };
     delete rest.senhaHash;
+    const safeFoto =
+      rest.fotoDataUrl &&
+      rest.fotoDataUrl.length > MAX_INLINE_BASE64_CHARS &&
+      !/^https?:\/\//i.test(rest.fotoDataUrl)
+        ? undefined
+        : rest.fotoDataUrl;
     return {
       ...rest,
+      fotoDataUrl: safeFoto,
       telefone: '',
       email: '',
     };
@@ -146,11 +208,20 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     (h) => h.status !== 'removido'
   );
 
-  // Evita estourar o limite de 1 MB de clube_publico/main com imagem base64 duplicada (já salva em memorial/bolt)
+  // Evita estourar o limite de 1 MB de clube_publico/main com imagem base64 grande (mantém URLs normais)
   const publicMemorial =
-    state.memorial?.fotoDataUrl && state.memorial.fotoDataUrl.length > 200_000
+    state.memorial?.fotoDataUrl &&
+    state.memorial.fotoDataUrl.length > MAX_INLINE_BASE64_CHARS &&
+    !/^https?:\/\//i.test(state.memorial.fotoDataUrl)
       ? { ...state.memorial, fotoDataUrl: undefined }
       : state.memorial;
+
+  const publicCampeonatoAtual =
+    state.campeonatoAtual?.layoutImagemDataUrl &&
+    state.campeonatoAtual.layoutImagemDataUrl.length > MAX_INLINE_BASE64_CHARS &&
+    !/^https?:\/\//i.test(state.campeonatoAtual.layoutImagemDataUrl)
+      ? { ...state.campeonatoAtual, layoutImagemDataUrl: undefined }
+      : state.campeonatoAtual;
 
   // Transparência financeira para associados: por padrão TODOS desligados -> ZERO campos financeiros no público
   const showCaixaEGastos = Boolean(state.financeiroConfig?.mostrarCaixaEGastos);
@@ -263,9 +334,10 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
   // SEGURANÇA: Tokens de eleitores (eleitoresTokens), lista de tokens convidados (eleitoresExtras),
   // anulações (anulacoesVoto) e votos individuais (votos_selecao) NUNCA entram no clube_publico/main.
   // Apenas o resultado agregado publicado/encerrado (revelacoesRodada) fica no documento público.
-  return stripUndefinedDeep({
-    configuracoes: state.configuracoes,
-    campeonatoAtual: state.campeonatoAtual,
+  return sanitizeLargeInlineAssets(
+    stripUndefinedDeep({
+      configuracoes: state.configuracoes,
+      campeonatoAtual: publicCampeonatoAtual,
     times: state.times,
     elencoJogadores: state.elencoJogadores,
     jogos: state.jogos,
@@ -303,7 +375,8 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     },
     disciplinaProcessos: state.disciplinaProcessos || [],
     disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
-  });
+    })
+  );
 }
 
 export function buildPrivateFinancePayload(state: ClubStoreState): {
@@ -1733,6 +1806,9 @@ export interface DiagnosticoOverview {
   exposedTokenCount: number;
   exposedExtrasCount: number;
   publicCheckError?: string;
+  publicDocUpdatedAt?: string | null;
+  publicDocSizeKb?: number | null;
+  publicDocSizeWarning?: boolean;
   votacaoPrivadaOk: boolean;
   votacaoPrivadaError?: string;
   votosRealtimeOk: boolean;
@@ -1754,6 +1830,9 @@ export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOvervi
     clubePublicoSemTokensOk: true,
     exposedTokenCount: 0,
     exposedExtrasCount: 0,
+    publicDocUpdatedAt: null,
+    publicDocSizeKb: null,
+    publicDocSizeWarning: false,
     votacaoPrivadaOk: false,
     votosRealtimeOk: false,
   };
@@ -1785,7 +1864,12 @@ export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOvervi
   try {
     const pubSnap = await getDocFromServer(doc(db, 'clube_publico', 'main'));
     if (pubSnap.exists()) {
-      const pubPayload = (pubSnap.data() as { payload?: Record<string, unknown> })?.payload;
+      const pubData = pubSnap.data() as { payload?: Record<string, unknown>; updatedAt?: string };
+      const sizeKb = estimateJsonSizeKb(pubData);
+      overview.publicDocUpdatedAt = typeof pubData.updatedAt === 'string' ? pubData.updatedAt : null;
+      overview.publicDocSizeKb = sizeKb;
+      overview.publicDocSizeWarning = sizeKb > 700;
+      const pubPayload = pubData?.payload;
       const exposedTokens = pubPayload?.eleitoresTokens;
       const exposedExtras = pubPayload?.eleitoresExtras;
       overview.exposedTokenCount =
@@ -1842,6 +1926,190 @@ export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOvervi
   }
 
   return overview;
+}
+
+export interface TabelaSyncDiagnosticResult {
+  ok: boolean;
+  matches: boolean;
+  direcaoConectada: boolean;
+  direcaoAutorizada: boolean;
+  direcaoEmail: string | null;
+  serverExists: boolean;
+  serverUpdatedAt: string | null;
+  serverSizeKb: number | null;
+  serverWarning700Kb: boolean;
+  localJogosFinalizados: number;
+  serverJogosFinalizados: number | null;
+  localPrimeiroNome: string;
+  localPrimeiroPontos: number;
+  serverPrimeiroNome: string | null;
+  serverPrimeiroPontos: number | null;
+  summaryPtBr: string;
+  suggestedAction: string;
+  error?: string;
+}
+
+export async function runTestarSincronizacaoTabela(
+  localState: ClubStoreState
+): Promise<TabelaSyncDiagnosticResult> {
+  const user = auth.currentUser;
+  const direcaoConectada = Boolean(user && !user.isAnonymous && user.emailVerified);
+  let direcaoAutorizada = false;
+  if (user && !user.isAnonymous && user.emailVerified) {
+    direcaoAutorizada = await verifyIsFirebaseAdmin(
+      user.uid,
+      user.email,
+      user.emailVerified,
+      user.isAnonymous
+    );
+  }
+
+  const localJogosFinalizados = localState.jogos.filter((j) => j.status === 'finalizado').length;
+  const localClass = calcularClassificacaoComImportada(
+    localState.times,
+    localState.jogos,
+    localState.eventos,
+    localState.sumulas,
+    localState.classificacaoImportada
+  ).linhas;
+  const localPrimeiroNome = localClass[0]?.time.nomeTime || '—';
+  const localPrimeiroPontos = localClass[0]?.pontos ?? 0;
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      matches: false,
+      direcaoConectada,
+      direcaoAutorizada,
+      direcaoEmail: user?.email ?? null,
+      serverExists: false,
+      serverUpdatedAt: null,
+      serverSizeKb: null,
+      serverWarning700Kb: false,
+      localJogosFinalizados,
+      serverJogosFinalizados: null,
+      localPrimeiroNome,
+      localPrimeiroPontos,
+      serverPrimeiroNome: null,
+      serverPrimeiroPontos: null,
+      summaryPtBr: 'Este aparelho está sem internet. Não foi possível consultar o servidor.',
+      suggestedAction: 'Conecte o aparelho à internet e rode o teste novamente.',
+    };
+  }
+
+  try {
+    const snap = await getDocFromServer(doc(db, 'clube_publico', 'main'));
+    if (!snap.exists()) {
+      return {
+        ok: true,
+        matches: false,
+        direcaoConectada,
+        direcaoAutorizada,
+        direcaoEmail: user?.email ?? null,
+        serverExists: false,
+        serverUpdatedAt: null,
+        serverSizeKb: 0,
+        serverWarning700Kb: false,
+        localJogosFinalizados,
+        serverJogosFinalizados: null,
+        localPrimeiroNome,
+        localPrimeiroPontos,
+        serverPrimeiroNome: null,
+        serverPrimeiroPontos: null,
+        summaryPtBr:
+          'O documento clube_publico/main ainda não existe no Firestore. Outros aparelhos ainda não veem sua tabela.',
+        suggestedAction: direcaoAutorizada
+          ? 'Clique em "Publicar Agora" para enviar a tabela oficial para o servidor.'
+          : 'Conecte a conta Google da Direção e clique em "Publicar Agora".',
+      };
+    }
+
+    const raw = snap.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
+    const sizeKb = estimateJsonSizeKb(raw);
+    const serverWarning700Kb = sizeKb > 700;
+    const serverUpdatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : null;
+    const payload = raw.payload || {};
+    const serverTimes = Array.isArray(payload.times) ? payload.times : localState.times;
+    const serverJogos = Array.isArray(payload.jogos) ? payload.jogos : [];
+    const serverEventos = Array.isArray(payload.eventos) ? payload.eventos : [];
+    const serverSumulas = Array.isArray(payload.sumulas) ? payload.sumulas : [];
+    const serverClassImportada = payload.classificacaoImportada ?? null;
+
+    const serverJogosFinalizados = serverJogos.filter((j) => j.status === 'finalizado').length;
+    const serverClass = calcularClassificacaoComImportada(
+      serverTimes,
+      serverJogos,
+      serverEventos,
+      serverSumulas,
+      serverClassImportada
+    ).linhas;
+    const serverPrimeiroNome = serverClass[0]?.time.nomeTime || '—';
+    const serverPrimeiroPontos = serverClass[0]?.pontos ?? 0;
+
+    const matches =
+      localJogosFinalizados === serverJogosFinalizados &&
+      localPrimeiroPontos === serverPrimeiroPontos &&
+      localPrimeiroNome === serverPrimeiroNome;
+
+    let summaryPtBr = matches
+      ? `Sincronizado! Este aparelho e o servidor batem (${serverJogosFinalizados} jogo(s) finalizado(s), 1º colocado ${serverPrimeiroNome} com ${serverPrimeiroPontos} pts).`
+      : `Divergência detectada: neste aparelho há ${localJogosFinalizados} jogo(s) finalizado(s) (${localPrimeiroNome}: ${localPrimeiroPontos} pts), mas no servidor há ${serverJogosFinalizados} (${serverPrimeiroNome}: ${serverPrimeiroPontos} pts).`;
+
+    if (serverWarning700Kb) {
+      summaryPtBr += ` Atenção: documento público com ${sizeKb} KB (próximo do limite de 1 MB).`;
+    }
+
+    let suggestedAction = 'Nenhuma ação necessária: outros aparelhos já enxergam esta mesma tabela.';
+    if (!direcaoConectada || !direcaoAutorizada) {
+      suggestedAction =
+        'Conecte a conta Google autorizada da Direção para poder publicar futuras alterações para todos os aparelhos.';
+    } else if (!matches) {
+      suggestedAction =
+        'Se este aparelho tem a tabela mais recente, clique em "Conectar Google e Publicar agora" ou "Publicar Agora". Caso contrário, use "Atualizar tabela".';
+    }
+
+    return {
+      ok: true,
+      matches,
+      direcaoConectada,
+      direcaoAutorizada,
+      direcaoEmail: user?.email ?? null,
+      serverExists: true,
+      serverUpdatedAt,
+      serverSizeKb: sizeKb,
+      serverWarning700Kb,
+      localJogosFinalizados,
+      serverJogosFinalizados,
+      localPrimeiroNome,
+      localPrimeiroPontos,
+      serverPrimeiroNome,
+      serverPrimeiroPontos,
+      summaryPtBr,
+      suggestedAction,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      matches: false,
+      direcaoConectada,
+      direcaoAutorizada,
+      direcaoEmail: user?.email ?? null,
+      serverExists: false,
+      serverUpdatedAt: null,
+      serverSizeKb: null,
+      serverWarning700Kb: false,
+      localJogosFinalizados,
+      serverJogosFinalizados: null,
+      localPrimeiroNome,
+      localPrimeiroPontos,
+      serverPrimeiroNome: null,
+      serverPrimeiroPontos: null,
+      summaryPtBr: `Falha ao ler clube_publico/main no servidor: ${msg}`,
+      suggestedAction: 'Verifique a conexão e as permissões do Firestore.',
+      error: msg,
+    };
+  }
 }
 
 export async function runTestarGravacaoDirecao(): Promise<{ ok: boolean; details: string }> {

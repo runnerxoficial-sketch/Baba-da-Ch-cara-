@@ -76,8 +76,12 @@ export function AuthDirecaoModal({
     setErro('');
     setMsg('');
     try {
-      await loginDirecaoGoogle();
-      setMsg('Nuvem Firebase conectada com sucesso!');
+      const user = await loginDirecaoGoogle();
+      setMsg(
+        user
+          ? 'Nuvem Firebase conectada com sucesso!'
+          : 'Redirecionando para o login Google neste navegador…'
+      );
     } catch (err) {
       setErro(err instanceof Error ? err.message : 'Não foi possível conectar ao Google.');
     } finally {
