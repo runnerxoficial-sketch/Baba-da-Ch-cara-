@@ -8,7 +8,7 @@ import {
   TimeCampeonato,
 } from '../types/club';
 import { calcularAproveitamentoPct, formatarAproveitamento } from './simuladorEngine';
-import { obterPlacarEfetivoJogo, VAGAS_CLASSIFICACAO } from './tournamentEngine';
+import { obterPlacarEfetivoJogo, ordenarJogos, VAGAS_CLASSIFICACAO } from './tournamentEngine';
 
 async function shareOrDownloadCanvasPng(params: {
   canvas: HTMLCanvasElement;
@@ -217,10 +217,13 @@ export function buildTextoRodadaWhatsApp(params: {
 }): string {
   const { campeonato, tituloRodada, jogos, times, eventos, sumulas } = params;
   const teamMap = new Map(times.map((t) => [t.id, t]));
-  const linhas = jogos.map((j) => {
+  const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const sortedJogos = ordenarJogos(jogos);
+  const linhas = sortedJogos.map((j) => {
     const m = j.rotuloConfronto ? j.rotuloConfronto : teamMap.get(j.timeMandanteId)?.nomeTime || 'Mandante';
     const v = j.rotuloConfronto ? '' : teamMap.get(j.timeVisitanteId)?.nomeTime || 'Visitante';
     const placar = obterPlacarEfetivoJogo(j, eventos, sumulas);
+    const sum = sumulaMap.get(j.id);
     if (j.rotuloConfronto) {
       return `🏆 ${j.rotuloConfronto}`;
     }
@@ -228,7 +231,9 @@ export function buildTextoRodadaWhatsApp(params: {
       j.status === 'finalizado'
         ? '✅'
         : j.status === 'em_andamento'
-        ? '🔴 AO VIVO'
+        ? sum?.parada
+          ? '⏸️ Placar parcial / pendente'
+          : '🔴 AO VIVO'
         : j.status === 'adiado'
         ? '⏸️ Adiado'
         : j.status === 'cancelado'
@@ -257,17 +262,19 @@ export async function compartilharRodadaWhatsApp(params: {
   sumulas: SumulaJogo[];
 }): Promise<{ shared: boolean; downloaded: boolean; text: string }> {
   const { campeonato, rodadaNumero, tituloRodada, jogos, times, eventos, sumulas } = params;
+  const sortedJogos = ordenarJogos(jogos);
+  const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
   const text = buildTextoRodadaWhatsApp({
     campeonato,
     tituloRodada,
-    jogos,
+    jogos: sortedJogos,
     times,
     eventos,
     sumulas,
   });
 
   const teamMap = new Map(times.map((t) => [t.id, t]));
-  const rowCount = Math.max(1, jogos.length);
+  const rowCount = Math.max(1, sortedJogos.length);
   const canvasHeight = 290 + rowCount * 114 + 80;
   const canvas = document.createElement('canvas');
   canvas.width = 1080;
@@ -296,14 +303,17 @@ export async function compartilharRodadaWhatsApp(params: {
   ctx.font = '500 20px "JetBrains Mono", monospace';
   ctx.fillText(`${campeonato.rotuloEdicao} · ${formatNowBr()}`, 92, 178);
 
-  jogos.forEach((j, idx) => {
+  sortedJogos.forEach((j, idx) => {
     const y = 240 + idx * 114;
+    const sum = sumulaMap.get(j.id);
     ctx.fillStyle = '#112E2B';
     ctx.strokeStyle =
       j.status === 'finalizado'
         ? 'rgba(163, 230, 53, 0.45)'
         : j.status === 'em_andamento'
-        ? 'rgba(239, 68, 68, 0.6)'
+        ? sum?.parada
+          ? 'rgba(251, 191, 36, 0.6)'
+          : 'rgba(239, 68, 68, 0.6)'
         : 'rgba(148, 163, 184, 0.25)';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -368,7 +378,9 @@ export async function compartilharRodadaWhatsApp(params: {
       j.status === 'finalizado'
         ? '#A3E635'
         : j.status === 'em_andamento'
-        ? '#F87171'
+        ? sum?.parada
+          ? '#FBBF24'
+          : '#F87171'
         : '#94A3B8';
     ctx.font = '700 17px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
@@ -376,7 +388,9 @@ export async function compartilharRodadaWhatsApp(params: {
       j.status === 'finalizado'
         ? 'FIM'
         : j.status === 'em_andamento'
-        ? 'AO VIVO'
+        ? sum?.parada
+          ? 'PENDENTE'
+          : 'AO VIVO'
         : j.status === 'adiado'
         ? 'ADIADO'
         : j.horario || 'AGEND.';

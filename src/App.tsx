@@ -54,10 +54,12 @@ import {
 } from './components/VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './components/VotacaoPrazoControls';
 import {
+  applyRodada1SeedIfMissing,
   gerarTabelaTurnoReturno,
   INITIAL_CAPAS_CONFIG,
   INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
   INITIAL_STATE,
+  RODADA_1_SEED_VERSION,
 } from './data/initialData';
 import {
   auth,
@@ -143,6 +145,7 @@ import { getTodayIsoLocal, isFutureDateIso } from './utils/financeiroHelpers';
 import {
   calcularClassificacaoComImportada,
   calcularDisciplina,
+  ordenarJogos,
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
   getJogadoresQueAtuaramNaRodada,
@@ -290,7 +293,7 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
     });
   }
 
-  return {
+  const hydratedResult: ClubStoreState = {
     ...INITIAL_STATE,
     ...parsed,
     configuracoes: {
@@ -424,6 +427,14 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
       parsed.disciplinaRegulamentoAnual.trim()
         ? parsed.disciplinaRegulamentoAnual
         : INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
+    rodada1SeedVersion:
+      typeof parsed.rodada1SeedVersion === 'number' ? parsed.rodada1SeedVersion : 0,
+  };
+
+  const withRound1 = applyRodada1SeedIfMissing(hydratedResult);
+  return {
+    ...withRound1,
+    jogos: ordenarJogos(withRound1.jogos),
   };
 }
 
@@ -785,6 +796,10 @@ export default function App() {
         return hydrateStore({
           ...prev,
           ...safePayload,
+          rodada1SeedVersion:
+            typeof safePayload.rodada1SeedVersion === 'number'
+              ? safePayload.rodada1SeedVersion
+              : 0,
           classificacaoImportada: payload.classificacaoImportada ?? null,
           associados: mergedAssocs,
           financeiroResumoPublico: payload.financeiroResumoPublico,
@@ -806,6 +821,9 @@ export default function App() {
               }),
         });
       });
+      if ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION && !meta?.fromCache) {
+        setNeedsRemoteRodada1Publish(true);
+      }
       if (updatedAt) {
         setLastServerUpdatedIso(updatedAt);
       }
@@ -881,6 +899,30 @@ export default function App() {
       cancelled = true;
     };
   }, [isDiretoriaAtiva, isOnline, markPendingPublicPublish, triggerPublishedGreenBanner]);
+
+  const [needsRemoteRodada1Publish, setNeedsRemoteRodada1Publish] = useState(false);
+  const rodada1AutoSyncedRef = useRef(false);
+
+  // Quando o documento remoto ainda não tiver as súmulas da 1ª rodada e a Diretoria estiver ativa online, publica uma única vez fora do onSnapshot
+  useEffect(() => {
+    if (!isDiretoriaAtiva || !isOnline || !needsRemoteRodada1Publish || rodada1AutoSyncedRef.current) {
+      return;
+    }
+    rodada1AutoSyncedRef.current = true;
+    setNeedsRemoteRodada1Publish(false);
+    let cancelled = false;
+    void (async () => {
+      const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current);
+      if (!cancelled && pubRes.ok) {
+        setSyncStatus('live');
+        setLastUpdatedLabel('agora');
+        setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isDiretoriaAtiva, isOnline, needsRemoteRodada1Publish]);
 
   // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
   const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {

@@ -57,6 +57,7 @@ import {
   calcularSelecaoRodada,
   getRodadasCampeonato,
   obterPlacarEfetivoJogo,
+  ordenarJogos,
   RODADA_SELECAO_CAMPEONATO,
   VAGAS_CLASSIFICACAO,
 } from '../utils/tournamentEngine';
@@ -407,6 +408,8 @@ export function CampeonatoAtual({
 
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
   const sumulaMap = useMemo(() => new Map(sumulas.map((s) => [s.jogoId, s])), [sumulas]);
+  const assocMap = useMemo(() => new Map(associados.map((a) => [a.id, a])), [associados]);
+  const jogosOrdenados = useMemo(() => ordenarJogos(jogos), [jogos]);
 
   const statsMap = useMemo(
     () =>
@@ -460,15 +463,15 @@ export function CampeonatoAtual({
 
   const jogosFiltrados = useMemo(
     () =>
-      jogos.filter((j) => (rodadaFiltro === 'todas' ? true : j.rodada === rodadaFiltro)),
-    [jogos, rodadaFiltro]
+      jogosOrdenados.filter((j) => (rodadaFiltro === 'todas' ? true : j.rodada === rodadaFiltro)),
+    [jogosOrdenados, rodadaFiltro]
   );
 
-  const finalJogo = useMemo(() => jogos.find((j) => j.fase === 'final'), [jogos]);
+  const finalJogo = useMemo(() => jogosOrdenados.find((j) => j.fase === 'final'), [jogosOrdenados]);
 
   const buildCopaFacilCsv = () => {
     const header = 'Jogo;Rodada;Data;Horario;Mandante;PlacarMandante;PlacarVisitante;Visitante;Status';
-    const rows = jogos.map((j) => {
+    const rows = jogosOrdenados.map((j) => {
       const m = teamMap.get(j.timeMandanteId)?.nomeTime || '1º Colocado';
       const v = teamMap.get(j.timeVisitanteId)?.nomeTime || '2º Colocado';
       const placar = obterPlacarEfetivoJogo(j, eventos, sumulas);
@@ -489,7 +492,7 @@ export function CampeonatoAtual({
           })`
       )
       .join('\n');
-    const linhasJogos = jogos
+    const linhasJogos = jogosOrdenados
       .map((j) => {
         const m = teamMap.get(j.timeMandanteId)?.nomeTime || '1º Colocado';
         const v = teamMap.get(j.timeVisitanteId)?.nomeTime || '2º Colocado';
@@ -1643,14 +1646,30 @@ export function CampeonatoAtual({
                           !sum.encerrada) ||
                           jogo.status === 'em_andamento');
                       const isStopped = Boolean(isLive && (sum?.parada || (sum && sum.cronometroIniciadoEm === null && sum.periodoAtual !== 'nao_iniciado' && sum.periodoAtual !== 'intervalo')));
+                      const isPendingScore = Boolean(
+                        isStopped &&
+                          (sum?.observacoesArbitro?.toLowerCase().includes('pendente') ||
+                            jogo.observacoes?.toLowerCase().includes('pendente'))
+                      );
                       const isHalfTime = Boolean(isLive && sum?.periodoAtual === 'intervalo');
                       const isFinalPlaceholder = jogo.fase === 'final' && Boolean(jogo.rotuloConfronto);
+                      const eventosCard = eventos.filter(
+                        (e) =>
+                          e.jogoId === jogo.id &&
+                          (e.tipo === 'gol' ||
+                            e.tipo === 'penalti_marcado' ||
+                            e.tipo === 'gol_contra' ||
+                            e.tipo === 'amarelo' ||
+                            e.tipo === 'vermelho')
+                      );
 
                       return (
                         <div
                           key={jogo.id}
                           className={`bg-white dark:bg-[#0C2422] border rounded-2xl p-4 space-y-3 ${
-                            isLive
+                            isPendingScore
+                              ? 'border-amber-400/75 ring-1 ring-amber-400/35'
+                              : isLive
                               ? isStopped
                                 ? 'border-orange-400/70 ring-1 ring-orange-400/30'
                                 : 'border-red-500/70 ring-1 ring-red-500/40'
@@ -1678,6 +1697,10 @@ export function CampeonatoAtual({
                             ) : isHalfTime ? (
                               <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 font-bold">
                                 Intervalo
+                              </span>
+                            ) : isPendingScore ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 font-bold">
+                                Placar pendente
                               </span>
                             ) : isStopped ? (
                               <span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 font-bold">
@@ -1715,8 +1738,13 @@ export function CampeonatoAtual({
                                 />
                               </div>
 
-                              <div className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] font-display text-base font-extrabold text-slate-900 dark:text-[#A3E635] tabular-nums shrink-0">
+                              <div className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] font-display text-base font-extrabold text-slate-900 dark:text-[#A3E635] tabular-nums shrink-0 text-center">
                                 {placar ? `${placar.mandante} × ${placar.visitante}` : '×'}
+                                {isPendingScore && placar && (
+                                  <span className="block text-[9px] font-sans font-bold uppercase tracking-wider text-amber-500 dark:text-amber-300 leading-none mt-0.5">
+                                    parcial
+                                  </span>
+                                )}
                               </div>
 
                               <div className="flex items-center gap-1.5 min-w-0">
@@ -1729,6 +1757,56 @@ export function CampeonatoAtual({
                                 </span>
                               </div>
                             </div>
+                          )}
+
+                          {!isFinalPlaceholder && eventosCard.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {eventosCard.map((ev) => {
+                                const player = assocMap.get(ev.associadoId);
+                                const team = teamMap.get(ev.timeId);
+                                const nomeCurto = player?.apelido || player?.nome || 'Atleta';
+                                const icon =
+                                  ev.tipo === 'gol' || ev.tipo === 'penalti_marcado'
+                                    ? '⚽'
+                                    : ev.tipo === 'gol_contra'
+                                    ? '🥅'
+                                    : ev.tipo === 'amarelo'
+                                    ? '🟨'
+                                    : '🟥';
+                                const suffix =
+                                  ev.tipo === 'gol_contra'
+                                    ? ` (${team?.sigla || 'GC'} · GC)`
+                                    : team?.sigla
+                                    ? ` (${team.sigla})`
+                                    : '';
+                                return (
+                                  <span
+                                    key={ev.id}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold border ${
+                                      ev.tipo === 'vermelho'
+                                        ? 'bg-red-500/12 border-red-500/35 text-red-600 dark:text-red-300'
+                                        : ev.tipo === 'amarelo'
+                                        ? 'bg-amber-400/12 border-amber-400/35 text-amber-700 dark:text-amber-300'
+                                        : ev.tipo === 'gol_contra'
+                                        ? 'bg-rose-500/12 border-rose-500/35 text-rose-600 dark:text-rose-300'
+                                        : 'bg-[#A3E635]/12 border-[#A3E635]/35 text-emerald-800 dark:text-[#A3E635]'
+                                    }`}
+                                  >
+                                    <span>{icon}</span>
+                                    <span>
+                                      {nomeCurto}
+                                      {suffix}
+                                    </span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {isPendingScore && (jogo.observacoes || sum?.observacoesArbitro) && (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-400/30 rounded-xl px-2.5 py-1.5 leading-snug">
+                              {jogo.observacoes || sum?.observacoesArbitro}
+                            </p>
                           )}
 
                           {jogo.status === 'adiado' && (jogo.motivoAdiamento || jogo.novaDataAdiamento) && (
@@ -1748,7 +1826,13 @@ export function CampeonatoAtual({
                               className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                             >
                               <Play className="w-3.5 h-3.5" />
-                              <span>{sum?.encerrada ? 'Ver Súmula' : 'Abrir Súmula'}</span>
+                              <span>
+                                {sum?.encerrada
+                                  ? 'Ver Súmula'
+                                  : isPendingScore
+                                  ? 'Completar Súmula'
+                                  : 'Abrir Súmula'}
+                              </span>
                             </button>
                           </div>
                         </div>

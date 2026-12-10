@@ -46,6 +46,7 @@ import {
   calcularEstatisticasJogadores,
   calcularPlacarPorEventos,
   obterPlacarEfetivoJogo,
+  ordenarJogos,
 } from '../utils/tournamentEngine';
 
 interface HubInicioProps {
@@ -198,15 +199,17 @@ export function HubInicio({
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }, [liveMatchData, nowMs]);
 
+  const jogosOrdenados = useMemo(() => ordenarJogos(jogos), [jogos]);
+
   const nextJogo = useMemo(
-    () => jogos.find((j) => j.status === 'agendado') || jogos[0],
-    [jogos]
+    () => jogosOrdenados.find((j) => j.status === 'agendado') || jogosOrdenados[0],
+    [jogosOrdenados]
   );
 
   const lastResult = useMemo(() => {
-    const finished = jogos.filter((j) => j.status === 'finalizado');
+    const finished = jogosOrdenados.filter((j) => j.status === 'finalizado');
     return finished.length > 0 ? finished[finished.length - 1] : null;
-  }, [jogos]);
+  }, [jogosOrdenados]);
 
   const top3Artilheiros = useMemo(() => {
     const stats = calcularEstatisticasJogadores(associados, jogos, eventos, sumulas);

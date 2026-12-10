@@ -754,8 +754,12 @@ export function SumulaModal({
     }
   };
 
-  const suspendedSelectedMandante = sumula.escalacaoMandanteIds.filter((id) => suspensosIds.has(id));
-  const suspendedSelectedVisitante = sumula.escalacaoVisitanteIds.filter((id) => suspensosIds.has(id));
+  const suspendedSelectedMandante = sumula.escalacaoMandanteIds.filter(
+    (id) => suspensosIds.has(id) && !expelledIds.has(id)
+  );
+  const suspendedSelectedVisitante = sumula.escalacaoVisitanteIds.filter(
+    (id) => suspensosIds.has(id) && !expelledIds.has(id)
+  );
 
   return (
     <div
@@ -1018,6 +1022,22 @@ export function SumulaModal({
               </div>
             </div>
           )}
+
+          {!sumula.encerrada &&
+            sumula.parada &&
+            (obsDraft || jogo.observacoes) &&
+            (obsDraft.toLowerCase().includes('pendente') ||
+              (jogo.observacoes || '').toLowerCase().includes('pendente')) && (
+              <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/50 flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-100 space-y-1">
+                  <p className="font-bold text-amber-300">
+                    Súmula aberta — Placar final pendente de confirmação
+                  </p>
+                  <p className="leading-relaxed">{obsDraft || jogo.observacoes}</p>
+                </div>
+              </div>
+            )}
 
           {/* Alertas de jogadores suspensos escalados */}
           {(suspendedSelectedMandante.length > 0 || suspendedSelectedVisitante.length > 0) && (

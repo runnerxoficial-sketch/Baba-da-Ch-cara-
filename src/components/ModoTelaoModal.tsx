@@ -27,6 +27,7 @@ import {
   calcularEstatisticasJogadores,
   calcularPlacarPorEventos,
   obterPlacarEfetivoJogo,
+  ordenarJogos,
   VAGAS_CLASSIFICACAO,
 } from '../utils/tournamentEngine';
 
@@ -164,8 +165,10 @@ export function ModoTelaoModal({
     onClose();
   };
 
+  const jogosOrdenados = useMemo(() => ordenarJogos(jogos), [jogos]);
+
   const featuredJogo = useMemo(() => {
-    const live = jogos.find((j) => {
+    const live = jogosOrdenados.find((j) => {
       const s = sumulaMap.get(j.id);
       return (
         j.status === 'em_andamento' ||
@@ -173,21 +176,21 @@ export function ModoTelaoModal({
       );
     });
     if (live) return live;
-    const next = jogos.find((j) => j.status === 'agendado' && !j.rotuloConfronto);
+    const next = jogosOrdenados.find((j) => j.status === 'agendado' && !j.rotuloConfronto);
     if (next) return next;
-    const finished = [...jogos].reverse().find((j) => j.status === 'finalizado');
-    return finished || jogos[0] || null;
-  }, [jogos, sumulaMap]);
+    const finished = [...jogosOrdenados].reverse().find((j) => j.status === 'finalizado');
+    return finished || jogosOrdenados[0] || null;
+  }, [jogosOrdenados, sumulaMap]);
 
   const upcomingAndRecentGames = useMemo(() => {
-    const active = jogos.filter(
+    const active = jogosOrdenados.filter(
       (j) =>
         (j.status === 'em_andamento' || j.status === 'agendado') &&
         !j.rotuloConfronto
     );
     if (active.length > 0) return active.slice(0, 6);
-    return jogos.filter((j) => j.status === 'finalizado').slice(-6);
-  }, [jogos]);
+    return jogosOrdenados.filter((j) => j.status === 'finalizado').slice(-6);
+  }, [jogosOrdenados]);
 
   const statsMap = useMemo(
     () => calcularEstatisticasJogadores(associados, jogos, eventos, sumulas, []),

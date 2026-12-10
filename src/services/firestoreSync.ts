@@ -375,6 +375,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     },
     disciplinaProcessos: state.disciplinaProcessos || [],
     disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
+    rodada1SeedVersion: state.rodada1SeedVersion ?? 1,
     })
   );
 }

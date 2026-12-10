@@ -20,6 +20,28 @@ import {
 
 export const RODADA_SELECAO_CAMPEONATO = 50;
 
+export function ordenarJogos(jogos: Jogo[]): Jogo[] {
+  return [...jogos].sort((a, b) => {
+    const rA = Number(a.rodada) || 999;
+    const rB = Number(b.rodada) || 999;
+    if (rA !== rB) return rA - rB;
+
+    const dA = a.dataIso || '';
+    const dB = b.dataIso || '';
+    if (dA !== dB) return dA.localeCompare(dB);
+
+    const nA = a.numeroJogo ?? 999;
+    const nB = b.numeroJogo ?? 999;
+    if (nA !== nB) return nA - nB;
+
+    const hA = a.horario || '';
+    const hB = b.horario || '';
+    if (hA !== hB) return hA.localeCompare(hB);
+
+    return a.id.localeCompare(b.id);
+  });
+}
+
 export interface PlacarCalculado {
   mandante: number;
   visitante: number;

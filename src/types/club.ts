@@ -699,6 +699,7 @@ export interface ClubStoreState {
   capasConfig?: CapasConfig;
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
   disciplinaRegulamentoAnual?: string;
+  rodada1SeedVersion?: number;
 }
 
 export interface GuestVoteInviteContext {

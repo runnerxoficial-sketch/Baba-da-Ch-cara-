@@ -7,9 +7,12 @@ import {
   ElencoJogador,
   FinanceiroConfig,
   Jogo,
+  JogoEvento,
   MemorialData,
   Pagamento,
+  ProcessoDisciplinarAnual,
   RecopaEdicao,
+  SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
 
@@ -214,6 +217,11 @@ export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filt
     ehCapitao: Boolean(a.ehCapitao),
   }));
 
+export const RODADA_1_SEED_VERSION = 1;
+
+const teamRosterIds = (teamId: string): string[] =>
+  INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId).map((a) => a.id);
+
 export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
   // 1ª Rodada — 05/12/2026 (Sábado) — Chácara Alegria
   {
@@ -224,13 +232,14 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 1,
     timeMandanteId: 'time-penarol',
     timeVisitanteId: 'time-river',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 1,
+    placarVisitante: 2,
     horario: '15:50',
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 15:50',
-    status: 'agendado',
+    status: 'finalizado',
+    observacoes: 'Gols: Daniel (Peñarol); Igor e Gabriel Moraes (River Plate). Amarelos: Roni e Álisson (Peñarol).',
   },
   {
     id: 'jogo-02',
@@ -240,13 +249,14 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 1,
     timeMandanteId: 'time-boca',
     timeVisitanteId: 'time-del-valle',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 1,
+    placarVisitante: 0,
     horario: '16:10',
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 16:10',
-    status: 'agendado',
+    status: 'finalizado',
+    observacoes: 'Gol: Pedro (Boca Juniors). Amarelo: Tatyuri (Independiente del Valle).',
   },
   {
     id: 'jogo-03',
@@ -262,7 +272,8 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 16:30',
-    status: 'agendado',
+    status: 'em_andamento',
+    observacoes: 'Placar final pendente de confirmação: gol registrado de Erick (Cruzeiro).',
   },
   {
     id: 'jogo-04',
@@ -272,13 +283,14 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 1,
     timeMandanteId: 'time-river',
     timeVisitanteId: 'time-boca',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 0,
+    placarVisitante: 2,
     horario: '16:50',
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 16:50',
-    status: 'agendado',
+    status: 'finalizado',
+    observacoes: 'Gols: Felipe e Thiago Ribeiro (Boca Juniors).',
   },
   {
     id: 'jogo-05',
@@ -294,7 +306,8 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 17:10',
-    status: 'agendado',
+    status: 'em_andamento',
+    observacoes: 'Placar final pendente de confirmação: gol registrado de Tayran (Cruzeiro).',
   },
   {
     id: 'jogo-06',
@@ -304,13 +317,14 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 1,
     timeMandanteId: 'time-penarol',
     timeVisitanteId: 'time-boca',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 1,
+    placarVisitante: 1,
     horario: '17:30',
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 17:30',
-    status: 'agendado',
+    status: 'finalizado',
+    observacoes: 'Gols: Roni / Ronielto (Peñarol); Felipe (Boca Juniors). Amarelos: Ronieli e M. Mbappé (Peñarol); Thiago Gonçalves (Boca Juniors).',
   },
   {
     id: 'jogo-07',
@@ -326,7 +340,8 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 17:50',
-    status: 'agendado',
+    status: 'em_andamento',
+    observacoes: 'Placar final pendente de confirmação: gol contra de Tatyuri (IDV) pró River Plate + cartões registrados.',
   },
 
   // 2ª Rodada — 12/12/2026 (Sábado) — Chácara Alegria
@@ -1169,4 +1184,458 @@ export const INITIAL_STATE: ClubStoreState = {
   capasConfig: INITIAL_CAPAS_CONFIG,
   disciplinaProcessos: [],
   disciplinaRegulamentoAnual: INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
+  rodada1SeedVersion: RODADA_1_SEED_VERSION,
 };
+
+export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
+  {
+    jogoId: 'jogo-01',
+    arbitro: 'Yuri Nogueira',
+    local: 'Chácara Alegria',
+    dataHora: '05/12 (Sáb) · 15:50',
+    duracaoTempoMin: 20,
+    periodoAtual: 'encerrado',
+    cronometroIniciadoEm: null,
+    segundosAcumulados: 1200,
+    escalacaoMandanteIds: teamRosterIds('time-penarol'),
+    escalacaoVisitanteIds: teamRosterIds('time-river'),
+    observacoesArbitro:
+      'Partida encerrada oficialmente. Gols: Daniel (Peñarol); Igor e Gabriel Moraes (River Plate). Amarelos: Roni e Álisson (Peñarol).',
+    encerrada: true,
+    parada: false,
+  },
+  {
+    jogoId: 'jogo-02',
+    arbitro: 'Yuri Nogueira',
+    local: 'Chácara Alegria',
+    dataHora: '05/12 (Sáb) · 16:10',
+    duracaoTempoMin: 20,
+    periodoAtual: 'encerrado',
+    cronometroIniciadoEm: null,
+    segundosAcumulados: 1200,
+    escalacaoMandanteIds: teamRosterIds('time-boca'),
+    escalacaoVisitanteIds: teamRosterIds('time-del-valle'),
+    observacoesArbitro:
+      'Partida encerrada oficialmente. Gol: Pedro (Boca Juniors). Amarelo: Tatyuri (Independiente del Valle).',
+    encerrada: true,
+    parada: false,
+  },
+  {
+    jogoId: 'jogo-03',
+    arbitro: 'Yuri Nogueira',
+    local: 'Chácara Alegria',
+    dataHora: '05/12 (Sáb) · 16:30',
+    duracaoTempoMin: 20,
+    periodoAtual: '2T',
+    cronometroIniciadoEm: null,
+    segundosAcumulados: 1200,
+    escalacaoMandanteIds: teamRosterIds('time-penarol'),
+    escalacaoVisitanteIds: teamRosterIds('time-cruzeiro'),
+    observacoesArbitro:
+      'Placar final pendente de confirmação pela Direção: gol registrado de Erick (Cruzeiro). Complete os demais lances (se houver) e clique em Finalizar partida.',
+    encerrada: false,
+    parada: true,
+  },
+  {
+    jogoId: 'jogo-04',
+    arbitro: 'Yuri Nogueira',
+    local: 'Chácara Alegria',
+    dataHora: '05/12 (Sáb) · 16:50',
+    duracaoTempoMin: 20,
+    periodoAtual: 'encerrado',
+    cronometroIniciadoEm: null,
+    segundosAcumulados: 1200,
+    escalacaoMandanteIds: teamRosterIds('time-river'),
+    escalacaoVisitanteIds: teamRosterIds('time-boca'),
+    observacoesArbitro:
+      'Partida encerrada oficialmente. Gols: Felipe e Thiago Ribeiro (Boca Juniors).',
+    encerrada: true,
+    parada: false,
+  },
+  {
+    jogoId: 'jogo-05',
+    arbitro: 'Yuri Nogueira',
+    local: 'Chácara Alegria',
+    dataHora: '05/12 (Sáb) · 17:10',
+    duracaoTempoMin: 20,
+    periodoAtual: '2T',
+    cronometroIniciadoEm: null,
+    segundosAcumulados: 1200,
+    escalacaoMandanteIds: teamRosterIds('time-del-valle'),
+    escalacaoVisitanteIds: teamRosterIds('time-cruzeiro'),
+    observacoesArbitro:
+      'Placar final pendente de confirmação pela Direção: gol registrado de Tayran (Cruzeiro). Complete os demais lances (se houver) e clique em Finalizar partida.',
+    encerrada: false,
+    parada: true,
+  },
+  {
+    jogoId: 'jogo-06',
+    arbitro: 'Yuri Nogueira',
+    local: 'Chácara Alegria',
+    dataHora: '05/12 (Sáb) · 17:30',
+    duracaoTempoMin: 20,
+    periodoAtual: 'encerrado',
+    cronometroIniciadoEm: null,
+    segundosAcumulados: 1200,
+    escalacaoMandanteIds: teamRosterIds('time-penarol'),
+    escalacaoVisitanteIds: teamRosterIds('time-boca'),
+    observacoesArbitro:
+      'Partida encerrada oficialmente. Gols: Roni / Ronielto (Peñarol); Felipe (Boca Juniors). Amarelos: Ronieli e M. Mbappé (Peñarol); Thiago Gonçalves (Boca Juniors).',
+    encerrada: true,
+    parada: false,
+  },
+  {
+    jogoId: 'jogo-07',
+    arbitro: 'Yuri Nogueira',
+    local: 'Chácara Alegria',
+    dataHora: '05/12 (Sáb) · 17:50',
+    duracaoTempoMin: 20,
+    periodoAtual: '2T',
+    cronometroIniciadoEm: null,
+    segundosAcumulados: 1200,
+    escalacaoMandanteIds: teamRosterIds('time-river'),
+    escalacaoVisitanteIds: teamRosterIds('time-del-valle'),
+    observacoesArbitro:
+      'Placar final pendente de confirmação pela Direção: gol contra de Tatyuri (Independiente del Valle) a favor do River Plate + cartões registrados (amarelos: Júnior, Tatyuri Reis, Bolt/Davi, Lucas Carmo; vermelho: Alex). Complete os demais lances se houver e finalize a partida.',
+    encerrada: false,
+    parada: true,
+  },
+];
+
+export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
+  // Jogo 1: Peñarol 1 x 2 River Plate
+  {
+    id: 'ev-r1-j01-01',
+    jogoId: 'jogo-01',
+    timeId: 'time-penarol',
+    associadoId: 'assoc-conv-14', // Daniel
+    tipo: 'gol',
+    minuto: 6,
+    periodo: '1T',
+    criadoEm: '2026-12-05T15:56:00.000Z',
+  },
+  {
+    id: 'ev-r1-j01-02',
+    jogoId: 'jogo-01',
+    timeId: 'time-river',
+    associadoId: 'assoc-conv-19', // Igor
+    tipo: 'gol',
+    minuto: 11,
+    periodo: '1T',
+    criadoEm: '2026-12-05T16:01:00.000Z',
+  },
+  {
+    id: 'ev-r1-j01-03',
+    jogoId: 'jogo-01',
+    timeId: 'time-river',
+    associadoId: 'assoc-of-15', // Gabriel Moraes
+    tipo: 'gol',
+    minuto: 17,
+    periodo: '2T',
+    criadoEm: '2026-12-05T16:07:00.000Z',
+  },
+  {
+    id: 'ev-r1-j01-04',
+    jogoId: 'jogo-01',
+    timeId: 'time-penarol',
+    associadoId: 'assoc-of-12', // Roni
+    tipo: 'amarelo',
+    minuto: 14,
+    periodo: '2T',
+    criadoEm: '2026-12-05T16:04:00.000Z',
+  },
+  {
+    id: 'ev-r1-j01-05',
+    jogoId: 'jogo-01',
+    timeId: 'time-penarol',
+    associadoId: 'assoc-of-26', // Álisson
+    tipo: 'amarelo',
+    minuto: 18,
+    periodo: '2T',
+    criadoEm: '2026-12-05T16:08:00.000Z',
+  },
+
+  // Jogo 2: Boca Juniors 1 x 0 Independiente del Valle
+  {
+    id: 'ev-r1-j02-01',
+    jogoId: 'jogo-02',
+    timeId: 'time-boca',
+    associadoId: 'assoc-of-11', // Pedro
+    tipo: 'gol',
+    minuto: 12,
+    periodo: '2T',
+    criadoEm: '2026-12-05T16:22:00.000Z',
+  },
+  {
+    id: 'ev-r1-j02-02',
+    jogoId: 'jogo-02',
+    timeId: 'time-del-valle',
+    associadoId: 'assoc-of-21', // Tatyuri
+    tipo: 'amarelo',
+    minuto: 16,
+    periodo: '2T',
+    criadoEm: '2026-12-05T16:26:00.000Z',
+  },
+
+  // Jogo 3: Peñarol x Cruzeiro (placar pendente · gol de Erick)
+  {
+    id: 'ev-r1-j03-01',
+    jogoId: 'jogo-03',
+    timeId: 'time-cruzeiro',
+    associadoId: 'assoc-conv-06', // Erick
+    tipo: 'gol',
+    minuto: 10,
+    periodo: '1T',
+    criadoEm: '2026-12-05T16:40:00.000Z',
+  },
+
+  // Jogo 4: River Plate 0 x 2 Boca Juniors
+  {
+    id: 'ev-r1-j04-01',
+    jogoId: 'jogo-04',
+    timeId: 'time-boca',
+    associadoId: 'assoc-of-25', // Felipe (Feliphe)
+    tipo: 'gol',
+    minuto: 7,
+    periodo: '1T',
+    criadoEm: '2026-12-05T16:57:00.000Z',
+  },
+  {
+    id: 'ev-r1-j04-02',
+    jogoId: 'jogo-04',
+    timeId: 'time-boca',
+    associadoId: 'assoc-conv-03', // Thiago Ribeiro
+    tipo: 'gol',
+    minuto: 15,
+    periodo: '2T',
+    criadoEm: '2026-12-05T17:05:00.000Z',
+  },
+
+  // Jogo 5: Independiente del Valle x Cruzeiro (placar pendente · gol de Tayran)
+  {
+    id: 'ev-r1-j05-01',
+    jogoId: 'jogo-05',
+    timeId: 'time-cruzeiro',
+    associadoId: 'assoc-of-27', // Tayran (Tairan)
+    tipo: 'gol',
+    minuto: 13,
+    periodo: '2T',
+    criadoEm: '2026-12-05T17:23:00.000Z',
+  },
+
+  // Jogo 6: Peñarol 1 x 1 Boca Juniors
+  {
+    id: 'ev-r1-j06-01',
+    jogoId: 'jogo-06',
+    timeId: 'time-penarol',
+    associadoId: 'assoc-of-12', // Roni / Ronielto
+    tipo: 'gol',
+    minuto: 8,
+    periodo: '1T',
+    criadoEm: '2026-12-05T17:38:00.000Z',
+  },
+  {
+    id: 'ev-r1-j06-02',
+    jogoId: 'jogo-06',
+    timeId: 'time-boca',
+    associadoId: 'assoc-of-25', // Felipe (Feliphe)
+    tipo: 'gol',
+    minuto: 16,
+    periodo: '2T',
+    criadoEm: '2026-12-05T17:46:00.000Z',
+  },
+  {
+    id: 'ev-r1-j06-03',
+    jogoId: 'jogo-06',
+    timeId: 'time-penarol',
+    associadoId: 'assoc-of-19', // Ronieli (Roniere)
+    tipo: 'amarelo',
+    minuto: 11,
+    periodo: '1T',
+    criadoEm: '2026-12-05T17:41:00.000Z',
+  },
+  {
+    id: 'ev-r1-j06-04',
+    jogoId: 'jogo-06',
+    timeId: 'time-penarol',
+    associadoId: 'assoc-of-22', // M. Mbappé
+    tipo: 'amarelo',
+    minuto: 14,
+    periodo: '2T',
+    criadoEm: '2026-12-05T17:44:00.000Z',
+  },
+  {
+    id: 'ev-r1-j06-05',
+    jogoId: 'jogo-06',
+    timeId: 'time-boca',
+    associadoId: 'assoc-of-04', // Thiago Gonçalves
+    tipo: 'amarelo',
+    minuto: 18,
+    periodo: '2T',
+    criadoEm: '2026-12-05T17:48:00.000Z',
+  },
+
+  // Jogo 7: River Plate x Independiente del Valle (placar pendente)
+  {
+    id: 'ev-r1-j07-01',
+    jogoId: 'jogo-07',
+    timeId: 'time-del-valle',
+    associadoId: 'assoc-of-21', // Tatyuri (gol contra pró River Plate)
+    tipo: 'gol_contra',
+    minuto: 9,
+    periodo: '1T',
+    criadoEm: '2026-12-05T17:59:00.000Z',
+    observacao: 'Gol contra (computado para o River Plate)',
+  },
+  {
+    id: 'ev-r1-j07-02',
+    jogoId: 'jogo-07',
+    timeId: 'time-river',
+    associadoId: 'assoc-conv-21', // Júnior (Junior Gonçalves)
+    tipo: 'amarelo',
+    minuto: 12,
+    periodo: '2T',
+    criadoEm: '2026-12-05T18:02:00.000Z',
+  },
+  {
+    id: 'ev-r1-j07-03',
+    jogoId: 'jogo-07',
+    timeId: 'time-del-valle',
+    associadoId: 'assoc-of-21', // Tatyuri Reis
+    tipo: 'amarelo',
+    minuto: 13,
+    periodo: '2T',
+    criadoEm: '2026-12-05T18:03:00.000Z',
+  },
+  {
+    id: 'ev-r1-j07-04',
+    jogoId: 'jogo-07',
+    timeId: 'time-del-valle',
+    associadoId: 'assoc-of-16', // Bolt / Davi (David)
+    tipo: 'amarelo',
+    minuto: 15,
+    periodo: '2T',
+    criadoEm: '2026-12-05T18:05:00.000Z',
+  },
+  {
+    id: 'ev-r1-j07-05',
+    jogoId: 'jogo-07',
+    timeId: 'time-del-valle',
+    associadoId: 'assoc-conv-11', // Lucas Carmo
+    tipo: 'amarelo',
+    minuto: 17,
+    periodo: '2T',
+    criadoEm: '2026-12-05T18:07:00.000Z',
+  },
+  {
+    id: 'ev-r1-j07-06',
+    jogoId: 'jogo-07',
+    timeId: 'time-del-valle',
+    associadoId: 'assoc-of-09', // Alex (cartão vermelho)
+    tipo: 'vermelho',
+    minuto: 19,
+    periodo: '2T',
+    criadoEm: '2026-12-05T18:09:00.000Z',
+    observacao: 'Cartão vermelho na 1ª Rodada',
+  },
+];
+
+export const INITIAL_DISCIPLINA_PROCESSOS_R1: ProcessoDisciplinarAnual[] = [
+  {
+    id: 'proc-ev-r1-j07-alex',
+    ano: 2026,
+    dataIso: '2026-12-05',
+    associadoId: 'assoc-of-09',
+    origem: 'campeonato',
+    jogoId: 'jogo-07',
+    eventoId: 'ev-r1-j07-06',
+    tipoOcorrencia: 'cartao_vermelho',
+    descricao:
+      'Cartão vermelho automático em súmula: River Plate × Independiente del Valle (1ª Rodada · 05/12/2026).',
+    status: 'aguardando_comissao',
+    suspensaoBabas: 1,
+    suspensaoStatus: 'pendente',
+    geraMulta: false,
+    criadoEm: '2026-12-05T18:10:00.000Z',
+  },
+];
+
+INITIAL_STATE.sumulas = INITIAL_SUMULAS_12_EDICAO;
+INITIAL_STATE.eventos = INITIAL_EVENTOS_12_EDICAO;
+INITIAL_STATE.disciplinaProcessos = INITIAL_DISCIPLINA_PROCESSOS_R1;
+
+export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState {
+  if ((state.rodada1SeedVersion ?? 0) >= RODADA_1_SEED_VERSION) {
+    return state;
+  }
+
+  const seededGameIds = new Set(['jogo-01', 'jogo-02', 'jogo-03', 'jogo-04', 'jogo-05', 'jogo-06', 'jogo-07']);
+  const seededJogoMap = new Map(
+    JOGOS_OFICIAIS_12_EDICAO.filter((j) => seededGameIds.has(j.id)).map((j) => [j.id, j])
+  );
+  const existingSumulasByJogo = new Set(state.sumulas.map((s) => s.jogoId));
+  const existingEventosByJogo = new Set(state.eventos.map((e) => e.jogoId));
+
+  const jogosToBackfill = new Set<string>();
+
+  const nextJogos = state.jogos.map((j) => {
+    if (!seededGameIds.has(j.id)) return j;
+    const hasExistingData =
+      j.status !== 'agendado' ||
+      existingSumulasByJogo.has(j.id) ||
+      existingEventosByJogo.has(j.id);
+    if (hasExistingData) return j;
+    const seedJogo = seededJogoMap.get(j.id);
+    if (!seedJogo) return j;
+    jogosToBackfill.add(j.id);
+    return { ...j, ...seedJogo };
+  });
+
+  // Garante inclusão caso algum jogo-01..07 não existisse no array
+  for (const [id, seedJogo] of seededJogoMap.entries()) {
+    if (!nextJogos.some((j) => j.id === id)) {
+      nextJogos.push({ ...seedJogo });
+      jogosToBackfill.add(id);
+    }
+  }
+
+  if (jogosToBackfill.size === 0) {
+    return {
+      ...state,
+      rodada1SeedVersion: RODADA_1_SEED_VERSION,
+    };
+  }
+
+  const existingSumulaIds = new Set(state.sumulas.map((s) => s.jogoId));
+  const addedSumulas = INITIAL_SUMULAS_12_EDICAO.filter(
+    (s) => jogosToBackfill.has(s.jogoId) && !existingSumulaIds.has(s.jogoId)
+  );
+
+  const existingEventIds = new Set(state.eventos.map((e) => e.id));
+  const addedEventos = INITIAL_EVENTOS_12_EDICAO.filter(
+    (e) => jogosToBackfill.has(e.jogoId) && !existingEventIds.has(e.id)
+  );
+
+  const nextProcessos = [...(state.disciplinaProcessos || [])];
+  if (jogosToBackfill.has('jogo-07')) {
+    for (const proc of INITIAL_DISCIPLINA_PROCESSOS_R1) {
+      if (!nextProcessos.some((p) => p.id === proc.id || (proc.eventoId && p.eventoId === proc.eventoId))) {
+        nextProcessos.push({ ...proc });
+      }
+    }
+  }
+
+  const hasOnlyEmptyClassImportada =
+    Array.isArray(state.classificacaoImportada) &&
+    state.classificacaoImportada.every((r) => r.jogos === 0 && r.pontos === 0 && r.golsPro === 0 && r.golsContra === 0);
+
+  return {
+    ...state,
+    jogos: nextJogos,
+    sumulas: [...state.sumulas, ...addedSumulas],
+    eventos: [...state.eventos, ...addedEventos],
+    disciplinaProcessos: nextProcessos,
+    classificacaoImportada: hasOnlyEmptyClassImportada ? null : state.classificacaoImportada,
+    rodada1SeedVersion: RODADA_1_SEED_VERSION,
+  };
+}
