@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -16,6 +16,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Save,
   Share2,
   Shield,
   ShieldAlert,
@@ -36,6 +37,7 @@ import {
   ElencoJogador,
   EventoPontuacao,
   GolRegistro,
+  GuestVoteInviteContext,
   Jogo,
   JogoEvento,
   NivelAcesso,
@@ -141,6 +143,11 @@ interface CampeonatoAtualProps {
   onOpenDisciplinaAnual?: () => void;
   onOpenCapasDoAno?: () => void;
   onOpenBabaRapido?: () => void;
+  onSaveTabelaOficial?: (
+    items: ClassificacaoImportadaItem[] | null
+  ) => Promise<PublicPublishResult>;
+  guestInviteContext?: GuestVoteInviteContext | null;
+  simuladorTriggerKey?: number;
   isPublicVisitor?: boolean;
   onOpenLogin?: () => void;
 }
@@ -211,6 +218,9 @@ export function CampeonatoAtual({
   onOpenDisciplinaAnual,
   onOpenCapasDoAno,
   onOpenBabaRapido,
+  onSaveTabelaOficial,
+  guestInviteContext = null,
+  simuladorTriggerKey = 0,
   isPublicVisitor = false,
   onOpenLogin,
 }: CampeonatoAtualProps) {
@@ -255,7 +265,7 @@ export function CampeonatoAtual({
   const [linkCopaDraft, setLinkCopaDraft] = useState(campeonato.linkCopaFacil);
   const [obsLayoutDraft, setObsLayoutDraft] = useState(campeonato.layoutObservacoes);
 
-  // Sincronização Copa Fácil & Firestore
+  // Sincronização Copa Fácil & Firestore + Edição Direta da Tabela Oficial
   const [showCopaSync, setShowCopaSync] = useState(false);
   const [copiedCopaTabela, setCopiedCopaTabela] = useState(false);
   const [copaPasteText, setCopaPasteText] = useState('');
@@ -267,6 +277,133 @@ export function CampeonatoAtual({
   const [telaoOpen, setTelaoOpen] = useState(false);
   const [shareClassMsg, setShareClassMsg] = useState<string | null>(null);
   const [shareRodadaMsg, setShareRodadaMsg] = useState<{ rodada: number; msg: string } | null>(null);
+
+  type TabelaDraftRow = {
+    pontos: string;
+    jogos: string;
+    vitorias: string;
+    empates: string;
+    derrotas: string;
+    golsPro: string;
+    golsContra: string;
+  };
+  const [editingTabelaOficial, setEditingTabelaOficial] = useState(false);
+  const [tabelaDrafts, setTabelaDrafts] = useState<Record<string, TabelaDraftRow>>({});
+  const [savingTabela, setSavingTabela] = useState(false);
+  const [tabelaEditMsg, setTabelaEditMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (simuladorTriggerKey > 0) {
+      setModoTabela('simulador');
+    }
+  }, [simuladorTriggerKey]);
+
+  const startEditingTabelaOficial = () => {
+    const drafts: Record<string, TabelaDraftRow> = {};
+    for (const row of classificacao) {
+      drafts[row.time.id] = {
+        pontos: String(row.pontos),
+        jogos: String(row.jogos),
+        vitorias: String(row.vitorias),
+        empates: String(row.empates),
+        derrotas: String(row.derrotas),
+        golsPro: String(row.golsPro),
+        golsContra: String(row.golsContra),
+      };
+    }
+    setTabelaDrafts(drafts);
+    setTabelaEditMsg(null);
+    setEditingTabelaOficial(true);
+  };
+
+  const handleTabelaDraftChange = (
+    timeId: string,
+    field: keyof TabelaDraftRow,
+    value: string
+  ) => {
+    setTabelaDrafts((prev) => ({
+      ...prev,
+      [timeId]: {
+        ...(prev[timeId] || {
+          pontos: '0',
+          jogos: '0',
+          vitorias: '0',
+          empates: '0',
+          derrotas: '0',
+          golsPro: '0',
+          golsContra: '0',
+        }),
+        [field]: value,
+      },
+    }));
+  };
+
+  const handleSaveTabelaOficial = async () => {
+    if (!onSaveTabelaOficial || savingTabela) return;
+    setSavingTabela(true);
+    setTabelaEditMsg(null);
+    try {
+      const toInt = (val: string) => {
+        const parsed = Math.floor(Number(val));
+        return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+      };
+      const items: ClassificacaoImportadaItem[] = times.map((time, idx) => {
+        const d = tabelaDrafts[time.id];
+        const fallback = classificacao.find((c) => c.time.id === time.id);
+        const pontos = d ? toInt(d.pontos) : fallback?.pontos ?? 0;
+        const jogosNum = d ? toInt(d.jogos) : fallback?.jogos ?? 0;
+        const vitorias = d ? toInt(d.vitorias) : fallback?.vitorias ?? 0;
+        const empates = d ? toInt(d.empates) : fallback?.empates ?? 0;
+        const derrotas = d ? toInt(d.derrotas) : fallback?.derrotas ?? 0;
+        const golsPro = d ? toInt(d.golsPro) : fallback?.golsPro ?? 0;
+        const golsContra = d ? toInt(d.golsContra) : fallback?.golsContra ?? 0;
+        return {
+          timeId: time.id,
+          posicao: idx + 1,
+          pontos,
+          jogos: jogosNum,
+          vitorias,
+          empates,
+          derrotas,
+          golsPro,
+          golsContra,
+          saldoGols: golsPro - golsContra,
+        };
+      });
+      const res = await onSaveTabelaOficial(items);
+      if (res.ok) {
+        setEditingTabelaOficial(false);
+        setTabelaEditMsg({
+          ok: true,
+          text: 'Tabela Oficial salva e sincronizada no Firestore para todos os aparelhos!',
+        });
+      } else {
+        setTabelaEditMsg({ ok: false, text: res.message });
+      }
+    } finally {
+      setSavingTabela(false);
+    }
+  };
+
+  const handleRecalcularPelasSumulas = async () => {
+    if (!onSaveTabelaOficial || savingTabela) return;
+    setSavingTabela(true);
+    setTabelaEditMsg(null);
+    try {
+      const res = await onSaveTabelaOficial(null);
+      if (res.ok) {
+        setEditingTabelaOficial(false);
+        setTabelaEditMsg({
+          ok: true,
+          text: 'Tabela recalculada automaticamente pelas Súmulas e salva no Firestore!',
+        });
+      } else {
+        setTabelaEditMsg({ ok: false, text: res.message });
+      }
+    } finally {
+      setSavingTabela(false);
+    }
+  };
 
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
   const sumulaMap = useMemo(() => new Map(sumulas.map((s) => [s.jogoId, s])), [sumulas]);
@@ -952,15 +1089,13 @@ export function CampeonatoAtual({
 
       {publicSyncFeedback &&
         publicSyncFeedback.status !== 'idle' &&
-        !(nivelAcesso === 'direcao' && !isFirebaseAdmin && publicSyncFeedback.status === 'needs_auth') && (
+        publicSyncFeedback.status !== 'needs_auth' && (
           <div
             className={`rounded-2xl px-4 py-3 border text-xs flex items-center justify-between gap-3 ${
               publicSyncFeedback.status === 'saved'
                 ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-emerald-900 dark:text-[#A3E635]'
                 : publicSyncFeedback.status === 'saving'
                 ? 'bg-sky-500/12 border-sky-500/40 text-sky-700 dark:text-sky-300'
-                : publicSyncFeedback.status === 'needs_auth'
-                ? 'bg-amber-500/12 border-amber-500/40 text-amber-800 dark:text-amber-200'
                 : 'bg-red-500/12 border-red-500/45 text-red-700 dark:text-red-300'
             }`}
           >
@@ -1039,7 +1174,9 @@ export function CampeonatoAtual({
                 <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                      Classificação Oficial (100% via Súmulas)
+                      {classificacaoImportada && classificacaoImportada.length > 0
+                        ? 'Classificação Oficial (Edição Diretoria)'
+                        : 'Classificação Oficial (100% via Súmulas)'}
                     </h2>
                     <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
                       Top {VAGAS_CLASSIFICACAO} avançam à Grande Final
@@ -1079,6 +1216,31 @@ export function CampeonatoAtual({
                         <span>{refreshingNow ? 'Atualizando…' : 'Atualizar tabela'}</span>
                       </button>
                     )}
+                    {nivelAcesso === 'direcao' && onSaveTabelaOficial && !editingTabelaOficial && (
+                      <button
+                        type="button"
+                        onClick={startEditingTabelaOficial}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-800 dark:text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>Editar Tabela Oficial</span>
+                      </button>
+                    )}
+                    {nivelAcesso === 'direcao' &&
+                      onSaveTabelaOficial &&
+                      classificacaoImportada &&
+                      classificacaoImportada.length > 0 &&
+                      !editingTabelaOficial && (
+                        <button
+                          type="button"
+                          disabled={savingTabela}
+                          onClick={() => void handleRecalcularPelasSumulas()}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Recalcular pelas Súmulas</span>
+                        </button>
+                      )}
                     {nivelAcesso === 'direcao' && onPublishClassificacaoOficial && (
                       <button
                         type="button"
@@ -1097,19 +1259,83 @@ export function CampeonatoAtual({
                   </div>
                 </div>
 
+                {tabelaEditMsg && (
+                  <div
+                    className={`mx-4 sm:mx-5 mt-3 px-3.5 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                      tabelaEditMsg.ok
+                        ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-emerald-900 dark:text-[#A3E635]'
+                        : 'bg-red-500/12 border-red-500/45 text-red-700 dark:text-red-300'
+                    }`}
+                  >
+                    <span>{tabelaEditMsg.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTabelaEditMsg(null)}
+                      className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {editingTabelaOficial && nivelAcesso === 'direcao' && (
+                  <div className="mx-4 sm:mx-5 mt-3 p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/45 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                    <div className="space-y-0.5">
+                      <p className="font-extrabold text-amber-800 dark:text-amber-300">
+                        Modo Edição Direta da Tabela Oficial
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Altere PTS, J, V, E, D, GP ou GC diretamente nos campos abaixo e clique em Salvar Tabela Oficial.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={savingTabela}
+                        onClick={() => void handleSaveTabelaOficial()}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {savingTabela ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Save className="w-3.5 h-3.5" />
+                        )}
+                        <span>{savingTabela ? 'Salvando…' : 'Salvar Tabela Oficial'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingTabela}
+                        onClick={() => void handleRecalcularPelasSumulas()}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Recalcular pelas Súmulas</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingTabela}
+                        onClick={() => setEditingTabelaOficial(false)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-[#112E2B] text-slate-800 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[740px] text-left text-xs border-collapse">
                     <thead className="bg-slate-50 dark:bg-[#071716]/70 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-emerald-900/50">
                       <tr>
                         <th className="py-3 pl-4 pr-2 w-12 text-center">#</th>
                         <th className="py-3 px-2 min-w-[190px]">Clube (5 equipes)</th>
-                        <th className="py-3 px-2 w-12 text-center">PTS</th>
-                        <th className="py-3 px-2 w-10 text-center">J</th>
-                        <th className="py-3 px-2 w-10 text-center">V</th>
-                        <th className="py-3 px-2 w-10 text-center">E</th>
-                        <th className="py-3 px-2 w-10 text-center">D</th>
-                        <th className="py-3 px-2 w-11 text-center">GP</th>
-                        <th className="py-3 px-2 w-11 text-center">GC</th>
+                        <th className="py-3 px-2 w-14 text-center">PTS</th>
+                        <th className="py-3 px-2 w-12 text-center">J</th>
+                        <th className="py-3 px-2 w-12 text-center">V</th>
+                        <th className="py-3 px-2 w-12 text-center">E</th>
+                        <th className="py-3 px-2 w-12 text-center">D</th>
+                        <th className="py-3 px-2 w-14 text-center">GP</th>
+                        <th className="py-3 px-2 w-14 text-center">GC</th>
                         <th className="py-3 px-2 w-12 text-center">SG</th>
                         <th className="py-3 px-2 w-16 text-center">Aprov.</th>
                         <th className="py-3 px-2 w-28 text-center">Últimos 5</th>
@@ -1119,8 +1345,14 @@ export function CampeonatoAtual({
                     <tbody className="divide-y divide-slate-200 dark:divide-emerald-900/40">
                       {classificacao.slice(0, 5).map((row, idx) => {
                         const isFinalZone = idx < VAGAS_CLASSIFICACAO;
+                        const draft = editingTabelaOficial ? tabelaDrafts[row.time.id] : undefined;
+                        const displayPts = draft ? Math.max(0, Math.floor(Number(draft.pontos) || 0)) : row.pontos;
+                        const displayJogos = draft ? Math.max(0, Math.floor(Number(draft.jogos) || 0)) : row.jogos;
+                        const displayGp = draft ? Math.max(0, Math.floor(Number(draft.golsPro) || 0)) : row.golsPro;
+                        const displayGc = draft ? Math.max(0, Math.floor(Number(draft.golsContra) || 0)) : row.golsContra;
+                        const displaySg = displayGp - displayGc;
                         const aprovStr = formatarAproveitamento(
-                          calcularAproveitamentoPct(row.pontos, row.jogos)
+                          calcularAproveitamentoPct(displayPts, displayJogos)
                         );
                         return (
                           <tr
@@ -1158,17 +1390,51 @@ export function CampeonatoAtual({
                                 )}
                               </div>
                             </td>
-                            <td className="py-3 px-2 text-center font-display text-sm font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
-                              {row.pontos}
-                            </td>
-                            <td className="py-3 px-2 text-center tabular-nums">{row.jogos}</td>
-                            <td className="py-3 px-2 text-center tabular-nums">{row.vitorias}</td>
-                            <td className="py-3 px-2 text-center tabular-nums">{row.empates}</td>
-                            <td className="py-3 px-2 text-center tabular-nums">{row.derrotas}</td>
-                            <td className="py-3 px-2 text-center tabular-nums">{row.golsPro}</td>
-                            <td className="py-3 px-2 text-center tabular-nums">{row.golsContra}</td>
+                            {editingTabelaOficial && draft ? (
+                              <>
+                                {(
+                                  [
+                                    'pontos',
+                                    'jogos',
+                                    'vitorias',
+                                    'empates',
+                                    'derrotas',
+                                    'golsPro',
+                                    'golsContra',
+                                  ] as const
+                                ).map((field) => (
+                                  <td key={field} className="py-2 px-1 text-center">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={draft[field]}
+                                      onChange={(e) =>
+                                        handleTabelaDraftChange(row.time.id, field, e.target.value)
+                                      }
+                                      className={`w-12 min-h-[34px] px-1 rounded-lg border border-slate-300 dark:border-emerald-800 bg-white dark:bg-[#071716] text-center font-mono text-xs tabular-nums ${
+                                        field === 'pontos'
+                                          ? 'font-extrabold text-[#65A30D] dark:text-[#A3E635]'
+                                          : 'font-semibold text-slate-900 dark:text-white'
+                                      }`}
+                                    />
+                                  </td>
+                                ))}
+                              </>
+                            ) : (
+                              <>
+                                <td className="py-3 px-2 text-center font-display text-sm font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                                  {row.pontos}
+                                </td>
+                                <td className="py-3 px-2 text-center tabular-nums">{row.jogos}</td>
+                                <td className="py-3 px-2 text-center tabular-nums">{row.vitorias}</td>
+                                <td className="py-3 px-2 text-center tabular-nums">{row.empates}</td>
+                                <td className="py-3 px-2 text-center tabular-nums">{row.derrotas}</td>
+                                <td className="py-3 px-2 text-center tabular-nums">{row.golsPro}</td>
+                                <td className="py-3 px-2 text-center tabular-nums">{row.golsContra}</td>
+                              </>
+                            )}
                             <td className="py-3 px-2 text-center font-mono tabular-nums">
-                              {row.saldoGols >= 0 ? `+${row.saldoGols}` : row.saldoGols}
+                              {displaySg >= 0 ? `+${displaySg}` : displaySg}
                             </td>
                             <td className="py-3 px-2 text-center font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
                               {aprovStr}
@@ -1935,6 +2201,7 @@ export function CampeonatoAtual({
             setRodadaSelecao(rod);
             onChangeSubTab('selecao');
           }}
+          guestInviteContext={guestInviteContext}
         />
       )}
 

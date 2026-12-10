@@ -686,10 +686,13 @@ export function calcularClassificacaoComImportada(
   if (!classificacaoImportada || classificacaoImportada.length === 0) {
     return calcularClassificacaoCompleta(times, jogos, eventos, sumulas);
   }
+  const autoRes = calcularClassificacaoCompleta(times, jogos, eventos, sumulas);
+  const autoMap = new Map(autoRes.linhas.map((l) => [l.time.id, l]));
   const importMap = new Map(classificacaoImportada.map((c) => [c.timeId, c]));
   const linhas: ClassificacaoLinha[] = times
     .map((time) => {
       const imp = importMap.get(time.id);
+      const auto = autoMap.get(time.id);
       const pts = imp?.pontos ?? 0;
       const gp = imp?.golsPro ?? 0;
       const gc = imp?.golsContra ?? 0;
@@ -703,9 +706,9 @@ export function calcularClassificacaoComImportada(
         golsPro: gp,
         golsContra: gc,
         saldoGols: gp - gc,
-        cartoesVermelhos: 0,
-        cartoesAmarelos: 0,
-        ultimos5: [],
+        cartoesVermelhos: auto?.cartoesVermelhos ?? 0,
+        cartoesAmarelos: auto?.cartoesAmarelos ?? 0,
+        ultimos5: auto?.ultimos5 ?? [],
         statusVaga: 'na_briga' as StatusClassificacao,
       };
     })
@@ -732,7 +735,9 @@ export function calcularClassificacaoComImportada(
 
   return {
     linhas,
-    explicacoesDesempate: ['Classificação atualizada via importação do Copa Fácil.'],
+    explicacoesDesempate: [
+      'Tabela Oficial definida manualmente pela Diretoria (clique em "Recalcular pelas Súmulas" no Modo Diretoria para voltar ao cálculo automático).',
+    ],
   };
 }
 

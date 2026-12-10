@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import {
   FIREBASE_CONSOLE_GUIDE,
-  loginDirecaoGoogle,
   logoutFirebase,
 } from '../firebase';
 import { Associado, FinanceiroConfig, NivelAcesso } from '../types/club';
@@ -32,7 +31,7 @@ interface AuthDirecaoModalProps {
   financeiroConfig?: FinanceiroConfig;
   onUpdateFinanceiroConfig?: (patch: Partial<FinanceiroConfig>) => void;
   firebaseUser: User | null;
-  isFirebaseAdmin: boolean;
+  isFirebaseAdmin?: boolean;
   onLogoutAccount: () => void;
   onUpdatePasswordHash: (associadoId: string, senhaHash: string) => void;
 }
@@ -48,13 +47,11 @@ export function AuthDirecaoModal({
   financeiroConfig,
   onUpdateFinanceiroConfig,
   firebaseUser,
-  isFirebaseAdmin,
   onLogoutAccount,
   onUpdatePasswordHash,
 }: AuthDirecaoModalProps) {
   const [novaSenha, setNovaSenha] = useState('');
   const [confirmaSenha, setConfirmaSenha] = useState('');
-  const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
   const [erro, setErro] = useState('');
   const [copiedLink, setCopiedLink] = useState<string>('');
@@ -69,25 +66,6 @@ export function AuthDirecaoModal({
     : nivelAcesso === 'associado'
     ? 'Associado'
     : 'Convidado';
-
-  const handleGoogle = async () => {
-    if (!isDiretoria) return;
-    setLoading(true);
-    setErro('');
-    setMsg('');
-    try {
-      const user = await loginDirecaoGoogle();
-      setMsg(
-        user
-          ? 'Nuvem Firebase conectada com sucesso!'
-          : 'Redirecionando para o login Google neste navegador…'
-      );
-    } catch (err) {
-      setErro(err instanceof Error ? err.message : 'Não foi possível conectar ao Google.');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -336,50 +314,19 @@ export function AuthDirecaoModal({
 
           {/* Sincronização na nuvem Firebase (visível para Diretoria) */}
           {isDiretoria && (
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5">
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800 dark:text-white">
-                  Sincronização na Nuvem (Firebase)
+                  Sincronização na Nuvem (Firestore)
                 </span>
-                {isFirebaseAdmin && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#65A30D] dark:text-[#A3E635]">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    Conectado
-                  </span>
-                )}
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#65A30D] dark:text-[#A3E635]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Ativo sem login Google
+                </span>
               </div>
-              {firebaseUser && !firebaseUser.isAnonymous && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Conta Google vinculada: <strong>{firebaseUser.email || 'Sem e-mail'}</strong>
-                  {!isFirebaseAdmin && (
-                    <span className="block text-amber-600 dark:text-amber-300 font-semibold mt-0.5">
-                      Esta conta não possui permissão de Direção ou está sem e-mail verificado. Troque para o e-mail da Direção.
-                    </span>
-                  )}
-                </p>
-              )}
-              {firebaseUser?.isAnonymous && (
-                <p className="text-[11px] text-amber-600 dark:text-amber-300 font-semibold">
-                  Sessão anônima ativa no aparelho. Conecte sua conta Google da Direção para ver e sincronizar os votos.
-                </p>
-              )}
-              {(!firebaseUser || firebaseUser.isAnonymous || !isFirebaseAdmin) && (
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handleGoogle}
-                  className="w-full min-h-[42px] px-4 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>
-                    {loading
-                      ? 'Conectando...'
-                      : firebaseUser && !firebaseUser.isAnonymous
-                      ? 'Trocar para Conta Google da Direção'
-                      : 'Conectar Google para Sync na Nuvem'}
-                  </span>
-                </button>
-              )}
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                Alterações em Súmulas, Tabela Oficial, Comissão Disciplinar e Financeiro são gravadas diretamente no Firestore e sincronizadas em tempo real para todos os aparelhos.
+              </p>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
                 Projeto: <code>{FIREBASE_CONSOLE_GUIDE.projectId}</code>
               </p>

@@ -17,6 +17,7 @@ import {
   MoreHorizontal,
   Scale,
   Shield,
+  Sparkles,
   Star,
   Sun,
   Trophy,
@@ -30,6 +31,7 @@ import {
 } from 'lucide-react';
 import { AssociadosTab } from './components/AssociadosTab';
 import { AssociadoPerfilModal } from './components/AssociadoPerfilModal';
+import { AtualizacaoDestino, AtualizacoesTab } from './components/AtualizacoesTab';
 import { AuthDirecaoModal } from './components/AuthDirecaoModal';
 import { AccessSession, AuthGate } from './components/AuthGate';
 import { BabaRapidoModal } from './components/BabaRapidoModal';
@@ -59,8 +61,6 @@ import {
 } from './data/initialData';
 import {
   auth,
-  handleDirecaoRedirectResult,
-  loginDirecaoGoogle,
   testFirestoreConnection,
 } from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -91,7 +91,6 @@ import {
   submitVotoSelecaoToFirestore,
   SubmitVoteFirestoreResult,
   subscribeRealtimeClubData,
-  verifyIsFirebaseAdmin,
 } from './services/firestoreSync';
 import {
   ADMIN_CELULAR,
@@ -110,6 +109,7 @@ import {
   Campeonato,
   CampeonatoSubTab,
   CapasConfig,
+  ClassificacaoImportadaItem,
   ClubStoreState,
   ClubeSubTab,
   CompetenciaMensal,
@@ -119,6 +119,7 @@ import {
   FinanceiroConfig,
   FinanceiroFormaPagamento,
   FinanceiroMovimento,
+  GuestVoteInviteContext,
   Jogo,
   JogoEvento,
   MemorialData,
@@ -171,6 +172,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: 'calendario', label: 'Calendário' },
   { id: 'pagamentos', label: 'Financeiro' },
   { id: 'clube', label: 'Clube' },
+  { id: 'atualizacoes', label: 'Atualizações' },
 ];
 
 function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
@@ -463,11 +465,28 @@ export default function App() {
     return null;
   }, []);
 
+  const guestInviteContext = useMemo<GuestVoteInviteContext | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const token = (params.get('conviteVoto') || '').trim();
+    if (!token || !/^[a-zA-Z0-9_-]{3,80}$/.test(token)) return null;
+    const nome = (params.get('nome') || '').trim().slice(0, 60);
+    const rodadaParam = Number(params.get('rodada'));
+    const rodada =
+      Number.isInteger(rodadaParam) && rodadaParam >= 1 && rodadaParam <= 50 ? rodadaParam : 1;
+    return { token, nome, rodada };
+  }, []);
+
   const [activeTab, setActiveTab] = useState<TabId>(() =>
-    initialProfileHint === 'convidado' && !session ? 'campeonato' : 'inicio'
+    guestInviteContext || (initialProfileHint === 'convidado' && !session)
+      ? 'campeonato'
+      : 'inicio'
   );
-  const [campSubTab, setCampSubTab] = useState<CampeonatoSubTab>('classificacao');
+  const [campSubTab, setCampSubTab] = useState<CampeonatoSubTab>(() =>
+    guestInviteContext ? 'votacao' : 'classificacao'
+  );
   const [clubeSubTab, setClubeSubTab] = useState<ClubeSubTab>('associados');
+  const [simuladorTriggerKey, setSimuladorTriggerKey] = useState(0);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(() => {
     if (initialProfileHint !== 'direcao') return false;
     return !(session && session.tipo === 'direcao' && Boolean(session.associadoId));
@@ -483,7 +502,6 @@ export default function App() {
   });
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [isFirebaseAdmin, setIsFirebaseAdmin] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('live');
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState('agora');
   const [pendingQueueCount, setPendingQueueCount] = useState(() => getOfflineQueueCount());
@@ -539,7 +557,6 @@ export default function App() {
   const applyingRemoteRef = useRef(false);
   const storeRef = useRef(store);
   storeRef.current = store;
-  const autoPromptedGoogleRef = useRef(false);
   const lastVisibilityRefreshRef = useRef(0);
   const publishedGreenTimerRef = useRef<number | null>(null);
   const seenVoteKeysRef = useRef<Set<string>>(
@@ -574,8 +591,8 @@ export default function App() {
     [session, loggedAssociado]
   );
 
-  // Acesso completo ao Financeiro restrito estritamente ao Presidente (Yuri)
-  const isGestorFinanceiro = isYuri;
+  // Acesso completo ao Financeiro liberado no Modo Diretoria
+  const isGestorFinanceiro = isDiretoriaAtiva;
 
   const hasExplicitSession = useMemo(
     () =>
@@ -594,13 +611,20 @@ export default function App() {
 
   const visibleNavItems = useMemo(() => {
     if (nivelAcesso === 'convidado') {
-      return NAV_ITEMS.filter((i) => i.id === 'campeonato' || i.id === 'calendario');
+      return NAV_ITEMS.filter(
+        (i) => i.id === 'campeonato' || i.id === 'calendario' || i.id === 'atualizacoes'
+      );
     }
     return NAV_ITEMS;
   }, [nivelAcesso]);
 
   useEffect(() => {
-    if (nivelAcesso === 'convidado' && activeTab !== 'campeonato' && activeTab !== 'calendario') {
+    if (
+      nivelAcesso === 'convidado' &&
+      activeTab !== 'campeonato' &&
+      activeTab !== 'calendario' &&
+      activeTab !== 'atualizacoes'
+    ) {
       setActiveTab('campeonato');
     }
   }, [nivelAcesso, activeTab]);
@@ -713,8 +737,6 @@ export default function App() {
   isYuriRef.current = isYuri;
   const isDiretoriaAtivaRef = useRef(isDiretoriaAtiva);
   isDiretoriaAtivaRef.current = isDiretoriaAtiva;
-  const isFirebaseAdminRef = useRef(isFirebaseAdmin);
-  isFirebaseAdminRef.current = isFirebaseAdmin;
   const isGestorFinanceiroRef = useRef(isGestorFinanceiro);
   isGestorFinanceiroRef.current = isGestorFinanceiro;
 
@@ -725,7 +747,7 @@ export default function App() {
       meta?: { fromCache: boolean },
       forceOverwrite = false
     ) => {
-      // Protege alterações locais feitas pela Direção antes de conectar o Google até que sejam publicadas
+      // Protege alterações locais feitas pela Direção enquanto houver publicação pendente (offline)
       if (!forceOverwrite && hasPendingPublicPublishRef.current && isDiretoriaAtivaRef.current) {
         return;
       }
@@ -755,7 +777,7 @@ export default function App() {
           }
         }
         const manterFinanceiroPrivado = isGestorFinanceiroRef.current;
-        const isDirecaoPriv = isFirebaseAdminRef.current;
+        const isDirecaoPriv = isDiretoriaAtivaRef.current;
         const safePayload = { ...payload } as Partial<ClubStoreState>;
         delete safePayload.eleitoresTokens;
         delete safePayload.eleitoresExtras;
@@ -820,7 +842,7 @@ export default function App() {
     }, 6500);
   }, []);
 
-  // Startup testConnection + Redirect Result + Firebase Auth listener
+  // Startup testConnection + Firebase Auth listener (sem exigir login Google)
   useEffect(() => {
     testFirestoreConnection().then((res) => {
       if (!res.ok && res.offline) {
@@ -828,74 +850,37 @@ export default function App() {
       }
     });
 
-    void handleDirecaoRedirectResult().then(async (redirectRes) => {
-      if (redirectRes.error) {
-        setPublicSyncFeedback({
-          status: 'error',
-          message: `Falha ao retornar do login Google: ${redirectRes.error}`,
-        });
-        return;
-      }
-      const redirectUser = redirectRes.user;
-      if (!redirectUser) return;
-      const isAdm = await verifyIsFirebaseAdmin(
-        redirectUser.uid,
-        redirectUser.email,
-        redirectUser.emailVerified,
-        redirectUser.isAnonymous
-      );
-      if (isAdm) {
-        isFirebaseAdminRef.current = true;
-        setIsFirebaseAdmin(true);
-      }
-    });
-
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
-      if (user) {
-        const isAdm = await verifyIsFirebaseAdmin(
-          user.uid,
-          user.email,
-          user.emailVerified,
-          user.isAnonymous
-        );
-        isFirebaseAdminRef.current = isAdm;
-        setIsFirebaseAdmin(isAdm);
-        if (isAdm) {
-          if (hasPendingPublicPublishRef.current) {
-            setPublicSyncFeedback({
-              status: 'saving',
-              message: 'Publicando alterações locais da Direção no Firestore…',
-            });
-            const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current);
-            if (pubRes.ok) {
-              markPendingPublicPublish(false);
-              setSyncStatus('live');
-              setLastUpdatedLabel('agora');
-              setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
-              triggerPublishedGreenBanner(pubRes.updatedAt);
-              setPublicSyncFeedback({
-                status: 'saved',
-                message: 'Alterações pendentes publicadas e sincronizadas para todos.',
-                timestampIso: pubRes.updatedAt,
-              });
-            } else {
-              setPublicSyncFeedback({
-                status: pubRes.needsDirecaoAuth ? 'needs_auth' : 'error',
-                message: pubRes.message,
-              });
-            }
-          }
-          await flushOfflineQueue();
-          setPendingQueueCount(getOfflineQueueCount());
-        }
-      } else {
-        isFirebaseAdminRef.current = false;
-        setIsFirebaseAdmin(false);
-      }
     });
     return () => unsubAuth();
-  }, [markPendingPublicPublish, triggerPublishedGreenBanner]);
+  }, []);
+
+  // Reenvia automaticamente alterações pendentes quando a Diretoria estiver online
+  useEffect(() => {
+    if (!isDiretoriaAtiva || !isOnline) return;
+    let cancelled = false;
+    const flushDirecaoPending = async () => {
+      if (hasPendingPublicPublishRef.current) {
+        const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current);
+        if (!cancelled && pubRes.ok) {
+          markPendingPublicPublish(false);
+          setSyncStatus('live');
+          setLastUpdatedLabel('agora');
+          setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
+          triggerPublishedGreenBanner(pubRes.updatedAt);
+        }
+      }
+      await flushOfflineQueue();
+      if (!cancelled) {
+        setPendingQueueCount(getOfflineQueueCount());
+      }
+    };
+    void flushDirecaoPending();
+    return () => {
+      cancelled = true;
+    };
+  }, [isDiretoriaAtiva, isOnline, markPendingPublicPublish, triggerPublishedGreenBanner]);
 
   // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
   const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {
@@ -999,7 +984,7 @@ export default function App() {
 
   // Subscrições em tempo real do Firestore
   useEffect(() => {
-    const unsub = subscribeRealtimeClubData(isFirebaseAdmin, {
+    const unsub = subscribeRealtimeClubData(isDiretoriaAtiva, {
       onPublicPayload: (payload, updatedAt, meta) => {
         applyRemotePublicPayload(payload, updatedAt, meta);
       },
@@ -1102,7 +1087,7 @@ export default function App() {
       },
     });
     return () => unsub();
-  }, [isFirebaseAdmin, processPresidentVoteNotifications, applyRemotePublicPayload]);
+  }, [isDiretoriaAtiva, processPresidentVoteNotifications, applyRemotePublicPayload]);
 
   const handleRefreshVotosSelecao = useCallback(async () => {
     const rounds = getAllVotacaoRounds(storeRef.current);
@@ -1125,17 +1110,9 @@ export default function App() {
     }
   }, [processPresidentVoteNotifications]);
 
-  const handleConnectDirecao = useCallback(async () => {
-    try {
-      await loginDirecaoGoogle();
-    } catch {
-      setAuthModalOpen(true);
-    }
-  }, []);
-
-  // Migração automática única de votos legados (apenas Direção autenticada para evitar escrita pública)
+  // Migração automática única de votos legados (apenas no Modo Diretoria)
   useEffect(() => {
-    if (!isOnline || !isFirebaseAdmin) return;
+    if (!isOnline || !isDiretoriaAtiva) return;
     let cancelled = false;
     void migrateLegacyVotesToUnifiedCollection().then(({ migratedCount }) => {
       if (!cancelled && migratedCount > 0) {
@@ -1145,7 +1122,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isOnline, isFirebaseAdmin, handleRefreshVotosSelecao]);
+  }, [isOnline, isDiretoriaAtiva, handleRefreshVotosSelecao]);
 
   // Flush automático da fila offline ao voltar a conexão
   useEffect(() => {
@@ -1160,7 +1137,7 @@ export default function App() {
     });
   }, [isOnline]);
 
-  // Push automático para Firestore quando a Direção autenticada altera o store
+  // Push automático para Firestore quando o Modo Diretoria altera o store (sem exigir login Google)
   const syncStoreToCloud = useCallback(
     async (
       nextStore: ClubStoreState,
@@ -1170,23 +1147,10 @@ export default function App() {
       if (applyingRemoteRef.current) {
         return { ok: true, message: '' };
       }
-      if (!isFirebaseAdminRef.current) {
-        if (isDiretoriaAtivaRef.current) {
-          markPendingPublicPublish(true);
-          setSyncStatus('offline');
-          if (showFeedback) {
-            setPublicSyncFeedback({
-              status: 'needs_auth',
-              message:
-                'Alteração salva apenas neste aparelho. Conecte a conta Google da Direção para publicar para todos os perfis.',
-            });
-          }
-        }
+      if (!isDiretoriaAtivaRef.current) {
         return {
           ok: false,
-          needsDirecaoAuth: true,
-          message:
-            'Conecte a conta Google da Direção para publicar para todos os perfis.',
+          message: 'Ative o Acesso Diretoria para salvar alterações no servidor.',
         };
       }
 
@@ -1225,7 +1189,7 @@ export default function App() {
         setSyncStatus('offline');
         if (showFeedback || pubRes.permissionDenied || pubRes.sizeExceeded) {
           setPublicSyncFeedback({
-            status: pubRes.needsDirecaoAuth ? 'needs_auth' : 'error',
+            status: 'error',
             message: pubRes.message,
           });
         }
@@ -1244,18 +1208,9 @@ export default function App() {
       const next = updater(storeRef.current);
       storeRef.current = next;
       setStore(next);
-      if (
-        showPublicFeedback &&
-        isDiretoriaAtivaRef.current &&
-        !isFirebaseAdminRef.current &&
-        !autoPromptedGoogleRef.current
-      ) {
-        autoPromptedGoogleRef.current = true;
-        void handleConnectDirecao();
-      }
       void syncStoreToCloud(next, includeFinance, showPublicFeedback);
     },
-    [syncStoreToCloud, handleConnectDirecao]
+    [syncStoreToCloud]
   );
 
   const commitStoreConfirmed = useCallback(
@@ -1278,41 +1233,41 @@ export default function App() {
         message: 'Somente a Diretoria pode publicar a Classificação Oficial.',
       };
     }
-    if (!isFirebaseAdminRef.current) {
-      try {
-        const user = await loginDirecaoGoogle();
-        if (!user) {
-          return {
-            ok: false,
-            needsDirecaoAuth: true,
-            message: 'Redirecionando para o login Google da Direção…',
-          };
-        }
-        const isAdm = await verifyIsFirebaseAdmin(
-          user.uid,
-          user.email,
-          user.emailVerified,
-          user.isAnonymous
-        );
-        isFirebaseAdminRef.current = isAdm;
-        setIsFirebaseAdmin(isAdm);
-        if (!isAdm) {
-          const msg =
-            'A conta Google escolhida não está autorizada como Direção no Firestore.';
-          setPublicSyncFeedback({ status: 'error', message: msg });
-          return { ok: false, message: msg };
-        }
-      } catch {
-        setAuthModalOpen(true);
-        return {
-          ok: false,
-          needsDirecaoAuth: true,
-          message: 'Faça login com o Google da Direção para publicar para todos.',
-        };
-      }
-    }
     return syncStoreToCloud(storeRef.current, false, true);
   }, [syncStoreToCloud]);
+
+  const handleSaveTabelaOficial = useCallback(
+    async (items: ClassificacaoImportadaItem[] | null): Promise<PublicPublishResult> => {
+      if (!isDiretoriaAtivaRef.current) {
+        return {
+          ok: false,
+          message: 'Ative o Acesso Diretoria para editar a Tabela Oficial.',
+        };
+      }
+      return commitStoreConfirmed((prev) => ({
+        ...prev,
+        classificacaoImportada: items,
+      }));
+    },
+    [commitStoreConfirmed]
+  );
+
+  const handleNavigateAtualizacaoDestino = useCallback((destino: AtualizacaoDestino) => {
+    setActiveTab(destino.tab);
+    if (destino.campSubTab) {
+      setCampSubTab(destino.campSubTab);
+    }
+    if (destino.clubeSubTab) {
+      setClubeSubTab(destino.clubeSubTab);
+    }
+    if (destino.openSimulador) {
+      setSimuladorTriggerKey((k) => k + 1);
+    }
+    if (destino.openBabaRapido && isYuriRef.current) {
+      setBabaRapidoEditingEvent(null);
+      setBabaRapidoOpen(true);
+    }
+  }, []);
 
   const handleRefreshPublicState = useCallback(async () => {
     const res = await forceFetchPublicStateFromServer();
@@ -1472,7 +1427,7 @@ export default function App() {
 
   // Publica automaticamente resultado da rodada quando o prazo expirar naturalmente (respeita ocultação manual revelada: false)
   useEffect(() => {
-    if (!isFirebaseAdmin || !isOnline) return;
+    if (!isDiretoriaAtiva || !isOnline) return;
 
     const checkAndAutoPublishExpiredRounds = () => {
       const curr = storeRef.current;
@@ -1558,7 +1513,7 @@ export default function App() {
     const intervalId = window.setInterval(checkAndAutoPublishExpiredRounds, 15000);
     return () => window.clearInterval(intervalId);
   }, [
-    isFirebaseAdmin,
+    isDiretoriaAtiva,
     isOnline,
     store.selecaoPrazos,
     store.votosCapitaes,
@@ -2533,11 +2488,11 @@ export default function App() {
       (prev) => ({
         ...prev,
         disciplinaProcessos: [created, ...(prev.disciplinaProcessos || [])],
-        pagamentos: isYuri
+        pagamentos: isGestorFinanceiro
           ? syncLinkedMultaPagamento(prev.pagamentos, created)
           : prev.pagamentos,
       }),
-      Boolean(hasMulta && isYuri)
+      Boolean(hasMulta && isGestorFinanceiro)
     );
   };
 
@@ -2563,12 +2518,12 @@ export default function App() {
           ...prev,
           disciplinaProcessos: nextList,
           pagamentos:
-            updatedTarget && isYuri
+            updatedTarget && isGestorFinanceiro
               ? syncLinkedMultaPagamento(prev.pagamentos, updatedTarget)
               : prev.pagamentos,
         };
       },
-      isYuri
+      isGestorFinanceiro
     );
   };
 
@@ -2581,12 +2536,12 @@ export default function App() {
         return {
           ...prev,
           disciplinaProcessos: (prev.disciplinaProcessos || []).filter((p) => p.id !== id),
-          pagamentos: isYuri
+          pagamentos: isGestorFinanceiro
             ? prev.pagamentos.filter((p) => p.id !== linkedPagId)
             : prev.pagamentos,
         };
       },
-      isYuri
+      isGestorFinanceiro
     );
   };
 
@@ -2617,18 +2572,18 @@ export default function App() {
           ...prev,
           disciplinaProcessos: nextList,
           pagamentos:
-            updatedTarget && isYuri
+            updatedTarget && isGestorFinanceiro
               ? syncLinkedMultaPagamento(prev.pagamentos, updatedTarget)
               : prev.pagamentos,
         };
       },
-      isYuri
+      isGestorFinanceiro
     );
   };
 
   const handleResetFinanceiro = async (): Promise<{ ok: boolean; error?: string }> => {
-    if (!isYuri) {
-      return { ok: false, error: 'Somente o Presidente pode zerar o financeiro.' };
+    if (!isGestorFinanceiro) {
+      return { ok: false, error: 'Somente a Diretoria pode zerar o financeiro.' };
     }
     const cleanConfig: FinanceiroConfig = {
       ...INITIAL_STATE.financeiroConfig,
@@ -2827,6 +2782,7 @@ export default function App() {
     if (id === 'campeonato') return <Trophy className={cls} />;
     if (id === 'calendario') return <Calendar className={cls} />;
     if (id === 'pagamentos') return <Wallet className={cls} />;
+    if (id === 'atualizacoes') return <Sparkles className={cls} />;
     return <Shield className={cls} />;
   };
 
@@ -2921,48 +2877,31 @@ export default function App() {
               </span>
 
               {/* Indicador de Sincronização em Tempo Real */}
-              {nivelAcesso === 'direcao' && !isFirebaseAdmin ? (
-                <button
-                  type="button"
-                  onClick={handleConnectDirecao}
-                  title="Conecte sua conta Google da Direção para publicar alterações para todos os perfis"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border bg-amber-400/15 border-amber-400/50 text-amber-700 dark:text-amber-300 hover:bg-amber-400/25 cursor-pointer"
-                >
+              <div
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                  syncStatus === 'live'
+                    ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635]'
+                    : syncStatus === 'syncing'
+                    ? 'bg-amber-400/15 border-amber-400/40 text-amber-600 dark:text-amber-300'
+                    : 'bg-slate-200 dark:bg-[#112E2B] border-slate-300 dark:border-emerald-900 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {syncStatus === 'offline' ? (
                   <WifiOff className="w-3 h-3 shrink-0" />
-                  <span className="hidden sm:inline">
-                    {hasPendingPublicPublish
-                      ? 'Sync Google pendente (alterações locais)'
-                      : 'Conectar Google para publicar'}
-                  </span>
-                  <span className="sm:hidden">Sync pendente</span>
-                </button>
-              ) : (
-                <div
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                    syncStatus === 'live'
-                      ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635]'
-                      : syncStatus === 'syncing'
-                      ? 'bg-amber-400/15 border-amber-400/40 text-amber-600 dark:text-amber-300'
-                      : 'bg-slate-200 dark:bg-[#112E2B] border-slate-300 dark:border-emerald-900 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {syncStatus === 'offline' ? (
-                    <WifiOff className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <Wifi className="w-3 h-3 shrink-0" />
-                  )}
-                  <span className="hidden sm:inline">
-                    {syncStatus === 'live'
-                      ? `Ao vivo • atualizado ${lastUpdatedLabel}`
-                      : syncStatus === 'syncing'
-                      ? 'Sincronizando…'
-                      : `Offline${pendingQueueCount > 0 ? ` (${pendingQueueCount} na fila)` : ''}`}
-                  </span>
-                  <span className="sm:hidden">
-                    {syncStatus === 'live' ? 'Ao vivo' : syncStatus === 'syncing' ? 'Sincr.' : 'Offline'}
-                  </span>
-                </div>
-              )}
+                ) : (
+                  <Wifi className="w-3 h-3 shrink-0" />
+                )}
+                <span className="hidden sm:inline">
+                  {syncStatus === 'live'
+                    ? `Ao vivo • atualizado ${lastUpdatedLabel}`
+                    : syncStatus === 'syncing'
+                    ? 'Sincronizando…'
+                    : `Offline${pendingQueueCount > 0 ? ` (${pendingQueueCount} na fila)` : ''}`}
+                </span>
+                <span className="sm:hidden">
+                  {syncStatus === 'live' ? 'Ao vivo' : syncStatus === 'syncing' ? 'Sincr.' : 'Offline'}
+                </span>
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -3145,7 +3084,7 @@ export default function App() {
         </header>
 
         {/* Banner Global Vermelho/Verde de Sincronização da Direção em TODAS as abas */}
-        {isDiretoriaAtiva && (!isFirebaseAdmin || hasPendingPublicPublish) ? (
+        {isDiretoriaAtiva && hasPendingPublicPublish ? (
           <div className="bg-red-600 text-white border-b border-red-700 shadow-lg">
             <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-start sm:items-center gap-2.5 text-xs">
@@ -3172,11 +3111,7 @@ export default function App() {
                 ) : (
                   <Cloud className="w-4 h-4" />
                 )}
-                <span>
-                  {!isFirebaseAdmin
-                    ? 'Conectar Google e Publicar agora'
-                    : 'Publicar agora para todos'}
-                </span>
+                <span>Publicar agora para todos</span>
               </button>
             </div>
           </div>
@@ -3339,7 +3274,7 @@ export default function App() {
                   nivelAcesso={nivelAcesso}
                   loggedAssociado={loggedAssociado}
                   isYuri={isYuri}
-                  isFirebaseAdmin={isFirebaseAdmin}
+                  isFirebaseAdmin={isDiretoriaAtiva}
                   hasPendingPublicPublish={hasPendingPublicPublish}
                   publicSyncFeedback={publicSyncFeedback}
                   onDismissPublicSyncFeedback={() =>
@@ -3450,7 +3385,6 @@ export default function App() {
                   onSubmitVotoCapitao={handleSubmitVotoCapitao}
                   onRefreshVotos={handleRefreshVotosSelecao}
                   onOpenDiagnostico={isDiretoriaAtiva ? () => setDiagModalOpen(true) : undefined}
-                  onConnectDirecao={handleConnectDirecao}
                   onUpdateSelecaoPrazo={handleUpdateSelecaoPrazo}
                   onAnnulVotoCapitao={handleAnnulVotoCapitao}
                   onToggleMostrarVotosIndividuais={handleToggleMostrarVotosIndividuais}
@@ -3467,6 +3401,9 @@ export default function App() {
                     setClubeSubTab('disciplina');
                     setActiveTab('clube');
                   }}
+                  onSaveTabelaOficial={handleSaveTabelaOficial}
+                  guestInviteContext={guestInviteContext}
+                  simuladorTriggerKey={simuladorTriggerKey}
                   isPublicVisitor={!hasExplicitSession}
                   onOpenLogin={() => setLoginModalOpen(true)}
                 />
@@ -3544,7 +3481,7 @@ export default function App() {
                     }));
                   }}
                   onUpdateCompetencia={(id: string, patch: Partial<CompetenciaMensal>) => {
-                    if (!isYuri) return;
+                    if (!isGestorFinanceiro) return;
                     commitStore((prev) => ({
                       ...prev,
                       competencias: prev.competencias.map((c) =>
@@ -3554,7 +3491,7 @@ export default function App() {
                   }}
                   onUpdateParticipacao={handleUpdateParticipacao}
                   onAddPagamento={(novo: Omit<Pagamento, 'id'>) => {
-                    if (!isYuri) return;
+                    if (!isGestorFinanceiro) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3564,7 +3501,7 @@ export default function App() {
                     );
                   }}
                   onUpdatePagamento={(id: string, patch: Partial<Pagamento>) => {
-                    if (!isYuri) return;
+                    if (!isGestorFinanceiro) return;
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -3577,8 +3514,10 @@ export default function App() {
                   }}
                   onUpdateFinanceiroConfig={handleUpdateFinanceiroConfig}
                   onAddMovimento={handleAddFinanceiroMovimento}
-                  onPayMultaDisciplinar={isYuri ? handlePayMultaDisciplinar : undefined}
-                  onResetFinanceiro={isYuri ? handleResetFinanceiro : undefined}
+                  onPayMultaDisciplinar={
+                    isGestorFinanceiro ? handlePayMultaDisciplinar : undefined
+                  }
+                  onResetFinanceiro={isGestorFinanceiro ? handleResetFinanceiro : undefined}
                   onSelectAssociado={setSelectedAssociado}
                 />
               )}
@@ -3819,6 +3758,10 @@ export default function App() {
                   )}
                 </div>
               )}
+
+              {activeTab === 'atualizacoes' && (
+                <AtualizacoesTab onNavigateDestino={handleNavigateAtualizacaoDestino} />
+              )}
             </motion.div>
           </AnimatePresence>
         </main>
@@ -3831,10 +3774,14 @@ export default function App() {
       >
         <div
           className={`grid h-[62px] ${
-            visibleNavItems.length === 5
+            visibleNavItems.length === 6
+              ? 'grid-cols-6'
+              : visibleNavItems.length === 5
               ? 'grid-cols-5'
               : visibleNavItems.length === 4
               ? 'grid-cols-4'
+              : visibleNavItems.length === 3
+              ? 'grid-cols-3'
               : 'grid-cols-2'
           }`}
         >
@@ -3963,7 +3910,7 @@ export default function App() {
         financeiroConfig={store.financeiroConfig}
         onUpdateFinanceiroConfig={handleUpdateFinanceiroConfig}
         firebaseUser={firebaseUser}
-        isFirebaseAdmin={isFirebaseAdmin}
+        isFirebaseAdmin={isDiretoriaAtiva}
         onLogoutAccount={() => {
           setSession(null);
           setActiveTab('inicio');

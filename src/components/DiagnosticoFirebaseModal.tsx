@@ -14,7 +14,6 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { loginDirecaoGoogle } from '../firebase';
 import {
   cleanExposedTokensFromPublicDoc,
   DiagnosticoOverview,
@@ -91,7 +90,6 @@ export function DiagnosticoFirebaseModal({
   const [voterResult, setVoterResult] = useState<{ ok: boolean; details: string } | null>(null);
   const [testingTabelaSync, setTestingTabelaSync] = useState(false);
   const [tabelaSyncResult, setTabelaSyncResult] = useState<TabelaSyncDiagnosticResult | null>(null);
-  const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [cleaningPublic, setCleaningPublic] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
 
@@ -207,42 +205,24 @@ export function DiagnosticoFirebaseModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div
                     className={`p-3 rounded-xl border ${
-                      overview.direcaoConectada
+                      isDirecao
                         ? 'bg-[#A3E635]/10 border-[#A3E635]/40'
-                        : 'bg-red-500/10 border-red-500/40'
+                        : 'bg-slate-100 dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/50'
                     }`}
                   >
                     <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
-                      {overview.direcaoConectada ? (
+                      {isDirecao ? (
                         <CheckCircle2 className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
                       ) : (
-                        <AlertTriangle className="w-4 h-4 text-red-500" />
+                        <AlertTriangle className="w-4 h-4 text-amber-500" />
                       )}
-                      <span>Login da Direção</span>
+                      <span>Modo Diretoria</span>
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                      {overview.direcaoConectada
-                        ? `Conectado com e-mail verificado (${overview.direcaoEmail}).`
-                        : 'Sessão Google da Direção desconectada ou e-mail não verificado.'}
+                      {isDirecao
+                        ? 'Ativo neste aparelho (PIN/Telefone autorizado, sem precisar de login Google).'
+                        : 'Visualização pública ativa. Entre no Acesso Diretoria para editar dados.'}
                     </p>
-                    {!overview.direcaoConectada && (
-                      <button
-                        type="button"
-                        disabled={connectingGoogle}
-                        onClick={async () => {
-                          setConnectingGoogle(true);
-                          try {
-                            await loginDirecaoGoogle();
-                            await loadDiagnostics();
-                          } finally {
-                            setConnectingGoogle(false);
-                          }
-                        }}
-                        className="mt-2 min-h-[32px] px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
-                      >
-                        {connectingGoogle ? 'Conectando...' : 'Conectar Google'}
-                      </button>
-                    )}
                   </div>
 
                   <div
@@ -406,7 +386,7 @@ export function DiagnosticoFirebaseModal({
                   if (!publicStoreForRepair) return;
                   setTestingTabelaSync(true);
                   try {
-                    const res = await runTestarSincronizacaoTabela(publicStoreForRepair);
+                    const res = await runTestarSincronizacaoTabela(publicStoreForRepair, isDirecao);
                     setTabelaSyncResult(res);
                     await loadDiagnostics();
                   } finally {
@@ -437,13 +417,11 @@ export function DiagnosticoFirebaseModal({
                 <p className="font-bold">Teste de sincronização da tabela (clube_publico/main):</p>
                 <ul className="space-y-1 text-[11px] font-medium">
                   <li>
-                    • Login Google e autorização Direção:{' '}
+                    • Acesso Diretoria:{' '}
                     <strong>
-                      {tabelaSyncResult.direcaoConectada && tabelaSyncResult.direcaoAutorizada
-                        ? `Autorizado (${tabelaSyncResult.direcaoEmail})`
-                        : tabelaSyncResult.direcaoConectada
-                        ? `Conta ${tabelaSyncResult.direcaoEmail} sem autorização Direção`
-                        : 'Desconectado neste aparelho'}
+                      {isDirecao || tabelaSyncResult.direcaoAutorizada
+                        ? 'Ativo para publicação direta no Firestore'
+                        : 'Visualização pública (ative o Acesso Diretoria para publicar)'}
                     </strong>
                   </li>
                   <li>

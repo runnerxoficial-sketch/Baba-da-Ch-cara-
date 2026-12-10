@@ -6,9 +6,12 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   Crown,
+  ExternalLink,
   Eye,
   EyeOff,
+  Link2,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -21,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   Associado,
+  GuestVoteInviteContext,
   Jogo,
   JogoEvento,
   LinhaEscalacaoItem,
@@ -95,6 +99,7 @@ interface VotacaoCapitaesTabProps {
   onSelectAssociado: (associado: Associado) => void;
   onOpenSelecaoOficial?: (rodada: number) => void;
   rodadaFixa?: number;
+  guestInviteContext?: GuestVoteInviteContext | null;
 }
 
 type ZoneTarget = 'GOL' | 'ATA' | 'MEI' | 'ZAG';
@@ -174,6 +179,7 @@ export function VotacaoCapitaesTab({
   onSelectAssociado,
   onOpenSelecaoOficial,
   rodadaFixa,
+  guestInviteContext = null,
 }: VotacaoCapitaesTabProps) {
   const availableRounds = useMemo(
     () =>
@@ -194,8 +200,14 @@ export function VotacaoCapitaesTab({
     [jogos, selecaoPrazos, votosCapitaes, revelacoesRodada]
   );
 
-  const [selectedRodada, setSelectedRodada] = useState<number>(availableRounds[0] || 1);
+  const [selectedRodada, setSelectedRodada] = useState<number>(
+    () => guestInviteContext?.rodada || availableRounds[0] || 1
+  );
   useEffect(() => {
+    if (guestInviteContext?.rodada && typeof rodadaFixa !== 'number') {
+      setSelectedRodada(guestInviteContext.rodada);
+      return;
+    }
     if (
       typeof rodadaFixa !== 'number' &&
       availableRounds.length > 0 &&
@@ -203,7 +215,7 @@ export function VotacaoCapitaesTab({
     ) {
       setSelectedRodada(availableRounds[0]);
     }
-  }, [availableRounds, selectedRodada, rodadaFixa]);
+  }, [availableRounds, selectedRodada, rodadaFixa, guestInviteContext]);
 
   const activeRodada = typeof rodadaFixa === 'number' ? rodadaFixa : selectedRodada;
   const isSelecaoCampeonato = activeRodada === RODADA_SELECAO_CAMPEONATO;
@@ -280,9 +292,15 @@ export function VotacaoCapitaesTab({
     return list;
   }, [mandatoryCaptains, isPresidentCaptain, presidentAssoc, teamMap]);
 
+  const hasValidInvite = Boolean(
+    guestInviteContext &&
+      guestInviteContext.token &&
+      /^[a-zA-Z0-9_-]{3,80}$/.test(guestInviteContext.token)
+  );
+
   // Modo de voto direto no app: Capitão/Presidente OU Convidado
-  const [voterRoleMode, setVoterRoleMode] = useState<'capitao' | 'convidado'>(
-    nivelAcesso === 'convidado' ? 'convidado' : 'capitao'
+  const [voterRoleMode, setVoterRoleMode] = useState<'capitao' | 'convidado'>(() =>
+    hasValidInvite || nivelAcesso === 'convidado' ? 'convidado' : 'capitao'
   );
   const [selectedCaptainEleitorId, setSelectedCaptainEleitorId] = useState<string>(() => {
     if (loggedAssociado) {
@@ -301,9 +319,12 @@ export function VotacaoCapitaesTab({
     }
   }, [mandatoryVoters, selectedCaptainEleitorId]);
 
-  // Identificação do Convidado persistida localmente no aparelho
+  // Identificação do Convidado persistida localmente no aparelho (ou via link de convite)
   const [guestDeviceId] = useState<string>(() => getOrCreateGuestDeviceId());
   const [guestName, setGuestName] = useState<string>(() => {
+    if (hasValidInvite && guestInviteContext?.nome) {
+      return guestInviteContext.nome;
+    }
     const saved = getSavedGuestName();
     if (saved) return saved;
     if (loggedAssociado) return loggedAssociado.apelido || loggedAssociado.nome;
@@ -311,14 +332,23 @@ export function VotacaoCapitaesTab({
   });
 
   useEffect(() => {
+    if (hasValidInvite && guestInviteContext) {
+      setVoterRoleMode('convidado');
+      if (guestInviteContext.nome.trim()) {
+        setGuestName(guestInviteContext.nome.trim());
+      }
+    }
+  }, [hasValidInvite, guestInviteContext]);
+
+  useEffect(() => {
     try {
-      if (guestName.trim()) {
+      if (!hasValidInvite && guestName.trim()) {
         localStorage.setItem(GUEST_NAME_STORAGE_KEY, guestName.trim());
       }
     } catch {
       // ignore
     }
-  }, [guestName]);
+  }, [guestName, hasValidInvite]);
 
   // Yuri pode abrir sua própria cédula com o botão "Meu voto"
   const [showYuriBallot, setShowYuriBallot] = useState(false);
@@ -407,7 +437,10 @@ export function VotacaoCapitaesTab({
     [mandatoryVoters, selectedCaptainEleitorId]
   );
 
-  const guestEleitorId = `conv_${guestDeviceId}`;
+  const guestEleitorId =
+    hasValidInvite && guestInviteContext
+      ? `conv_${guestInviteContext.token}`
+      : `conv_${guestDeviceId}`;
   const activeEleitorId =
     voterRoleMode === 'capitao'
       ? activeMandatoryVoter?.eleitorId || ''
@@ -497,13 +530,18 @@ export function VotacaoCapitaesTab({
     voto?: VotoCapitaoRodada;
   }>({ type: 'idle', message: '' });
 
-  // Anulação (Yuri)
+  // Anulação & Convite WhatsApp (Yuri)
   const [annulTargetVote, setAnnulTargetVote] = useState<VotoCapitaoRodada | null>(null);
   const [annulMotivo, setAnnulMotivo] = useState('');
   const [annuling, setAnuling] = useState(false);
   const [annulError, setAnnulError] = useState('');
   const [refreshingVotes, setRefreshingVotes] = useState(false);
   const [showAnulacoesHistory, setShowAnulacoesHistory] = useState(false);
+  const [inviteGuestName, setInviteGuestName] = useState('');
+  const [generatedInvites, setGeneratedInvites] = useState<
+    Array<{ id: string; nome: string; rodada: number; url: string; whatsappText: string }>
+  >([]);
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
 
   // Limpa rascunho ao trocar de rodada ou eleitor
   useEffect(() => {
@@ -836,6 +874,46 @@ export function VotacaoCapitaesTab({
     }
   };
 
+  const handleGenerateGuestInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = inviteGuestName.trim();
+    if (cleanName.length < 2) return;
+    const token = `c${activeRodada}_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 6)}`;
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const url = `${origin}/?conviteVoto=${encodeURIComponent(token)}&nome=${encodeURIComponent(
+      cleanName
+    )}&rodada=${activeRodada}`;
+    const whatsappText = `Fala ${cleanName}! Você foi convidado(a) para votar no Melhor Jogador da ${roundContextLabel} do Baba da Chácara. Acesse seu link direto (1 voto único): ${url}`;
+    const created = {
+      id: token,
+      nome: cleanName,
+      rodada: activeRodada,
+      url,
+      whatsappText,
+    };
+    setGeneratedInvites((prev) => [created, ...prev].slice(0, 8));
+    setInviteGuestName('');
+    try {
+      await navigator.clipboard.writeText(whatsappText);
+      setCopiedInviteId(token);
+      window.setTimeout(() => setCopiedInviteId((curr) => (curr === token ? null : curr)), 2800);
+    } catch {
+      // ignore clipboard fallback
+    }
+  };
+
+  const handleCopyInvite = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedInviteId(id);
+      window.setTimeout(() => setCopiedInviteId((curr) => (curr === id ? null : curr)), 2600);
+    } catch {
+      // ignore
+    }
+  };
+
   const canSeeBallotSection = !isYuri || showYuriBallot;
   const mostrarVotosPublicos = Boolean(
     revelacaoAtiva?.revelada && mostrarVotosIndividuaisPorRodada[activeRodada]
@@ -1049,15 +1127,6 @@ export function VotacaoCapitaesTab({
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                {!isFirebaseAdmin && onConnectDirecao && (
-                  <button
-                    type="button"
-                    onClick={() => void onConnectDirecao()}
-                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/50 text-[11px] font-bold text-amber-700 dark:text-amber-300 cursor-pointer"
-                  >
-                    Conectar Google (anular/publicar)
-                  </button>
-                )}
                 {(directRoundSync.updatedAtMs || votosSelecaoSyncStatus?.lastUpdatedAtMs) && (
                   <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                     Atualizado{' '}
@@ -1164,11 +1233,97 @@ export function VotacaoCapitaesTab({
             </div>
           </div>
 
-          {/* 2. Votos de Convidados */}
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Votos de Convidados (Melhor Jogador · {guestVotes.length})
-            </h3>
+          {/* 2. Votos de Convidados + Convite Rápido WhatsApp */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Votos de Convidados (Melhor Jogador · {guestVotes.length})
+              </h3>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleGenerateGuestInvite(e)}
+              className="rounded-xl border border-slate-200 dark:border-emerald-900/50 bg-slate-50 dark:bg-[#071716]/75 p-3 space-y-2.5"
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <Link2 className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                <span>Gerar link de convite para Convidado ({roundContextLabel})</span>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={inviteGuestName}
+                  onChange={(e) => setInviteGuestName(e.target.value)}
+                  placeholder="Nome do convidado (ex.: Alan)"
+                  className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400"
+                />
+                <button
+                  type="submit"
+                  disabled={inviteGuestName.trim().length < 2}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Gerar e Copiar Convite WhatsApp</span>
+                </button>
+              </div>
+
+              {generatedInvites.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  {generatedInvites.map((inv) => {
+                    const alreadyVoted = guestVotes.some(
+                      (v) => v.eleitorId === `conv_${inv.id}`
+                    );
+                    const waUrl = `https://wa.me/?text=${encodeURIComponent(inv.whatsappText)}`;
+                    return (
+                      <div
+                        key={inv.id}
+                        className="p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-extrabold text-slate-900 dark:text-white truncate">
+                            {inv.nome} · {inv.rodada}ª Rodada{' '}
+                            {alreadyVoted && (
+                              <span className="ml-1 text-[10px] font-bold text-[#65A30D] dark:text-[#A3E635]">
+                                (Já votou ✔)
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[260px] sm:max-w-[380px]">
+                            {inv.url}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyInvite(inv.id, inv.whatsappText)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedInviteId === inv.id ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>
+                              {copiedInviteId === inv.id ? 'Copiado!' : 'Copiar WhatsApp'}
+                            </span>
+                          </button>
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>WhatsApp</span>
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </form>
+
             {guestVotes.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-xl p-3 border border-dashed border-slate-200 dark:border-emerald-900/50">
                 Nenhum convidado votou ainda {roundContextIn}.
@@ -1438,36 +1593,40 @@ export function VotacaoCapitaesTab({
                 Registrar seu voto · {roundContextLabel}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Escolha abaixo se você vota como Capitão ou como Convidado.
+                {hasValidInvite && guestInviteContext
+                  ? `Convite direto para ${guestInviteContext.nome}: escolha o Melhor Jogador (1 voto único).`
+                  : 'Escolha abaixo se você vota como Capitão ou como Convidado.'}
               </p>
             </div>
 
-            <div className="inline-grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 gap-1">
-              <button
-                type="button"
-                onClick={() => setVoterRoleMode('capitao')}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                  voterRoleMode === 'capitao'
-                    ? 'bg-[#A3E635] text-[#071716]'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <Crown className="w-3.5 h-3.5" />
-                <span>Sou Capitão</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setVoterRoleMode('convidado')}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                  voterRoleMode === 'convidado'
-                    ? 'bg-[#A3E635] text-[#071716]'
-                    : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <UserCheck className="w-3.5 h-3.5" />
-                <span>Sou Convidado</span>
-              </button>
-            </div>
+            {!hasValidInvite && (
+              <div className="inline-grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setVoterRoleMode('capitao')}
+                  className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    voterRoleMode === 'capitao'
+                      ? 'bg-[#A3E635] text-[#071716]'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>Sou Capitão</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoterRoleMode('convidado')}
+                  className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                    voterRoleMode === 'convidado'
+                      ? 'bg-[#A3E635] text-[#071716]'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Sou Convidado</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Seleção do Capitão / Presidente */}
@@ -1524,15 +1683,24 @@ export function VotacaoCapitaesTab({
                 htmlFor="guest-voter-name"
                 className="block text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400"
               >
-                1. Seu nome para registrar o voto
+                {hasValidInvite
+                  ? '1. Convidado identificado pelo convite'
+                  : '1. Seu nome para registrar o voto'}
               </label>
               <input
                 id="guest-voter-name"
                 type="text"
                 value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
+                readOnly={hasValidInvite && Boolean(guestInviteContext?.nome.trim())}
+                onChange={(e) => {
+                  if (!hasValidInvite) setGuestName(e.target.value);
+                }}
                 placeholder="Digite seu nome ou apelido (ex.: João Silva)"
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#A3E635]/60"
+                className={`w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 text-sm font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#A3E635]/60 ${
+                  hasValidInvite
+                    ? 'bg-[#A3E635]/10 border-[#A3E635]/50 cursor-default'
+                    : 'bg-slate-50 dark:bg-[#071716]'
+                }`}
               />
             </div>
           )}

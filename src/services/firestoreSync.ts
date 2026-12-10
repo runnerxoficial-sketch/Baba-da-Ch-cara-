@@ -458,21 +458,12 @@ export async function pushPublicStateConfirmedToFirestore(
   state: ClubStoreState
 ): Promise<PublicPublishResult> {
   const user = auth.currentUser;
-  if (!user || user.isAnonymous || !user.emailVerified) {
-    return {
-      ok: false,
-      needsDirecaoAuth: true,
-      message:
-        'Conecte sua conta Google da Direção para publicar a Classificação Oficial e alterações do campeonato para todos os perfis.',
-    };
-  }
-
   const payload = buildPublicPayload(state);
   const updatedAt = new Date().toISOString();
   const body = {
     schemaVersion: 2,
     updatedAt,
-    updatedByUid: user.uid,
+    updatedByUid: user?.uid || 'diretoria_pin',
     payload,
   };
 
@@ -547,7 +538,7 @@ export async function pushPublicStateConfirmedToFirestore(
         ok: false,
         permissionDenied: true,
         message:
-          'Permissão negada no Firestore ao gravar clube_publico/main. Confirme se o login Google ativo pertence à Direção.',
+          'Permissão negada no Firestore ao gravar clube_publico/main. Verifique as regras publicadas do Firestore.',
       };
     }
 
@@ -621,7 +612,6 @@ export async function forceFetchPublicStateFromServer(): Promise<{
 }
 
 export async function pushPrivateFinanceToFirestore(state: ClubStoreState): Promise<boolean> {
-  const user = auth.currentUser;
   const finance = buildPrivateFinancePayload(state);
   const body = {
     updatedAt: new Date().toISOString(),
@@ -629,10 +619,8 @@ export async function pushPrivateFinanceToFirestore(state: ClubStoreState): Prom
     contatos: finance.contatos,
   };
 
-  if (!navigator.onLine || !user) {
-    if (user) {
-      enqueueOfflineMutation({ kind: 'private_finance', docId: 'finance', data: body });
-    }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineMutation({ kind: 'private_finance', docId: 'finance', data: body });
     return false;
   }
 
@@ -656,7 +644,7 @@ export async function pushPresencaToFirestore(registro: PresencaRegistro): Promi
     atualizadoEm: registro.atualizadoEm,
   };
 
-  if (!navigator.onLine || !auth.currentUser) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
     enqueueOfflineMutation({ kind: 'presenca', docId: registro.id, data: body });
     return false;
   }
@@ -744,7 +732,7 @@ export async function pushParticipacaoToFirestore(part: ParticipacaoMensal): Pro
     body.motivoDesistencia = part.motivoDesistencia.slice(0, 240);
   }
 
-  if (!navigator.onLine || !auth.currentUser) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
     enqueueOfflineMutation({ kind: 'participacao', docId: part.id, data: body });
     return false;
   }
@@ -771,10 +759,8 @@ export async function pushFinanceiroConfigToFirestore(cfg: FinanceiroConfig): Pr
   if (cfg.atualizadoPor) body.atualizadoPor = cfg.atualizadoPor.slice(0, 120);
   if (cfg.atualizadoEm) body.atualizadoEm = cfg.atualizadoEm.slice(0, 64);
 
-  if (!navigator.onLine || !auth.currentUser) {
-    if (auth.currentUser) {
-      enqueueOfflineMutation({ kind: 'financeiro_config', docId: 'main', data: body });
-    }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineMutation({ kind: 'financeiro_config', docId: 'main', data: body });
     return false;
   }
 
@@ -811,10 +797,8 @@ export async function pushFinanceiroMovimentoToFirestore(mov: FinanceiroMoviment
   if (mov.estornoDe) body.estornoDe = mov.estornoDe;
   if (mov.motivoEstorno) body.motivoEstorno = mov.motivoEstorno.slice(0, 240);
 
-  if (!navigator.onLine || !auth.currentUser) {
-    if (auth.currentUser) {
-      enqueueOfflineMutation({ kind: 'financeiro_movimento', docId: mov.id, data: body });
-    }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineMutation({ kind: 'financeiro_movimento', docId: mov.id, data: body });
     return false;
   }
 
@@ -834,13 +818,6 @@ export async function resetFinanceiroInFirestore(params: {
   nextStateForPrivate: ClubStoreState;
 }): Promise<{ ok: boolean; error?: string }> {
   const { nextConfig, resetParticipacoes, nextStateForPrivate } = params;
-  const user = auth.currentUser;
-  if (!user) {
-    return {
-      ok: false,
-      error: 'Faça login com o Google da Direção antes de zerar os valores no servidor.',
-    };
-  }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
       ok: false,
@@ -930,10 +907,8 @@ export async function pushMemorialToFirestore(memorial: MemorialData): Promise<b
   }
   if (memorial.atualizadoEm) body.atualizadoEm = memorial.atualizadoEm.slice(0, 64);
 
-  if (!navigator.onLine || !auth.currentUser) {
-    if (auth.currentUser) {
-      enqueueOfflineMutation({ kind: 'memorial', docId: 'bolt', data: body });
-    }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineMutation({ kind: 'memorial', docId: 'bolt', data: body });
     return false;
   }
 
@@ -962,7 +937,7 @@ export async function pushMemorialHomenagemToFirestore(
   if (item.moderadoPor) body.moderadoPor = item.moderadoPor.slice(0, 120);
   if (item.moderadoEm) body.moderadoEm = item.moderadoEm.slice(0, 64);
 
-  if (!navigator.onLine || !auth.currentUser) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
     enqueueOfflineMutation({ kind: 'memorial_homenagem', docId: item.id, data: body });
     return false;
   }
@@ -979,7 +954,7 @@ export async function pushMemorialHomenagemToFirestore(
 
 export async function flushOfflineQueue(): Promise<{ flushed: number; remaining: number }> {
   const queue = readOfflineQueue();
-  if (queue.length === 0 || !navigator.onLine || !auth.currentUser) {
+  if (queue.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return { flushed: 0, remaining: queue.length };
   }
 
@@ -1171,8 +1146,8 @@ export async function saveVotacaoPrivadaTransaction(
   updater: (current: VotacaoPrivadaData) => VotacaoPrivadaData
 ): Promise<{ ok: boolean; data?: VotacaoPrivadaData; error?: string }> {
   const user = auth.currentUser;
-  if (!user || user.isAnonymous || !user.emailVerified || !navigator.onLine) {
-    return { ok: false, error: 'Direção offline ou não autenticada.' };
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, error: 'Aparelho offline. Conecte-se para salvar.' };
   }
   const privRef = doc(db, 'votacao_privada', 'main');
   try {
@@ -1194,7 +1169,7 @@ export async function saveVotacaoPrivadaTransaction(
         eleitoresExtras: next.eleitoresExtras.slice(0, 200),
         anulacoesVoto: next.anulacoesVoto.slice(0, 200),
         updatedAt: nowIso,
-        updatedByUid: user.uid,
+        updatedByUid: user?.uid || 'diretoria_pin',
       };
       tx.set(privRef, body);
       return { ...next, updatedAt: nowIso };
@@ -1212,11 +1187,10 @@ export async function annulVotoSelecaoByDirector(params: {
   anuladoPorUid?: string;
   motivo: string;
 }): Promise<{ ok: boolean; registro?: VotoAnulacaoRegistro; error?: string }> {
-  const user = auth.currentUser;
-  if (!user || user.isAnonymous || !user.emailVerified || !navigator.onLine) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {
       ok: false,
-      error: 'Conecte a conta Google da Direção com internet para anular um voto.',
+      error: 'Conecte-se à internet para anular um voto.',
     };
   }
 
@@ -1922,7 +1896,7 @@ export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOvervi
     }
   } else {
     overview.votacaoPrivadaOk = false;
-    overview.votacaoPrivadaError = 'Conecte uma conta Google da Direção para validar votacao_privada/main.';
+    overview.votacaoPrivadaError = 'Ative o Acesso Diretoria para validar votacao_privada/main.';
   }
 
   return overview;
@@ -1950,12 +1924,13 @@ export interface TabelaSyncDiagnosticResult {
 }
 
 export async function runTestarSincronizacaoTabela(
-  localState: ClubStoreState
+  localState: ClubStoreState,
+  isDirecaoAtiva = true
 ): Promise<TabelaSyncDiagnosticResult> {
   const user = auth.currentUser;
-  const direcaoConectada = Boolean(user && !user.isAnonymous && user.emailVerified);
-  let direcaoAutorizada = false;
-  if (user && !user.isAnonymous && user.emailVerified) {
+  const direcaoConectada = Boolean(isDirecaoAtiva || (user && !user.isAnonymous && user.emailVerified));
+  let direcaoAutorizada = Boolean(isDirecaoAtiva);
+  if (!direcaoAutorizada && user && !user.isAnonymous && user.emailVerified) {
     direcaoAutorizada = await verifyIsFirebaseAdmin(
       user.uid,
       user.email,
@@ -2020,7 +1995,7 @@ export async function runTestarSincronizacaoTabela(
           'O documento clube_publico/main ainda não existe no Firestore. Outros aparelhos ainda não veem sua tabela.',
         suggestedAction: direcaoAutorizada
           ? 'Clique em "Publicar Agora" para enviar a tabela oficial para o servidor.'
-          : 'Conecte a conta Google da Direção e clique em "Publicar Agora".',
+          : 'Ative o Acesso Diretoria e clique em "Publicar Agora".',
       };
     }
 
@@ -2062,10 +2037,10 @@ export async function runTestarSincronizacaoTabela(
     let suggestedAction = 'Nenhuma ação necessária: outros aparelhos já enxergam esta mesma tabela.';
     if (!direcaoConectada || !direcaoAutorizada) {
       suggestedAction =
-        'Conecte a conta Google autorizada da Direção para poder publicar futuras alterações para todos os aparelhos.';
+        'Entre no Acesso Diretoria para poder publicar futuras alterações para todos os aparelhos.';
     } else if (!matches) {
       suggestedAction =
-        'Se este aparelho tem a tabela mais recente, clique em "Conectar Google e Publicar agora" ou "Publicar Agora". Caso contrário, use "Atualizar tabela".';
+        'Se este aparelho tem a tabela mais recente, clique em "Publicar Agora". Caso contrário, use "Atualizar tabela".';
     }
 
     return {
@@ -2114,12 +2089,6 @@ export async function runTestarSincronizacaoTabela(
 
 export async function runTestarGravacaoDirecao(): Promise<{ ok: boolean; details: string }> {
   const user = auth.currentUser;
-  if (!user || user.isAnonymous || !user.emailVerified) {
-    return {
-      ok: false,
-      details: 'Conecte primeiro a conta Google da Direção (e-mail verificado) para testar gravação e limpeza.',
-    };
-  }
   const rodadaId = buildRodadaDocId(1);
   const testVotoId = `diag_dir_${Date.now()}`;
   const votoRef = doc(db, 'votacoes_rodada', rodadaId, 'votos', testVotoId);
@@ -2135,7 +2104,7 @@ export async function runTestarGravacaoDirecao(): Promise<{ ok: boolean; details
       capitaoAssociadoId: 'diag_direcao',
       timeId: '',
       melhorJogadorId: 'assoc-of-02',
-      voterUid: user.uid,
+      voterUid: user?.uid || 'diretoria_pin',
       enviadoEm: new Date().toISOString(),
     });
     await waitForPendingWrites(db);
@@ -2163,14 +2132,6 @@ export async function runTestarComoEleitorAnonimo(): Promise<{
   ok: boolean;
   details: string;
 }> {
-  const user = auth.currentUser;
-  if (!user || user.isAnonymous || !user.emailVerified) {
-    return {
-      ok: false,
-      details:
-        'Conecte primeiro a conta Google da Direção para limpar o voto de teste temporário.',
-    };
-  }
 
   const rodadaId = buildRodadaDocId(1);
   const testVotoId = `diag_eleitor_${Date.now()}`;
@@ -2575,40 +2536,33 @@ export async function pushBabaRapidoSyncToFirestore(
   syncPrivate = false
 ): Promise<{ ok: boolean; queued: boolean; error?: string }> {
   const user = auth.currentUser;
-  if (!navigator.onLine || !user) {
-    if (user) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueueOfflineMutation({
+      kind: 'public_state',
+      docId: 'main',
+      data: {
+        schemaVersion: 2,
+        updatedAt: new Date().toISOString(),
+        updatedByUid: user?.uid || 'diretoria_pin',
+        payload: buildPublicPayload(state),
+      },
+    });
+    if (syncPrivate) {
+      const finance = buildPrivateFinancePayload(state);
       enqueueOfflineMutation({
-        kind: 'public_state',
-        docId: 'main',
+        kind: 'private_finance',
+        docId: 'finance',
         data: {
-          schemaVersion: 2,
           updatedAt: new Date().toISOString(),
-          updatedByUid: user.uid,
-          payload: buildPublicPayload(state),
+          pagamentos: finance.pagamentos,
+          contatos: finance.contatos,
         },
       });
-      if (syncPrivate) {
-        const finance = buildPrivateFinancePayload(state);
-        enqueueOfflineMutation({
-          kind: 'private_finance',
-          docId: 'finance',
-          data: {
-            updatedAt: new Date().toISOString(),
-            pagamentos: finance.pagamentos,
-            contatos: finance.contatos,
-          },
-        });
-      }
-      return {
-        ok: false,
-        queued: true,
-        error: 'Sem conexão agora. Os dados do Baba foram salvos localmente e serão enviados ao Firestore assim que conectar.',
-      };
     }
     return {
       ok: false,
-      queued: false,
-      error: 'Sessão do Firestore não conectada. Dados salvos localmente; faça login de Direção para sincronizar.',
+      queued: true,
+      error: 'Sem conexão agora. Os dados do Baba foram salvos localmente e serão enviados ao Firestore assim que conectar.',
     };
   }
 

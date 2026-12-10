@@ -1,6 +1,6 @@
 export type NivelAcesso = 'convidado' | 'associado' | 'direcao';
 
-export type TabId = 'inicio' | 'campeonato' | 'calendario' | 'pagamentos' | 'clube';
+export type TabId = 'inicio' | 'atualizacoes' | 'campeonato' | 'calendario' | 'pagamentos' | 'clube';
 
 export type CampeonatoSubTab =
   | 'classificacao'
@@ -699,4 +699,10 @@ export interface ClubStoreState {
   capasConfig?: CapasConfig;
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
   disciplinaRegulamentoAnual?: string;
+}
+
+export interface GuestVoteInviteContext {
+  token: string;
+  nome: string;
+  rodada: number;
 }

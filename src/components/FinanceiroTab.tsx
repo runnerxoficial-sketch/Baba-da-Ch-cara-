@@ -1312,7 +1312,7 @@ export function FinanceiroTab({
                     </option>
                   ))}
                 </select>
-                {isYuri && (
+                {isGestorFinanceiro && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1331,7 +1331,7 @@ export function FinanceiroTab({
               </div>
             </div>
 
-            {editingSaldoInicial && isYuri && (
+            {editingSaldoInicial && isGestorFinanceiro && (
               <div className="p-4 rounded-2xl bg-[#071716]/90 border border-emerald-800/70 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">
@@ -1707,8 +1707,8 @@ export function FinanceiroTab({
             )}
           </form>
 
-          {/* Transparência para associados + Permissões de Tesoureiro (exclusivo Presidente Yuri) */}
-          {isYuri && (
+          {/* Transparência para associados + Permissões Financeiras (Modo Diretoria) */}
+          {isGestorFinanceiro && (
             <>
               <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
                 <div className="flex items-center gap-2">
