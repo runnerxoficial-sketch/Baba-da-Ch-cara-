@@ -5,10 +5,12 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Flame,
   Lock,
   Play,
   RefreshCw,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
@@ -17,6 +19,7 @@ import {
 import {
   cleanExposedTokensFromPublicDoc,
   DiagnosticoOverview,
+  PublicPublishResult,
   runFirebaseVotacaoDiagnostics,
   runTestarComoEleitorAnonimo,
   runTestarGravacaoDirecao,
@@ -24,12 +27,22 @@ import {
   TabelaSyncDiagnosticResult,
 } from '../services/firestoreSync';
 import { ClubStoreState } from '../types/club';
+import {
+  APP_BUILD_VERSION_LABEL,
+  diagnosticarElencos,
+  downloadStoreBackupJson,
+  formatTimeHHMM,
+  repararElencosState,
+  RosterDiagnosisReport,
+  RosterRepairResult,
+} from '../utils/rosterRepair';
 
 interface DiagnosticoFirebaseModalProps {
   open: boolean;
   onClose: () => void;
   isDirecao: boolean;
   publicStoreForRepair?: ClubStoreState;
+  onApplyRepairedStore?: (next: ClubStoreState) => Promise<PublicPublishResult>;
 }
 
 const UPDATED_VOTING_RULES_SNIPPET = `rules_version = '2';
@@ -47,11 +60,18 @@ service cloud.firestore {
       );
     }
 
+    function isDiretoriaPin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/diretoria_sessoes/$(request.auth.uid));
+    }
+    function isDirecaoAutorizada() {
+      return isDiretoriaPin() || isDirecao();
+    }
+
     // Histórico de anulações (somente Direção)
     match /votacao_privada/{docId} {
-      allow get, list: if isDirecao();
-      allow create, update: if isValidId(docId) && isValidVotacaoPrivada(incoming()) && isDirecao();
-      allow delete: if isValidId(docId) && isDirecao();
+      allow get, list: if isDirecaoAutorizada();
+      allow create, update: if isValidId(docId) && isValidVotacaoPrivada(incoming()) && isDirecaoAutorizada();
+      allow delete: if isValidId(docId) && isDirecaoAutorizada();
     }
 
     // Caminho único e padronizado por rodada: votacoes_rodada/{rodadaId}/votos/{votoId}
@@ -60,7 +80,7 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isValidId(rodadaId) && isValidRodadaVotacaoDoc(incoming()) &&
         incoming().rodadaId == rodadaId;
-      allow delete: if isValidId(rodadaId) && isDirecao();
+      allow delete: if isValidId(rodadaId) && isDirecaoAutorizada();
 
       match /votos/{votoId} {
         allow get: if isValidId(rodadaId) && isValidId(votoId);
@@ -70,7 +90,7 @@ service cloud.firestore {
           incoming().id == votoId &&
           incoming().rodadaId == rodadaId;
         allow update: if false;
-        allow delete: if isValidId(rodadaId) && isValidId(votoId) && isDirecao();
+        allow delete: if isValidId(rodadaId) && isValidId(votoId) && isDirecaoAutorizada();
       }
     }
   }
@@ -81,6 +101,7 @@ export function DiagnosticoFirebaseModal({
   onClose,
   isDirecao,
   publicStoreForRepair,
+  onApplyRepairedStore,
 }: DiagnosticoFirebaseModalProps) {
   const [loading, setLoading] = useState(false);
   const [overview, setOverview] = useState<DiagnosticoOverview | null>(null);
@@ -92,6 +113,10 @@ export function DiagnosticoFirebaseModal({
   const [tabelaSyncResult, setTabelaSyncResult] = useState<TabelaSyncDiagnosticResult | null>(null);
   const [cleaningPublic, setCleaningPublic] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
+  const [rosterDiag, setRosterDiag] = useState<RosterDiagnosisReport | null>(null);
+  const [rosterRepair, setRosterRepair] = useState<RosterRepairResult | null>(null);
+  const [repairingRoster, setRepairingRoster] = useState(false);
+  const [rosterPublishMsg, setRosterPublishMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadDiagnostics = async () => {
     setLoading(true);
@@ -108,6 +133,9 @@ export function DiagnosticoFirebaseModal({
       setWriteResult(null);
       setVoterResult(null);
       setTabelaSyncResult(null);
+      setRosterDiag(null);
+      setRosterRepair(null);
+      setRosterPublishMsg(null);
       void loadDiagnostics();
     }
   }, [open, isDirecao]);
@@ -141,7 +169,7 @@ export function DiagnosticoFirebaseModal({
                 Diagnóstico Firebase &amp; Votação
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                Verifique login da Direção, Auth Anônimo, leitura de votos e testes de gravação
+                Versão do app: <strong className="font-mono">{APP_BUILD_VERSION_LABEL}</strong> · Diretoria, Auth Anônimo e Sincronização
               </p>
             </div>
           </div>
@@ -425,24 +453,27 @@ export function DiagnosticoFirebaseModal({
                     </strong>
                   </li>
                   <li>
+                    • Versão do app: <strong className="font-mono">{APP_BUILD_VERSION_LABEL}</strong> · Revisão no servidor:{' '}
+                    <strong>#{tabelaSyncResult.serverRevision ?? 0}</strong>
+                  </li>
+                  <li>
                     • Servidor (<code>clube_publico/main</code>):{' '}
                     <strong>
                       {tabelaSyncResult.serverExists
-                        ? `Atualizado em ${
-                            tabelaSyncResult.serverUpdatedAt
-                              ? new Date(tabelaSyncResult.serverUpdatedAt).toLocaleString('pt-BR', {
-                                  day: '2-digit',
-                                  month: '2-digit',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })
-                              : 'data desconhecida'
-                          } · ${tabelaSyncResult.serverSizeKb ?? 0} KB`
+                        ? `Dados de ${formatTimeHHMM(tabelaSyncResult.serverUpdatedAt)} · ${tabelaSyncResult.serverSizeKb ?? 0} KB`
                         : 'Documento ainda não publicado'}
                     </strong>
                   </li>
                   <li>
-                    • Local × Servidor:{' '}
+                    • Contagens Local × Servidor:{' '}
+                    <strong>
+                      Jogos ({tabelaSyncResult.localJogosCount} vs {tabelaSyncResult.serverJogosCount ?? '?'}) · Súmulas (
+                      {tabelaSyncResult.localSumulasCount} vs {tabelaSyncResult.serverSumulasCount ?? '?'}) · Eventos (
+                      {tabelaSyncResult.localEventosCount} vs {tabelaSyncResult.serverEventosCount ?? '?'})
+                    </strong>
+                  </li>
+                  <li>
+                    • Classificação Local × Servidor:{' '}
                     <strong>
                       Local ({tabelaSyncResult.localJogosFinalizados} finalizados · 1º{' '}
                       {tabelaSyncResult.localPrimeiroNome} {tabelaSyncResult.localPrimeiroPontos} pts)
@@ -486,6 +517,123 @@ export function DiagnosticoFirebaseModal({
               </div>
             )}
           </div>
+
+          {publicStoreForRepair && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Shield className="w-4 h-4 text-amber-500" />
+                  <span>Diagnóstico e Reparo de Elencos (timeId)</span>
+                </h4>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRosterDiag(
+                        diagnosticarElencos(
+                          publicStoreForRepair.associados,
+                          publicStoreForRepair.times,
+                          publicStoreForRepair.elencoJogadores,
+                          publicStoreForRepair.sumulas,
+                          publicStoreForRepair.eventos,
+                          publicStoreForRepair.jogos
+                        )
+                      );
+                      setRosterRepair(null);
+                      setRosterPublishMsg(null);
+                    }}
+                    className="min-h-[34px] px-3 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold cursor-pointer"
+                  >
+                    Verificar elencos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadStoreBackupJson(publicStoreForRepair, 'baba_diagnostico_backup')}
+                    className="min-h-[34px] px-3 py-1 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Baixar cópia (JSON)</span>
+                  </button>
+                </div>
+              </div>
+
+              {rosterDiag && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {rosterDiag.teams.map((tr) => (
+                      <div
+                        key={tr.timeId}
+                        className="p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50"
+                      >
+                        <span className="font-bold text-slate-900 dark:text-white block">{tr.nomeTime}</span>
+                        <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                          Antes: <strong>{tr.countBefore}</strong> → Depois:{' '}
+                          <strong className="text-[#65A30D] dark:text-[#A3E635]">{tr.countAfter}</strong>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Sem <code>timeId</code> válido:{' '}
+                    <strong>{rosterDiag.associadosSemTime + rosterDiag.associadosTimeInvalido}</strong> · Recuperáveis:{' '}
+                    <strong>{rosterDiag.recuperaveis.length}</strong> · Ausentes da base:{' '}
+                    <strong>{rosterDiag.associadosFaltantesDoSeed}</strong>
+                  </p>
+                  {onApplyRepairedStore && (
+                    <button
+                      type="button"
+                      disabled={repairingRoster}
+                      onClick={async () => {
+                        setRepairingRoster(true);
+                        setRosterPublishMsg(null);
+                        try {
+                          const rep = repararElencosState(publicStoreForRepair);
+                          setRosterRepair(rep);
+                          setRosterDiag(rep.reportAfter);
+                          if (rep.repairedPlayers.length === 0 && rep.addedSeedAssociatesCount === 0) {
+                            setRosterPublishMsg({
+                              ok: true,
+                              text: 'Todos os elencos já estão íntegros.',
+                            });
+                            return;
+                          }
+                          const pub = await onApplyRepairedStore(rep.nextState);
+                          setRosterPublishMsg({
+                            ok: pub.ok,
+                            text: pub.ok
+                              ? `✅ Elencos reparados (${rep.repairedPlayers.length} vínculos, ${rep.addedSeedAssociatesCount} reinseridos) e publicados.`
+                              : `❌ Reparo gerado, mas falhou ao publicar: ${pub.message}`,
+                          });
+                        } finally {
+                          setRepairingRoster(false);
+                        }
+                      }}
+                      className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] font-extrabold cursor-pointer"
+                    >
+                      {repairingRoster ? 'Reparando...' : 'Reparar elencos'}
+                    </button>
+                  )}
+                  {rosterRepair && (
+                    <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      Resumo: {rosterRepair.repairedPlayers.length} atleta(s) vinculados ·{' '}
+                      {rosterRepair.addedSeedAssociatesCount} reinserido(s).
+                    </p>
+                  )}
+                  {rosterPublishMsg && (
+                    <div
+                      className={`p-2.5 rounded-xl border font-bold ${
+                        rosterPublishMsg.ok
+                          ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635]'
+                          : 'bg-red-500/10 border-red-500/40 text-red-500'
+                      }`}
+                    >
+                      {rosterPublishMsg.text}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-2.5">
             <h4 className="font-display font-bold text-slate-900 dark:text-white">

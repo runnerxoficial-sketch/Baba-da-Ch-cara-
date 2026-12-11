@@ -220,8 +220,8 @@ export function buildTextoRodadaWhatsApp(params: {
   const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
   const sortedJogos = ordenarJogos(jogos);
   const linhas = sortedJogos.map((j) => {
-    const m = j.rotuloConfronto ? j.rotuloConfronto : teamMap.get(j.timeMandanteId)?.nomeTime || 'Mandante';
-    const v = j.rotuloConfronto ? '' : teamMap.get(j.timeVisitanteId)?.nomeTime || 'Visitante';
+    const m = j.rotuloConfronto ? j.rotuloConfronto : teamMap.get(j.timeMandanteId)?.nomeTime || 'Time A';
+    const v = j.rotuloConfronto ? '' : teamMap.get(j.timeVisitanteId)?.nomeTime || 'Time B';
     const placar = obterPlacarEfetivoJogo(j, eventos, sumulas);
     const sum = sumulaMap.get(j.id);
     if (j.rotuloConfronto) {
@@ -232,7 +232,7 @@ export function buildTextoRodadaWhatsApp(params: {
         ? '✅'
         : j.status === 'em_andamento'
         ? sum?.parada
-          ? '⏸️ Placar parcial / pendente'
+          ? '⏱️ Em andamento'
           : '🔴 AO VIVO'
         : j.status === 'adiado'
         ? '⏸️ Adiado'
@@ -351,7 +351,7 @@ export async function compartilharRodadaWhatsApp(params: {
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 24px "Outfit", sans-serif';
     ctx.textAlign = 'right';
-    ctx.fillText((mandante?.nomeTime || 'Mandante').slice(0, 16), 415, y + 56);
+    ctx.fillText((mandante?.nomeTime || 'Time A').slice(0, 16), 415, y + 56);
 
     // Placar
     ctx.fillStyle = '#071716';
@@ -363,7 +363,7 @@ export async function compartilharRodadaWhatsApp(params: {
     ctx.textAlign = 'center';
     ctx.fillText(placar ? `${placar.mandante} × ${placar.visitante}` : '×', 540, y + 58);
 
-    // Visitante
+    // Time B
     ctx.fillStyle = visitante?.corPrimaria || '#38BDF8';
     ctx.beginPath();
     ctx.arc(645, y + 48, 10, 0, Math.PI * 2);
@@ -371,7 +371,7 @@ export async function compartilharRodadaWhatsApp(params: {
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 24px "Outfit", sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText((visitante?.nomeTime || 'Visitante').slice(0, 16), 665, y + 56);
+    ctx.fillText((visitante?.nomeTime || 'Time B').slice(0, 16), 665, y + 56);
 
     // Status direita
     ctx.fillStyle =
@@ -389,7 +389,7 @@ export async function compartilharRodadaWhatsApp(params: {
         ? 'FIM'
         : j.status === 'em_andamento'
         ? sum?.parada
-          ? 'PENDENTE'
+          ? 'EM JOGO'
           : 'AO VIVO'
         : j.status === 'adiado'
         ? 'ADIADO'

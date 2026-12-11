@@ -37,6 +37,50 @@ interface AtualizacaoItem {
 
 const ATUALIZACOES_LIST: AtualizacaoItem[] = [
   {
+    id: 'upd-dois-ambientes-regras',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Separação em 2 Ambientes: Baba da Chácara e Campeonatos',
+    descricao:
+      'O Baba da Chácara (Babas de sábado, Capas, Calendário, Financeiro e Disciplina Anual) agora funciona de forma independente de Campeonatos (12º Campeonato e Copa Vinícius Moreira), cada um com seu próprio regulamento.',
+    rotuloBotao: 'Explorar Campeonatos',
+    destino: { tab: 'campeonato', campSubTab: 'classificacao' },
+    icon: 'trophy',
+  },
+  {
+    id: 'fix-votacao-por-dia-caso-alex',
+    tipo: 'correcao',
+    data: 'Dez/2026',
+    titulo: 'Votação agrupada por Dia do Jogo & separação disciplinar do Alex',
+    descricao:
+      'A votação da Seleção agora exibe o dia real em que os jogos ocorreram (ex.: Primeira rodada de escolha — Dia 05/12/2026), e cartões vermelhos de campeonato (como o do Alex) valem exclusivamente nas regras de Campeonatos.',
+    rotuloBotao: 'Abrir Votação por Dia',
+    destino: { tab: 'campeonato', campSubTab: 'votacao' },
+    icon: 'vote',
+  },
+  {
+    id: 'upd-eleicao-capitaes-associados',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Votação de Capitães restrita a Associados Oficiais',
+    descricao:
+      'Nova área dentro de Campeonatos para eleger os capitães dos próximos campeonatos / Copa Vinícius Moreira, com participação liberada somente para Associados Oficiais ativos.',
+    rotuloBotao: 'Votar para Capitães',
+    destino: { tab: 'campeonato', campSubTab: 'capitaes' },
+    icon: 'award',
+  },
+  {
+    id: 'upd-inscricao-2027',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Inscrição Próximos Campeonatos (Junho ou Julho de 2027)',
+    descricao:
+      'Pré-inscrição aberta para os campeonatos previstos para junho ou julho de 2027, isolada para não interferir no 12º Campeonato em andamento.',
+    rotuloBotao: 'Fazer Inscrição 2027',
+    destino: { tab: 'campeonato', campSubTab: 'inscricao2027' },
+    icon: 'clipboard',
+  },
+  {
     id: 'upd-acesso-diretoria-sem-google',
     tipo: 'atualizacao',
     data: 'Dez/2026',

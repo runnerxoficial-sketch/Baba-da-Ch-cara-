@@ -1,5 +1,7 @@
 export type NivelAcesso = 'convidado' | 'associado' | 'direcao';
 
+export type AmbienteApp = 'baba' | 'campeonatos';
+
 export type TabId = 'inicio' | 'atualizacoes' | 'campeonato' | 'calendario' | 'pagamentos' | 'clube';
 
 export type CampeonatoSubTab =
@@ -10,7 +12,10 @@ export type CampeonatoSubTab =
   | 'votacao'
   | 'disciplina'
   | 'selecao'
-  | 'selecaoCampeonato';
+  | 'selecaoCampeonato'
+  | 'capitaes'
+  | 'inscricao2027'
+  | 'historico';
 
 export type ClubeSubTab =
   | 'associados'
@@ -452,6 +457,33 @@ export interface CampeaoHistorico {
   placarFinal?: string;
   confirmar?: boolean;
   confirmarMotivo?: string;
+  classificacaoSnapshot?: Array<{
+    posicao?: number;
+    timeNome: string;
+    pontos: number;
+    jogos: number;
+    vitorias: number;
+    empates: number;
+    derrotas: number;
+    golsPro: number;
+    golsContra: number;
+  }>;
+  jogosSnapshot?: Array<{
+    rodada?: number;
+    fase?: string;
+    timeA: string;
+    timeB: string;
+    placarA: number | null;
+    placarB: number | null;
+    data?: string;
+  }>;
+  artilhariaSnapshot?: Array<{
+    jogador: string;
+    time?: string;
+    gols: number;
+  }>;
+  linkCopaFacil?: string;
+  importadoEm?: string;
 }
 
 export type FinanceiroTipoMovimento = 'entrada' | 'saida' | 'estorno';
@@ -657,6 +689,54 @@ export interface ProcessoDisciplinarAnual {
   criadoEm: string;
 }
 
+export interface EleicaoCapitaesConfig {
+  edicaoKey: string;
+  titulo: string;
+  edicaoAlvo: string;
+  aberta: boolean;
+  encerraEm?: string | null;
+  vagasCapitaes: number;
+  resultadoPublicado: boolean;
+  observacao?: string;
+  atualizadoEm?: string;
+}
+
+export interface VotoEleicaoCapitao {
+  id: string;
+  edicaoKey: string;
+  eleitorAssociadoId: string;
+  eleitorNome: string;
+  candidatoIds: string[];
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
+export type PrevisaoMesCampeonato = 'junho_2027' | 'julho_2027' | 'ambos';
+export type StatusInscricaoCampeonato = 'inscrito' | 'confirmado' | 'lista_espera' | 'desistiu';
+
+export interface InscricaoCampeonatoConfig {
+  edicaoKey: string;
+  titulo: string;
+  previsaoPeriodo: string;
+  aberta: boolean;
+  taxaPrevista?: string;
+  observacoes?: string;
+  atualizadoEm?: string;
+}
+
+export interface InscricaoCampeonatoRegistro {
+  id: string;
+  edicaoKey: string;
+  associadoId: string;
+  associadoNome: string;
+  posicaoPrincipal: 'Goleiro' | 'Zagueiro' | 'Lateral' | 'Meio-campo' | 'Atacante' | 'Linha';
+  previsaoMes: PrevisaoMesCampeonato;
+  status: StatusInscricaoCampeonato;
+  observacao?: string;
+  criadoEm: string;
+  atualizadoEm: string;
+}
+
 export interface ClubStoreState {
   configuracoes: ConfiguracoesAssociacao;
   campeonatoAtual: Campeonato;
@@ -699,6 +779,12 @@ export interface ClubStoreState {
   capasConfig?: CapasConfig;
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
   disciplinaRegulamentoAnual?: string;
+  disciplinaRegulamentoCampeonato?: string;
+  disciplinaScopeVersion?: number;
+  eleicaoCapitaesConfig?: EleicaoCapitaesConfig;
+  votosEleicaoCapitaes?: VotoEleicaoCapitao[];
+  inscricoes2027Config?: InscricaoCampeonatoConfig;
+  inscricoes2027?: InscricaoCampeonatoRegistro[];
   rodada1SeedVersion?: number;
 }
 

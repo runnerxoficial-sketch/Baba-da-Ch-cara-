@@ -40,16 +40,32 @@ service cloud.firestore {
       );
     }
 
+    function isDiretoriaPin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/diretoria_sessoes/$(request.auth.uid));
+    }
+
+    function isDirecaoAutorizada() {
+      return isDiretoriaPin() || isDirecao();
+    }
+
     // =========================================================================
     // Entity Validation Blueprints
     // =========================================================================
     function isValidClubDocument(data) {
       return data.keys().hasAll(['schemaVersion', 'updatedAt', 'payload']) &&
-        data.keys().hasOnly(['schemaVersion', 'updatedAt', 'updatedByUid', 'payload']) &&
+        data.keys().hasOnly(['schemaVersion', 'updatedAt', 'updatedByUid', 'revision', 'payload']) &&
         data.schemaVersion is number &&
         data.updatedAt is string && data.updatedAt.size() <= 64 &&
         (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128)) &&
+        (!('revision' in data) || (data.revision is number && data.revision >= 0)) &&
         data.payload is map;
+    }
+
+    function isValidDiretoriaSessao(data) {
+      return data.keys().hasAll(['chave', 'criadoEm']) &&
+        data.keys().hasOnly(['chave', 'criadoEm']) &&
+        data.chave is string && data.chave.size() >= 1 && data.chave.size() <= 64 &&
+        data.criadoEm is string && data.criadoEm.size() >= 1 && data.criadoEm.size() <= 64;
     }
 
     function isValidAdminRecord(data) {
@@ -312,6 +328,47 @@ service cloud.firestore {
         );
     }
 
+    function isValidVotoEleicaoCapitao(data) {
+      return data.keys().hasAll([
+          'id', 'edicaoKey', 'eleitorAssociadoId', 'eleitorNome', 'candidatoIds', 'criadoEm', 'atualizadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'edicaoKey', 'eleitorAssociadoId', 'eleitorNome', 'candidatoIds', 'criadoEm', 'atualizadoEm'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.edicaoKey) &&
+        isValidId(data.eleitorAssociadoId) &&
+        data.eleitorNome is string && data.eleitorNome.size() >= 1 && data.eleitorNome.size() <= 120 &&
+        data.candidatoIds is list &&
+        data.candidatoIds.size() >= 1 &&
+        data.candidatoIds.size() <= 10 &&
+        data.candidatoIds.toSet().size() == data.candidatoIds.size() &&
+        data.candidatoIds[0] is string &&
+        data.criadoEm is string && data.criadoEm.size() <= 64 &&
+        data.atualizadoEm is string && data.atualizadoEm.size() <= 64;
+    }
+
+    function isValidInscricao2027(data) {
+      return data.keys().hasAll([
+          'id', 'edicaoKey', 'associadoId', 'associadoNome',
+          'posicaoPrincipal', 'previsaoMes', 'status', 'criadoEm', 'atualizadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'edicaoKey', 'associadoId', 'associadoNome',
+          'posicaoPrincipal', 'previsaoMes', 'status', 'observacao', 'criadoEm', 'atualizadoEm'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.edicaoKey) &&
+        isValidId(data.associadoId) &&
+        data.associadoNome is string && data.associadoNome.size() >= 1 && data.associadoNome.size() <= 120 &&
+        data.posicaoPrincipal in ['Goleiro', 'Zagueiro', 'Lateral', 'Meio-campo', 'Atacante', 'Linha'] &&
+        data.previsaoMes in ['junho_2027', 'julho_2027', 'ambos'] &&
+        data.status in ['confirmado', 'inscrito', 'lista_espera', 'desistiu'] &&
+        (!('observacao' in data) || (data.observacao is string && data.observacao.size() <= 200)) &&
+        data.criadoEm is string && data.criadoEm.size() <= 64 &&
+        data.atualizadoEm is string && data.atualizadoEm.size() <= 64;
+    }
+
     // =========================================================================
     // Match Rules
     // =========================================================================
@@ -319,27 +376,45 @@ service cloud.firestore {
       allow get: if true;
     }
 
+    // Configuração secreta do PIN da Diretoria (nunca legível/gravável por clientes)
+    match /config_seguranca/{docId} {
+      allow read, write: if false;
+    }
+
+    // Sessões autenticadas por PIN da Diretoria (validação direta contra config_seguranca/diretoria)
+    match /diretoria_sessoes/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isSignedIn() &&
+        isValidId(uid) &&
+        request.auth.uid == uid &&
+        isValidDiretoriaSessao(incoming()) &&
+        exists(/databases/$(database)/documents/config_seguranca/diretoria) &&
+        incoming().chave == get(/databases/$(database)/documents/config_seguranca/diretoria).data.chave;
+      allow delete: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+    }
+
     // Public sports state (live matches, sumulas, standings, teams, calendar, champions)
     match /clube_publico/{docId} {
       allow get: if isValidId(docId);
       allow list: if true;
-      allow create: if isValidId(docId) && docId == 'main' && isValidClubDocument(incoming());
-      allow update: if isValidId(docId) && docId == 'main' && isValidClubDocument(incoming());
-      allow delete: if isValidId(docId) && isDirecao();
+      allow create: if isValidId(docId) && docId == 'main' && isValidClubDocument(incoming()) && isDirecaoAutorizada();
+      allow update: if isValidId(docId) && docId == 'main' && isValidClubDocument(incoming()) && isDirecaoAutorizada();
+      allow delete: if isValidId(docId) && isDirecaoAutorizada();
     }
 
-    // Private PII & detailed financial ledger (synced by Diretoria PIN)
+    // Private PII & detailed financial ledger (restrito à Diretoria autorizada)
     match /clube_privado/{docId} {
-      allow get: if isValidId(docId) && docId == 'finance';
-      allow list: if isDirecao();
-      allow create: if isValidId(docId) && docId == 'finance' && isValidPrivateFinance(incoming());
-      allow update: if isValidId(docId) && docId == 'finance' && isValidPrivateFinance(incoming());
-      allow delete: if isValidId(docId) && isDirecao();
+      allow get: if isValidId(docId) && docId == 'finance' && isDirecaoAutorizada();
+      allow list: if isDirecaoAutorizada();
+      allow create: if isValidId(docId) && docId == 'finance' && isValidPrivateFinance(incoming()) && isDirecaoAutorizada();
+      allow update: if isValidId(docId) && docId == 'finance' && isValidPrivateFinance(incoming()) && isDirecaoAutorizada();
+      allow delete: if isValidId(docId) && isDirecaoAutorizada();
     }
 
     // Direção administrators registry
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isDirecao();
+      allow get: if isValidId(uid) && (isDirecao() || (isVerifiedUser() && request.auth.uid == uid));
       allow list: if isDirecao();
       allow create: if isValidId(uid) && isValidAdminRecord(incoming()) && isDirecao() && incoming().uid == uid;
       allow update: if isValidId(uid) && isValidAdminRecord(incoming()) && isDirecao() && incoming().uid == existing().uid;
@@ -354,7 +429,7 @@ service cloud.firestore {
       allow update: if isValidId(presencaId) && isValidPresenca(incoming()) &&
         incoming().id == existing().id &&
         incoming().diff(existing()).affectedKeys().hasOnly(['resposta', 'atualizadoEm']);
-      allow delete: if isValidId(presencaId) && isDirecao();
+      allow delete: if isValidId(presencaId) && isDirecaoAutorizada();
     }
 
     // Man of the Match voting (per-match, schema-validated create)
@@ -362,43 +437,43 @@ service cloud.firestore {
       allow get: if isValidId(votoId);
       allow list: if true;
       allow create: if isValidId(votoId) && isValidVotoCraque(incoming()) && incoming().id == votoId;
-      allow update: if isValidId(votoId) && isValidVotoCraque(incoming()) && isDirecao();
-      allow delete: if isValidId(votoId) && isDirecao();
+      allow update: if isValidId(votoId) && isValidVotoCraque(incoming()) && isDirecaoAutorizada();
+      allow delete: if isValidId(votoId) && isDirecaoAutorizada();
     }
 
-    // Monthly participation & payment status (synced by Diretoria PIN)
+    // Monthly participation & payment status (restrito à Diretoria autorizada)
     match /participacoes_mensais/{partId} {
-      allow get: if isValidId(partId);
-      allow list: if true;
-      allow create: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && incoming().id == partId;
-      allow update: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && incoming().id == existing().id;
-      allow delete: if isValidId(partId) && existing().id == partId;
+      allow get: if isValidId(partId) && isDirecaoAutorizada();
+      allow list: if isDirecaoAutorizada();
+      allow create: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && incoming().id == partId && isDirecaoAutorizada();
+      allow update: if isValidId(partId) && isValidParticipacaoMensal(incoming()) && incoming().id == existing().id && isDirecaoAutorizada();
+      allow delete: if isValidId(partId) && isDirecaoAutorizada();
     }
 
     // Financeiro configuration (initial balance, categories & transparency switches)
     match /financeiro_config/{docId} {
-      allow get: if isValidId(docId) && docId == 'main';
-      allow list: if isDirecao();
-      allow create: if isValidId(docId) && docId == 'main' && isValidFinanceiroConfig(incoming());
-      allow update: if isValidId(docId) && docId == 'main' && isValidFinanceiroConfig(incoming());
-      allow delete: if isValidId(docId) && isDirecao();
+      allow get: if isValidId(docId) && docId == 'main' && isDirecaoAutorizada();
+      allow list: if isDirecaoAutorizada();
+      allow create: if isValidId(docId) && docId == 'main' && isValidFinanceiroConfig(incoming()) && isDirecaoAutorizada();
+      allow update: if isValidId(docId) && docId == 'main' && isValidFinanceiroConfig(incoming()) && isDirecaoAutorizada();
+      allow delete: if isValidId(docId) && isDirecaoAutorizada();
     }
 
-    // Financeiro cash-basis movements (append/reverse audit log; delete only via full reset)
+    // Financeiro cash-basis movements (restrito à Diretoria autorizada)
     match /financeiro_movimentos/{movId} {
-      allow get: if isValidId(movId);
-      allow list: if true;
-      allow create: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && incoming().id == movId;
-      allow update: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && incoming().id == existing().id;
-      allow delete: if isValidId(movId) && existing().id == movId;
+      allow get: if isValidId(movId) && isDirecaoAutorizada();
+      allow list: if isDirecaoAutorizada();
+      allow create: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && incoming().id == movId && isDirecaoAutorizada();
+      allow update: if isValidId(movId) && isValidFinanceiroMovimento(incoming()) && incoming().id == existing().id && isDirecaoAutorizada();
+      allow delete: if isValidId(movId) && isDirecaoAutorizada();
     }
 
     // Memorial Vinícius "Bolt" Moreira
     match /memorial/{docId} {
       allow get: if isValidId(docId);
       allow list: if true;
-      allow create: if isValidId(docId) && docId == 'bolt' && isValidMemorial(incoming());
-      allow update: if isValidId(docId) && docId == 'bolt' && isValidMemorial(incoming());
+      allow create: if isValidId(docId) && docId == 'bolt' && isValidMemorial(incoming()) && isDirecaoAutorizada();
+      allow update: if isValidId(docId) && docId == 'bolt' && isValidMemorial(incoming()) && isDirecaoAutorizada();
       allow delete: if false;
     }
 
@@ -407,26 +482,26 @@ service cloud.firestore {
       allow get: if isValidId(msgId);
       allow list: if true;
       allow create: if isValidId(msgId) && isValidMemorialHomenagem(incoming()) && incoming().id == msgId;
-      allow update: if isValidId(msgId) && isValidMemorialHomenagem(incoming()) && incoming().id == existing().id;
-      allow delete: if isValidId(msgId) && existing().id == msgId;
+      allow update: if isValidId(msgId) && isValidMemorialHomenagem(incoming()) && incoming().id == existing().id && isDirecaoAutorizada();
+      allow delete: if isValidId(msgId) && isDirecaoAutorizada();
     }
 
     // Registro legado de eleitores (acesso restrito à Direção)
     match /eleitores_votacao/{eleitorDocId} {
-      allow get: if isValidId(eleitorDocId) && isDirecao();
-      allow list: if isDirecao();
-      allow create: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecao();
-      allow update: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecao();
-      allow delete: if isValidId(eleitorDocId) && isDirecao();
+      allow get: if isValidId(eleitorDocId) && isDirecaoAutorizada();
+      allow list: if isDirecaoAutorizada();
+      allow create: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecaoAutorizada();
+      allow update: if isValidId(eleitorDocId) && isValidEleitorVotacao(incoming()) && isDirecaoAutorizada();
+      allow delete: if isValidId(eleitorDocId) && isDirecaoAutorizada();
     }
 
     // Histórico de anulações de voto e configurações privadas da votação
     match /votacao_privada/{docId} {
-      allow get: if isValidId(docId) && docId == 'main';
-      allow list: if isDirecao();
-      allow create: if isValidId(docId) && docId == 'main' && isValidVotacaoPrivada(incoming());
-      allow update: if isValidId(docId) && docId == 'main' && isValidVotacaoPrivada(incoming());
-      allow delete: if isValidId(docId) && isDirecao();
+      allow get: if isValidId(docId) && docId == 'main' && isDirecaoAutorizada();
+      allow list: if isDirecaoAutorizada();
+      allow create: if isValidId(docId) && docId == 'main' && isValidVotacaoPrivada(incoming()) && isDirecaoAutorizada();
+      allow update: if isValidId(docId) && docId == 'main' && isValidVotacaoPrivada(incoming()) && isDirecaoAutorizada();
+      allow delete: if isValidId(docId) && isDirecaoAutorizada();
     }
 
     // Caminho único e padronizado por rodada: votacoes_rodada/{rodadaId}/votos/{votoId}
@@ -435,7 +510,7 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isValidId(rodadaId) && isValidRodadaVotacaoDoc(incoming()) &&
         incoming().rodadaId == rodadaId;
-      allow delete: if isValidId(rodadaId) && isDirecao();
+      allow delete: if isValidId(rodadaId) && isDirecaoAutorizada();
 
       match /votos/{votoId} {
         allow get: if isValidId(rodadaId) && isValidId(votoId);
@@ -445,9 +520,7 @@ service cloud.firestore {
           incoming().id == votoId &&
           incoming().rodadaId == rodadaId;
         allow update: if false;
-        allow delete: if isValidId(rodadaId) && isValidId(votoId) &&
-          existing().rodadaId == rodadaId &&
-          existing().id == votoId;
+        allow delete: if isValidId(rodadaId) && isValidId(votoId) && isDirecaoAutorizada();
       }
     }
 
@@ -456,10 +529,34 @@ service cloud.firestore {
       allow get: if isValidId(votoId);
       allow list: if true;
       allow create: if isValidId(votoId) && isValidVotoSelecao(incoming()) && incoming().id == votoId;
-      allow update: if isValidId(votoId) && isValidVotoSelecao(incoming()) &&
+      allow update: if false;
+      allow delete: if isValidId(votoId) && isDirecaoAutorizada();
+    }
+
+    // Votação de Capitães (somente associados oficiais ativos)
+    match /eleicao_capitaes_votos/{votoId} {
+      allow get: if isValidId(votoId);
+      allow list: if true;
+      allow create: if isValidId(votoId) &&
+        isValidVotoEleicaoCapitao(incoming()) &&
+        incoming().id == votoId;
+      allow update: if false;
+      allow delete: if isValidId(votoId) && isDirecaoAutorizada();
+    }
+
+    // Inscrição para Próximos Campeonatos (Junho / Julho de 2027)
+    match /inscricoes_campeonato_2027/{inscId} {
+      allow get: if isValidId(inscId);
+      allow list: if true;
+      allow create: if isValidId(inscId) &&
+        isValidInscricao2027(incoming()) &&
+        incoming().id == inscId;
+      allow update: if isValidId(inscId) &&
+        isValidInscricao2027(incoming()) &&
         incoming().id == existing().id &&
-        incoming().eleitorId == existing().eleitorId;
-      allow delete: if isValidId(votoId) && existing().id == votoId;
+        incoming().edicaoKey == existing().edicaoKey &&
+        incoming().associadoId == existing().associadoId;
+      allow delete: if isValidId(inscId) && isDirecaoAutorizada();
     }
   }
 }

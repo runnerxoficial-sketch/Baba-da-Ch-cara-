@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { FIREBASE_CONSOLE_GUIDE } from '../firebase';
 import { ClubStoreState, NivelAcesso } from '../types/club';
+import { APP_BUILD_VERSION_LABEL, formatTimeHHMM } from '../utils/rosterRepair';
 
 interface MaisMenuModalProps {
   open: boolean;
@@ -31,6 +32,8 @@ interface MaisMenuModalProps {
   onOpenDiagnostico?: () => void;
   onTriggerPWAInstall: () => Promise<void>;
   pwaInstalled: boolean;
+  lastServerUpdatedIso?: string | null;
+  onRefreshPublicState?: () => Promise<{ ok: boolean; message: string }>;
 }
 
 export function MaisMenuModal({
@@ -49,9 +52,12 @@ export function MaisMenuModal({
   onOpenDiagnostico,
   onTriggerPWAInstall,
   pwaInstalled,
+  lastServerUpdatedIso,
+  onRefreshPublicState,
 }: MaisMenuModalProps) {
   const [feedback, setFeedback] = useState('');
   const [showFirebaseGuide, setShowFirebaseGuide] = useState(false);
+  const [refreshingServer, setRefreshingServer] = useState(false);
 
   if (!open) return null;
 
@@ -115,6 +121,36 @@ export function MaisMenuModal({
         </div>
 
         <div className="p-5 space-y-2.5">
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 flex items-center justify-between gap-2 text-[11px]">
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-bold text-slate-800 dark:text-slate-100">
+                Dados do servidor de {formatTimeHHMM(lastServerUpdatedIso)}
+              </p>
+              <p className="text-slate-500 dark:text-slate-400">
+                Versão do app: <span className="font-mono">{APP_BUILD_VERSION_LABEL}</span>
+              </p>
+            </div>
+            {onRefreshPublicState && (
+              <button
+                type="button"
+                disabled={refreshingServer}
+                onClick={async () => {
+                  setRefreshingServer(true);
+                  try {
+                    const res = await onRefreshPublicState();
+                    setFeedback(res.message);
+                  } finally {
+                    setRefreshingServer(false);
+                  }
+                }}
+                className="min-h-[34px] px-3 py-1.5 rounded-xl bg-[#A3E635]/20 hover:bg-[#A3E635]/30 border border-[#A3E635]/50 text-[#65A30D] dark:text-[#A3E635] text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingServer ? 'animate-spin' : ''}`} />
+                <span>{refreshingServer ? 'Atualizando…' : 'Atualizar agora'}</span>
+              </button>
+            )}
+          </div>
+
           {feedback && (
             <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-800 dark:text-[#A3E635]">
               {feedback}

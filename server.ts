@@ -71,6 +71,17 @@ function htmlToReadableText(html: string): string {
 const EXTRACTION_SCHEMA = {
   type: Type.OBJECT,
   properties: {
+    torneio: {
+      type: Type.OBJECT,
+      properties: {
+        nome: { type: Type.STRING },
+        ano: { type: Type.INTEGER, nullable: true },
+        campeao: { type: Type.STRING },
+        vice: { type: Type.STRING },
+        artilheiro: { type: Type.STRING },
+        placarFinal: { type: Type.STRING },
+      },
+    },
     jogos: {
       type: Type.ARRAY,
       items: {
@@ -147,9 +158,11 @@ const EXTRACTION_SCHEMA = {
   },
 };
 
-const EXTRACTION_SYSTEM_INSTRUCTION = `Você é um extrator estruturado de dados esportivos do site Copa Fácil para um campeonato de futebol amador.
-Analise o texto e/ou prints fornecidos e retorne APENAS JSON válido seguindo exatamente o schema solicitado.
+const EXTRACTION_SYSTEM_INSTRUCTION = `Você é um extrator estruturado de dados esportivos do site Copa Fácil para o campeonato amador Baba da Chácara.
+Analise o texto e/ou prints/PDFs fornecidos e retorne APENAS JSON válido seguindo exatamente o schema solicitado.
 Regras:
+- Todos os jogos são disputados no mesmo campo (não há mando de campo). Use "timeMandante" para a 1ª equipe listada no confronto (Time A) e "timeVisitante" para a 2ª equipe listada (Time B), com seus respectivos placares em "placarMandante" e "placarVisitante".
+- Em "torneio": caso o print ou texto mostre título do torneio, ano, campeão, vice, artilheiro geral ou placar da final, preencha os campos correspondentes.
 - Em "jogos": fase deve ser "turno", "returno" ou "final". status deve ser "finalizado", "agendado", "em_andamento" ou "adiado". Se o placar ainda não aconteceu, deixe placarMandante e placarVisitante como null e status "agendado". Se houver placar numérico, status "finalizado".
 - Em "classificacao": extraia pontos, jogos, vitorias, empates, derrotas, golsPro, golsContra.
 - Em "artilharia": extraia jogador, time (ou vazio se não informado) e gols.
@@ -164,7 +177,7 @@ async function extractWithGemini(params: {
   const ai = getGeminiClient();
   if (!ai) {
     throw new Error(
-      'Chave GEMINI_API_KEY não configurada no servidor. Configure em Settings > Secrets para usar a extração inteligente.'
+      'Chave GEMINI_API_KEY não configurada no servidor. Use a extração instantânea de Texto/Tabela ou JSON/CSV, ou configure GEMINI_API_KEY em Settings > Secrets para leitura de imagens.'
     );
   }
 
@@ -185,8 +198,8 @@ async function extractWithGemini(params: {
 
   const promptText =
     params.text && params.text.trim().length > 0
-      ? `Extraia jogos, rodadas, classificação, artilharia, cartões e penalidades do conteúdo e arquivos anexados abaixo:\n\n${params.text.slice(0, 60000)}`
-      : 'Extraia jogos, rodadas, classificação, artilharia, cartões e penalidades dos arquivos (imagens e/ou PDFs) anexados do Copa Fácil.';
+      ? `Extraia resumo do torneio, jogos, rodadas, classificação, artilharia, cartões e penalidades do conteúdo e arquivos anexados abaixo:\n\n${params.text.slice(0, 60000)}`
+      : 'Extraia resumo do torneio, jogos, rodadas, classificação, artilharia, cartões e penalidades dos arquivos (imagens e/ou PDFs) anexados do Copa Fácil.';
 
   parts.push({ text: promptText });
 
@@ -204,6 +217,10 @@ async function extractWithGemini(params: {
   const parsed = JSON.parse(rawJson) as Record<string, unknown>;
 
   return {
+    torneio:
+      parsed.torneio && typeof parsed.torneio === 'object'
+        ? (parsed.torneio as Record<string, unknown>)
+        : undefined,
     jogos: Array.isArray(parsed.jogos) ? parsed.jogos : [],
     classificacao: Array.isArray(parsed.classificacao) ? parsed.classificacao : [],
     artilharia: Array.isArray(parsed.artilharia) ? parsed.artilharia : [],

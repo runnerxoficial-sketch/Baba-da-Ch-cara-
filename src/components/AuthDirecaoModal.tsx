@@ -17,6 +17,7 @@ import {
   FIREBASE_CONSOLE_GUIDE,
   logoutFirebase,
 } from '../firebase';
+import { encerrarSessaoDiretoriaPinFirebase } from '../services/firestoreSync';
 import { Associado, FinanceiroConfig, NivelAcesso } from '../types/club';
 import { hashSenhaCelular, SENHA_PADRAO_UNICA } from '../utils/phoneAuth';
 
@@ -100,6 +101,7 @@ export function AuthDirecaoModal({
 
   const handleLogout = async () => {
     try {
+      await encerrarSessaoDiretoriaPinFirebase();
       if (firebaseUser) await logoutFirebase();
     } catch {
       // ignore
@@ -321,11 +323,11 @@ export function AuthDirecaoModal({
                 </span>
                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#65A30D] dark:text-[#A3E635]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Ativo sem login Google
+                  Sessão PIN verificada no Firestore
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                Alterações em Súmulas, Tabela Oficial, Comissão Disciplinar e Financeiro são gravadas diretamente no Firestore e sincronizadas em tempo real para todos os aparelhos.
+                Alterações em Súmulas, Tabela Oficial, Comissão Disciplinar e Financeiro são validadas pelo PIN em <code>config_seguranca/diretoria</code> e sincronizadas em tempo real com mesclagem automática.
               </p>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
                 Projeto: <code>{FIREBASE_CONSOLE_GUIDE.projectId}</code>

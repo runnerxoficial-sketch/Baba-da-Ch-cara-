@@ -1,21 +1,27 @@
-import { ChangeEvent, useMemo, useState } from 'react';
+import { ChangeEvent, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
+  ClipboardPaste,
+  FileSpreadsheet,
   FileText,
+  History,
   ImagePlus,
   Link2,
   Loader2,
   Plus,
+  Sparkles,
   Trash2,
+  Trophy,
   Undo2,
   Upload,
   X,
 } from 'lucide-react';
+import { PublicPublishResult } from '../services/firestoreSync';
 import {
   Associado,
+  CampeaoHistorico,
   ClassificacaoImportadaItem,
   ClubStoreState,
   Jogo,
@@ -24,6 +30,13 @@ import {
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
+import {
+  ParsedCopaFacilBundle,
+  parseCopaFacilJsonOrCsv,
+  parseCopaFacilText,
+  resolveTeamDisplayName,
+} from '../utils/copaFacilParser';
+import { chaveCanonicaJogo } from '../utils/tournamentEngine';
 
 interface ImportarCopaFacilModalProps {
   open: boolean;
@@ -31,12 +44,14 @@ interface ImportarCopaFacilModalProps {
   nivelAcesso: NivelAcesso;
   store: ClubStoreState;
   hasBackup: boolean;
-  onApplyImport: (nextStore: ClubStoreState) => void;
+  initialTargetId?: string;
+  onApplyImport: (nextStore: ClubStoreState) => Promise<PublicPublishResult> | void;
   onUndoImport: () => void;
 }
 
 type ImportCategory = 'jogos' | 'classificacao' | 'artilharia' | 'cartoes' | 'penalidades';
 type MergeMode = 'substituir' | 'mesclar';
+type InputMethodTab = 'files' | 'text' | 'json' | 'link';
 
 interface DraftJogo {
   uid: string;
@@ -70,7 +85,7 @@ interface DraftArtilharia {
   uid: string;
   rawJogador: string;
   rawTime: string;
-  associadoId: string; // '__new__' para criar novo associado
+  associadoId: string;
   novoNome: string;
   timeId: string;
   gols: number;
@@ -104,6 +119,14 @@ interface ExtractedApiResponse {
   message?: string;
   fetchedUrl?: string;
   data?: {
+    torneio?: {
+      nome?: string;
+      ano?: number | null;
+      campeao?: string;
+      vice?: string;
+      artilheiro?: string;
+      placarFinal?: string;
+    };
     jogos?: Array<{
       rodada?: number;
       fase?: string;
@@ -136,6 +159,51 @@ interface ExtractedApiResponse {
   };
 }
 
+interface AttachedCopaFacilFile {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  dataBase64: string;
+  previewUrl: string;
+  isPdf: boolean;
+}
+
+const MAX_COPAFACIL_FILES = 8;
+const MAX_COPAFACIL_FILE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_COPAFACIL_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+]);
+
+const SAMPLE_JSON_TEMPLATE = JSON.stringify(
+  {
+    torneio: {
+      nome: '2ª Copa Vinícius Moreira',
+      ano: 2026,
+      campeao: 'Brasil',
+      vice: 'Argentina',
+      artilheiro: 'Felipe (4 gols)',
+      placarFinal: 'Brasil 2 x 1 Argentina',
+    },
+    classificacao: [
+      { time: 'Boca Juniors', pontos: 10, jogos: 4, vitorias: 3, empates: 1, derrotas: 0, golsPro: 8, golsContra: 3 },
+      { time: 'River Plate', pontos: 7, jogos: 4, vitorias: 2, empates: 1, derrotas: 1, golsPro: 6, golsContra: 4 },
+    ],
+    jogos: [
+      { rodada: 1, fase: 'turno', timeA: 'Peñarol', placarA: 1, placarB: 2, timeB: 'River Plate' },
+      { rodada: 1, fase: 'turno', timeA: 'Boca Juniors', placarA: 1, placarB: 0, timeB: 'Independiente del Valle' },
+    ],
+    artilharia: [
+      { jogador: 'Felipe', time: 'Boca Juniors', gols: 3 },
+    ],
+  },
+  null,
+  2
+);
+
 function normStr(v: string): string {
   return (v || '')
     .toLowerCase()
@@ -147,7 +215,8 @@ function normStr(v: string): string {
 }
 
 function matchTimeId(rawName: string, times: TimeCampeonato[]): string {
-  const n = normStr(rawName);
+  const resolved = resolveTeamDisplayName(rawName);
+  const n = normStr(resolved);
   if (!n) return '';
   for (const t of times) {
     const tn = normStr(t.nomeTime);
@@ -205,25 +274,6 @@ function normalizeDateToIso(rawDate: string, rodada: number): string | undefined
   return undefined;
 }
 
-const MAX_COPAFACIL_FILES = 8;
-const MAX_COPAFACIL_FILE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_COPAFACIL_MIMES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'application/pdf',
-]);
-
-interface AttachedCopaFacilFile {
-  id: string;
-  name: string;
-  sizeBytes: number;
-  mimeType: string;
-  dataBase64: string;
-  previewUrl: string;
-  isPdf: boolean;
-}
-
 function formatFileSize(bytes: number): string {
   if (bytes >= 1024 * 1024) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -263,7 +313,7 @@ async function fileToCopaFacilPayload(file: File): Promise<AttachedCopaFacilFile
       const mimeType = (mimeMatch?.[1] || inferredMime).toLowerCase();
       resolve({
         id: `cf-file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: file.name,
+        name: file.name || `print-${Date.now()}.png`,
         sizeBytes: file.size,
         mimeType,
         dataBase64: dataUrl.slice(commaIdx + 1),
@@ -282,21 +332,39 @@ export function ImportarCopaFacilModal({
   nivelAcesso,
   store,
   hasBackup,
+  initialTargetId = 'atual',
   onApplyImport,
   onUndoImport,
 }: ImportarCopaFacilModalProps) {
   const savedLink = store.copaFacilMeta?.link || store.campeonatoAtual.linkCopaFacil || '';
   const ultimaImportacao = store.copaFacilMeta?.ultimaImportacaoEm || null;
 
-  const [showLinkMethod, setShowLinkMethod] = useState(false);
+  const [targetId, setTargetId] = useState<string>(initialTargetId || 'atual');
+  const [inputTab, setInputTab] = useState<InputMethodTab>('files');
   const [linkInput, setLinkInput] = useState(savedLink);
   const [pasteText, setPasteText] = useState('');
+  const [jsonCsvInput, setJsonCsvInput] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<AttachedCopaFacilFile[]>([]);
 
   const [loading, setLoading] = useState(false);
-  const [loadingSource, setLoadingSource] = useState<'files' | 'link' | null>(null);
+  const [loadingSource, setLoadingSource] = useState<'files' | 'text' | 'link' | null>(null);
+  const [savingImport, setSavingImport] = useState(false);
+  const [linkBlocked, setLinkBlocked] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+
+  // Campos editáveis para edição histórica (quando targetId !== 'atual')
+  const [histRotulo, setHistRotulo] = useState('');
+  const [histTema, setHistTema] = useState('');
+  const [histNomeCopa, setHistNomeCopa] = useState('Copa Baba da Chácara');
+  const [histAno, setHistAno] = useState('');
+  const [histSemestre, setHistSemestre] = useState('');
+  const [histCampeao, setHistCampeao] = useState('');
+  const [histVice, setHistVice] = useState('');
+  const [histArtilheiro, setHistArtilheiro] = useState('');
+  const [histPlacarFinal, setHistPlacarFinal] = useState('');
+  const [histParticipantes, setHistParticipantes] = useState('');
+  const [histObservacoes, setHistObservacoes] = useState('');
 
   // Rascunhos editáveis após extração
   const [hasPreview, setHasPreview] = useState(false);
@@ -323,6 +391,100 @@ export function ImportarCopaFacilModal({
     penalidades: 'substituir',
   });
 
+  const isHistoricalTarget = targetId !== 'atual';
+
+  const historicalChoices = useMemo(
+    () => store.campeoesHistoricos.filter((c) => c.id !== 'hist-12'),
+    [store.campeoesHistoricos]
+  );
+
+  const selectedHistRecord = useMemo(
+    () =>
+      isHistoricalTarget && targetId !== '__new_hist__'
+        ? store.campeoesHistoricos.find((c) => c.id === targetId) || null
+        : null,
+    [isHistoricalTarget, targetId, store.campeoesHistoricos]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setTargetId(initialTargetId || 'atual');
+    setErrorMsg('');
+    setStatusMsg('');
+    setLinkBlocked(false);
+  }, [open, initialTargetId]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (targetId === 'atual') return;
+    if (targetId === '__new_hist__') {
+      setHistRotulo('Edição Histórica');
+      setHistTema('');
+      setHistNomeCopa('Copa Baba da Chácara');
+      setHistAno('2026');
+      setHistSemestre('');
+      setHistCampeao('');
+      setHistVice('');
+      setHistArtilheiro('');
+      setHistPlacarFinal('');
+      setHistParticipantes('');
+      setHistObservacoes('');
+      return;
+    }
+    const found = store.campeoesHistoricos.find((c) => c.id === targetId);
+    if (found) {
+      setHistRotulo(found.rotuloEdicao || '');
+      setHistTema(found.temaCampeonato || '');
+      setHistNomeCopa(found.nomeCopa || 'Copa Baba da Chácara');
+      setHistAno(found.ano ? String(found.ano) : '');
+      setHistSemestre(found.semestre ? String(found.semestre) : '');
+      setHistCampeao(found.nomeTimeCampeao === 'A preencher' ? '' : found.nomeTimeCampeao || '');
+      setHistVice(found.nomeVice === 'A preencher' ? '' : found.nomeVice || '');
+      setHistArtilheiro(found.artilheiro === 'A preencher' ? '' : found.artilheiro || '');
+      setHistPlacarFinal(found.placarFinal || '');
+      setHistParticipantes((found.timesParticipantes || []).join(', '));
+      setHistObservacoes(found.observacoes || '');
+      if (found.linkCopaFacil) setLinkInput(found.linkCopaFacil);
+    }
+  }, [open, targetId, store.campeoesHistoricos]);
+
+  // Suporte global a Ctrl+V de imagem enquanto o modal está aberto
+  useEffect(() => {
+    if (!open || nivelAcesso !== 'direcao') return;
+    const handleGlobalPaste = async (e: ClipboardEvent) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imageItem = items.find((it) => it.type.startsWith('image/'));
+      if (!imageItem) return;
+      const file = imageItem.getAsFile();
+      if (!file) return;
+      e.preventDefault();
+      if (attachedFiles.length >= MAX_COPAFACIL_FILES) {
+        setErrorMsg(`Limite de ${MAX_COPAFACIL_FILES} arquivos atingido. Remova um item para colar outro.`);
+        return;
+      }
+      try {
+        const namedFile = new File(
+          [file],
+          file.name && file.name !== 'image.png'
+            ? file.name
+            : `print-copafacil-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}.png`,
+          { type: file.type || 'image/png' }
+        );
+        const payload = await fileToCopaFacilPayload(namedFile);
+        setAttachedFiles((prev) => [...prev, payload].slice(0, MAX_COPAFACIL_FILES));
+        setInputTab('files');
+        setErrorMsg('');
+        setStatusMsg('Print colado da área de transferência (Ctrl+V)! Clique em "Extrair Dados com IA".');
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Não foi possível carregar a imagem colada.'
+        );
+      }
+    };
+    window.addEventListener('paste', handleGlobalPaste);
+    return () => window.removeEventListener('paste', handleGlobalPaste);
+  }, [open, nivelAcesso, attachedFiles.length]);
+
   const totalPreviewCount =
     draftJogos.length +
     draftClassificacao.length +
@@ -337,17 +499,25 @@ export function ImportarCopaFacilModal({
 
   if (!open || nivelAcesso !== 'direcao') return null;
 
-  const populatePreviewFromApi = (data: NonNullable<ExtractedApiResponse['data']>) => {
+  const populatePreviewFromData = (
+    data: NonNullable<ExtractedApiResponse['data']> | ParsedCopaFacilBundle
+  ) => {
     const times = store.times;
     const assocList = store.associados;
 
     const jList: DraftJogo[] = (data.jogos || []).map((j, idx) => {
-      const mRaw = j.timeMandante || '';
-      const vRaw = j.timeVisitante || '';
-      const mId = matchTimeId(mRaw, times);
-      const vId = matchTimeId(vRaw, times);
-      const pm = j.placarMandante === null || j.placarMandante === undefined ? '' : String(j.placarMandante);
-      const pv = j.placarVisitante === null || j.placarVisitante === undefined ? '' : String(j.placarVisitante);
+      const mRaw = resolveTeamDisplayName(j.timeMandante || '');
+      const vRaw = resolveTeamDisplayName(j.timeVisitante || '');
+      const mId = isHistoricalTarget ? '' : matchTimeId(mRaw, times);
+      const vId = isHistoricalTarget ? '' : matchTimeId(vRaw, times);
+      const pm =
+        j.placarMandante === null || j.placarMandante === undefined
+          ? ''
+          : String(j.placarMandante);
+      const pv =
+        j.placarVisitante === null || j.placarVisitante === undefined
+          ? ''
+          : String(j.placarVisitante);
       const faseRaw = normStr(j.fase || '');
       const fase: DraftJogo['fase'] = faseRaw.includes('final')
         ? 'final'
@@ -380,62 +550,108 @@ export function ImportarCopaFacilModal({
       };
     });
 
-    const cList: DraftClassificacao[] = (data.classificacao || []).map((c, idx) => ({
-      uid: `dc-${idx}-${Date.now()}`,
-      rawTime: c.time || '',
-      timeId: matchTimeId(c.time || '', times),
-      pontos: Number(c.pontos) || 0,
-      jogos: Number(c.jogos) || 0,
-      vitorias: Number(c.vitorias) || 0,
-      empates: Number(c.empates) || 0,
-      derrotas: Number(c.derrotas) || 0,
-      golsPro: Number(c.golsPro) || 0,
-      golsContra: Number(c.golsContra) || 0,
-    }));
+    const cList: DraftClassificacao[] = (data.classificacao || []).map((c, idx) => {
+      const rawT = resolveTeamDisplayName(c.time || '');
+      return {
+        uid: `dc-${idx}-${Date.now()}`,
+        rawTime: rawT,
+        timeId: isHistoricalTarget ? '' : matchTimeId(rawT, times),
+        pontos: Number(c.pontos) || 0,
+        jogos: Number(c.jogos) || 0,
+        vitorias: Number(c.vitorias) || 0,
+        empates: Number(c.empates) || 0,
+        derrotas: Number(c.derrotas) || 0,
+        golsPro: Number(c.golsPro) || 0,
+        golsContra: Number(c.golsContra) || 0,
+      };
+    });
 
     const aList: DraftArtilharia[] = (data.artilharia || []).map((a, idx) => {
-      const tId = matchTimeId(a.time || '', times);
-      const assocId = matchAssociadoId(a.jogador || '', tId, assocList);
+      const rawT = resolveTeamDisplayName(a.time || '');
+      const tId = isHistoricalTarget ? '' : matchTimeId(rawT, times);
+      const assocId = isHistoricalTarget ? '' : matchAssociadoId(a.jogador || '', tId, assocList);
       return {
         uid: `da-${idx}-${Date.now()}`,
         rawJogador: a.jogador || '',
-        rawTime: a.time || '',
+        rawTime: rawT,
         associadoId: assocId,
         novoNome: a.jogador || '',
-        timeId: tId || assocList.find((x) => x.id === assocId)?.timeId || '',
+        timeId: tId || (!isHistoricalTarget ? assocList.find((x) => x.id === assocId)?.timeId || '' : ''),
         gols: Math.max(0, Number(a.gols) || 0),
       };
     });
 
     const kList: DraftCartao[] = (data.cartoes || []).map((c, idx) => {
-      const tId = matchTimeId(c.time || '', times);
-      const assocId = matchAssociadoId(c.jogador || '', tId, assocList);
+      const rawT = resolveTeamDisplayName(c.time || '');
+      const tId = isHistoricalTarget ? '' : matchTimeId(rawT, times);
+      const assocId = isHistoricalTarget ? '' : matchAssociadoId(c.jogador || '', tId, assocList);
       return {
         uid: `dk-${idx}-${Date.now()}`,
         rawJogador: c.jogador || '',
-        rawTime: c.time || '',
+        rawTime: rawT,
         associadoId: assocId,
         novoNome: c.jogador || '',
-        timeId: tId || assocList.find((x) => x.id === assocId)?.timeId || '',
+        timeId: tId || (!isHistoricalTarget ? assocList.find((x) => x.id === assocId)?.timeId || '' : ''),
         amarelos: Math.max(0, Number(c.amarelos) || 0),
         vermelhos: Math.max(0, Number(c.vermelhos) || 0),
       };
     });
 
     const pList: DraftPenalidade[] = (data.penalidades || []).map((p, idx) => {
-      const tId = matchTimeId(p.time || '', times);
-      const assocId = matchAssociadoId(p.jogador || '', tId, assocList);
+      const rawT = resolveTeamDisplayName(p.time || '');
+      const tId = isHistoricalTarget ? '' : matchTimeId(rawT, times);
+      const assocId = isHistoricalTarget ? '' : matchAssociadoId(p.jogador || '', tId, assocList);
       return {
         uid: `dp-${idx}-${Date.now()}`,
         rawJogador: p.jogador || '',
-        rawTime: p.time || '',
+        rawTime: rawT,
         associadoId: assocId,
         novoNome: p.jogador || '',
-        timeId: tId || assocList.find((x) => x.id === assocId)?.timeId || '',
+        timeId: tId || (!isHistoricalTarget ? assocList.find((x) => x.id === assocId)?.timeId || '' : ''),
         motivo: p.motivo || 'Penalidade importada do Copa Fácil',
         jogosSuspensao: Math.max(1, Number(p.jogosSuspensao) || 1),
       };
     });
+
+    // Autopopula metadados históricos se detectados
+    if (isHistoricalTarget) {
+      const tInfo = data.torneio;
+      if (tInfo?.nome && !histTema.trim()) {
+        setHistTema(tInfo.nome);
+      }
+      if (tInfo?.ano && !histAno.trim()) {
+        setHistAno(String(tInfo.ano));
+      }
+      if (tInfo?.campeao) {
+        setHistCampeao(tInfo.campeao);
+      } else if (cList.length > 0 && !histCampeao.trim()) {
+        setHistCampeao(cList[0].rawTime);
+      }
+      if (tInfo?.vice) {
+        setHistVice(tInfo.vice);
+      } else if (cList.length > 1 && !histVice.trim()) {
+        setHistVice(cList[1].rawTime);
+      }
+      if (tInfo?.artilheiro) {
+        setHistArtilheiro(tInfo.artilheiro);
+      } else if (aList.length > 0 && !histArtilheiro.trim()) {
+        const top = [...aList].sort((x, y) => y.gols - x.gols)[0];
+        if (top) setHistArtilheiro(`${top.rawJogador} (${top.gols} gols)`);
+      }
+      if (tInfo?.placarFinal) {
+        setHistPlacarFinal(tInfo.placarFinal);
+      } else {
+        const finalJ = jList.find((j) => j.fase === 'final' && j.placarMandante !== '' && j.placarVisitante !== '');
+        if (finalJ) {
+          setHistPlacarFinal(
+            `${finalJ.rawMandante} ${finalJ.placarMandante} × ${finalJ.placarVisitante} ${finalJ.rawVisitante}`
+          );
+        }
+      }
+      if (!histParticipantes.trim() && cList.length > 0) {
+        setHistParticipantes(cList.map((c) => c.rawTime).filter(Boolean).join(', '));
+      }
+    }
 
     setDraftJogos(jList);
     setDraftClassificacao(cList);
@@ -472,6 +688,7 @@ export function ImportarCopaFacilModal({
     }
     setLoading(true);
     setLoadingSource('link');
+    setLinkBlocked(false);
     setErrorMsg('');
     setStatusMsg('');
     try {
@@ -482,17 +699,19 @@ export function ImportarCopaFacilModal({
       });
       const json = (await resp.json()) as ExtractedApiResponse;
       if (!resp.ok || !json.ok || !json.data) {
+        setLinkBlocked(true);
         setErrorMsg(
           json.message ||
-            'Não foi possível ler o link automaticamente. Use prints (PNG/JPG/WEBP) ou PDF no bloco principal acima.'
+            'O Copa Fácil bloqueou a leitura direta do link (página dinâmica). Use "Colar Texto / Tabela" ou "Print / Imagem (Ctrl+V)".'
         );
         return;
       }
-      populatePreviewFromApi(json.data);
-      setStatusMsg('Dados extraídos do link! Confira, ajuste nomes se necessário e confirme.');
+      populatePreviewFromData(json.data);
+      setStatusMsg('Dados extraídos do link! Confira na pré-visualização abaixo antes de salvar.');
     } catch {
+      setLinkBlocked(true);
       setErrorMsg(
-        'Erro de conexão com o servidor ao buscar o link. Use prints ou PDF no bloco principal acima.'
+        'Não foi possível ler o link automaticamente. Use "Colar Texto / Tabela" ou "Print / Imagem (Ctrl+V)" abaixo.'
       );
     } finally {
       setLoading(false);
@@ -531,13 +750,20 @@ export function ImportarCopaFacilModal({
     }
   };
 
-  const handleExtractFilesAndText = async () => {
-    if (!pasteText.trim() && attachedFiles.length === 0) {
-      setErrorMsg('Anexe pelo menos 1 print ou PDF, ou cole o texto do Copa Fácil.');
+  const handleExtractWithAI = async (mode: 'files' | 'text') => {
+    const hasFiles = mode === 'files' && attachedFiles.length > 0;
+    const textBody = pasteText.trim();
+    if (mode === 'files' && !hasFiles && !textBody) {
+      setErrorMsg('Anexe pelo menos 1 print (ou cole com Ctrl+V) ou PDF.');
       return;
     }
+    if (mode === 'text' && !textBody) {
+      setErrorMsg('Cole o texto ou tabela do Copa Fácil primeiro.');
+      return;
+    }
+
     setLoading(true);
-    setLoadingSource('files');
+    setLoadingSource(mode);
     setErrorMsg('');
     setStatusMsg('');
     try {
@@ -545,27 +771,30 @@ export function ImportarCopaFacilModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: pasteText.trim(),
-          files: attachedFiles.map((f) => ({
-            name: f.name,
-            mimeType: f.mimeType,
-            dataBase64: f.dataBase64,
-          })),
+          text: textBody,
+          files:
+            mode === 'files'
+              ? attachedFiles.map((f) => ({
+                  name: f.name,
+                  mimeType: f.mimeType,
+                  dataBase64: f.dataBase64,
+                }))
+              : [],
         }),
       });
       const json = (await resp.json().catch(() => ({ ok: false }))) as ExtractedApiResponse;
       if (!resp.ok || !json.ok || !json.data) {
         setErrorMsg(
           json.message ||
-            'Não foi possível extrair os dados. Verifique se as imagens ou PDF estão nítidos e tente novamente.'
+            'A leitura automática por IA falhou ou não está disponível no momento. Você pode usar "Colar Texto / Tabela" (extração instantânea offline) ou "JSON / CSV".'
         );
         return;
       }
-      populatePreviewFromApi(json.data);
-      setStatusMsg('Leitura concluída! Revise cada aba abaixo antes de salvar no campeonato.');
+      populatePreviewFromData(json.data);
+      setStatusMsg('Leitura por IA concluída! Revise cada aba abaixo antes de confirmar.');
     } catch {
       setErrorMsg(
-        'Falha de conexão ao enviar os arquivos para leitura. Verifique sua internet e tente novamente.'
+        'Falha de conexão com a leitura por IA. Use a aba "Colar Texto / Tabela" (instantânea offline) ou "JSON / CSV".'
       );
     } finally {
       setLoading(false);
@@ -573,7 +802,297 @@ export function ImportarCopaFacilModal({
     }
   };
 
-  const handleConfirmImport = () => {
+  const handleParseTextOffline = () => {
+    const raw = pasteText.trim();
+    if (!raw) {
+      setErrorMsg('Cole o texto da tabela, jogos, placares ou artilharia antes de extrair.');
+      return;
+    }
+    setErrorMsg('');
+    setStatusMsg('');
+    const parsed = parseCopaFacilText(raw);
+    const total =
+      parsed.jogos.length +
+      parsed.classificacao.length +
+      parsed.artilharia.length +
+      parsed.cartoes.length +
+      parsed.penalidades.length;
+    if (total === 0) {
+      setErrorMsg(
+        'Não foi possível identificar jogos ou classificação no formato colado. Tente colar linhas como "Boca Juniors 2 x 1 Peñarol" ou use o botão "Extrair com IA".'
+      );
+      return;
+    }
+    populatePreviewFromData(parsed);
+    setStatusMsg(
+      `Extração instantânea concluída (${total} registro(s))! Confira os dados abaixo antes de salvar.`
+    );
+  };
+
+  const handleUploadJsonCsvFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const content = await file.text();
+      setJsonCsvInput(content);
+      setErrorMsg('');
+      setStatusMsg(`Arquivo "${file.name}" carregado! Clique em "Ler JSON / CSV".`);
+    } catch {
+      setErrorMsg(`Não foi possível ler o arquivo "${file.name}".`);
+    }
+  };
+
+  const handleParseJsonOrCsv = () => {
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const parsed = parseCopaFacilJsonOrCsv(jsonCsvInput);
+      const total =
+        parsed.jogos.length +
+        parsed.classificacao.length +
+        parsed.artilharia.length +
+        parsed.cartoes.length +
+        parsed.penalidades.length;
+      if (total === 0) {
+        setErrorMsg('O JSON/CSV foi lido, mas nenhum jogo, classificação ou artilheiro foi encontrado.');
+        return;
+      }
+      populatePreviewFromData(parsed);
+      setStatusMsg(`JSON/CSV carregado (${total} registro(s))! Confira a pré-visualização abaixo.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Formato JSON/CSV inválido. Confira a estrutura ou use "Inserir Exemplo".'
+      );
+    }
+  };
+
+  const handleAddBlankJogo = () => {
+    const firstId = isHistoricalTarget ? '' : store.times[0]?.id || '';
+    const secondId = isHistoricalTarget ? '' : store.times[1]?.id || '';
+    setDraftJogos((prev) => [
+      ...prev,
+      {
+        uid: `dj-manual-${Date.now()}`,
+        rodada: 1,
+        fase: 'turno',
+        rawMandante: isHistoricalTarget ? 'Time A' : store.times[0]?.nomeTime || '',
+        rawVisitante: isHistoricalTarget ? 'Time B' : store.times[1]?.nomeTime || '',
+        timeMandanteId: firstId,
+        timeVisitanteId: secondId,
+        placarMandante: '',
+        placarVisitante: '',
+        data: '',
+        horario: '16:00',
+        status: 'agendado',
+      },
+    ]);
+    setIncludeCat((prev) => ({ ...prev, jogos: true }));
+    setHasPreview(true);
+  };
+
+  const handleAddBlankClassificacao = () => {
+    setDraftClassificacao((prev) => [
+      ...prev,
+      {
+        uid: `dc-manual-${Date.now()}`,
+        rawTime: isHistoricalTarget ? 'Novo Time' : '',
+        timeId: '',
+        pontos: 0,
+        jogos: 0,
+        vitorias: 0,
+        empates: 0,
+        derrotas: 0,
+        golsPro: 0,
+        golsContra: 0,
+      },
+    ]);
+    setIncludeCat((prev) => ({ ...prev, classificacao: true }));
+    setHasPreview(true);
+  };
+
+  const applyHistPreset = (preset: 'vm2' | 'america' | 'nordeste') => {
+    setTargetId('__new_hist__');
+    if (preset === 'vm2') {
+      setHistRotulo('2ª Copa Vinícius Moreira');
+      setHistTema('2ª Copa Vinícius Moreira');
+      setHistNomeCopa('Copa Vinícius Moreira');
+      setHistAno('2026');
+      setHistSemestre('1');
+    } else if (preset === 'america') {
+      setHistRotulo('Edição Histórica');
+      setHistTema('Copa América');
+      setHistNomeCopa('Copa Baba da Chácara');
+    } else {
+      setHistRotulo('Edição Histórica');
+      setHistTema('Copa do Nordeste');
+      setHistNomeCopa('Copa Baba da Chácara');
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    setErrorMsg('');
+    const nowIso = new Date().toISOString();
+    const cleanSavedLink = linkInput.trim() || savedLink;
+
+    // FLUXO 1: TORNEIO HISTÓRICO (não altera campeonatoAtual nem jogos atuais)
+    if (isHistoricalTarget) {
+      const classificacaoSnapshot =
+        includeCat.classificacao && draftClassificacao.length > 0
+          ? draftClassificacao
+              .map((c, idx) => ({
+                posicao: idx + 1,
+                timeNome: (c.rawTime || '').trim() || `Time ${idx + 1}`,
+                pontos: c.pontos,
+                jogos: c.jogos,
+                vitorias: c.vitorias,
+                empates: c.empates,
+                derrotas: c.derrotas,
+                golsPro: c.golsPro,
+                golsContra: c.golsContra,
+              }))
+              .filter((r) => Boolean(r.timeNome))
+          : selectedHistRecord?.classificacaoSnapshot;
+
+      const jogosSnapshot =
+        includeCat.jogos && draftJogos.length > 0
+          ? draftJogos
+              .map((dj) => ({
+                rodada: dj.rodada,
+                fase: dj.fase,
+                timeA: (dj.rawMandante || '').trim(),
+                timeB: (dj.rawVisitante || '').trim(),
+                placarA: dj.placarMandante !== '' ? Number(dj.placarMandante) : null,
+                placarB: dj.placarVisitante !== '' ? Number(dj.placarVisitante) : null,
+                data: dj.data || undefined,
+              }))
+              .filter((j) => j.timeA && j.timeB)
+          : selectedHistRecord?.jogosSnapshot;
+
+      const artilhariaSnapshot =
+        includeCat.artilharia && draftArtilharia.length > 0
+          ? draftArtilharia
+              .map((a) => ({
+                jogador: (a.novoNome || a.rawJogador || '').trim(),
+                time: (a.rawTime || '').trim() || undefined,
+                gols: a.gols,
+              }))
+              .filter((a) => a.jogador)
+          : selectedHistRecord?.artilhariaSnapshot;
+
+      const participantesList = histParticipantes
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const finalParticipantes =
+        participantesList.length > 0
+          ? participantesList
+          : classificacaoSnapshot && classificacaoSnapshot.length > 0
+          ? classificacaoSnapshot.map((r) => r.timeNome)
+          : selectedHistRecord?.timesParticipantes || [];
+
+      const campeaoFinal =
+        histCampeao.trim() ||
+        classificacaoSnapshot?.[0]?.timeNome ||
+        selectedHistRecord?.nomeTimeCampeao ||
+        'A preencher';
+      const viceFinal =
+        histVice.trim() ||
+        classificacaoSnapshot?.[1]?.timeNome ||
+        selectedHistRecord?.nomeVice ||
+        'A preencher';
+      const artilheiroFinal =
+        histArtilheiro.trim() ||
+        (artilhariaSnapshot && artilhariaSnapshot[0]
+          ? `${artilhariaSnapshot[0].jogador} (${artilhariaSnapshot[0].gols} gols)`
+          : selectedHistRecord?.artilheiro || 'A preencher');
+
+      const semNum: 1 | 2 | null =
+        histSemestre === '1' ? 1 : histSemestre === '2' ? 2 : null;
+      const anoNum = histAno.trim() ? Number(histAno) || null : null;
+
+      let nextCampeoes = [...store.campeoesHistoricos];
+      if (targetId === '__new_hist__') {
+        const newHist: CampeaoHistorico = {
+          id: `hist-cf-${Date.now()}`,
+          numeroEdicao: null,
+          rotuloEdicao: histRotulo.trim() || 'Edição Histórica',
+          semestre: semNum,
+          ano: anoNum,
+          temaCampeonato: histTema.trim() || histRotulo.trim() || 'Torneio Histórico',
+          nomeCopa: histNomeCopa.trim() || 'Copa Baba da Chácara',
+          formato: selectedHistRecord?.formato || 'Importado via Copa Fácil',
+          nomeTimeCampeao: campeaoFinal,
+          nomeVice: viceFinal,
+          artilheiro: artilheiroFinal,
+          placarFinal: histPlacarFinal.trim() || undefined,
+          observacoes:
+            histObservacoes.trim() || 'Dados importados pelo módulo Copa Fácil.',
+          timesParticipantes: finalParticipantes,
+          jogadoresCampeoes: [],
+          elencoDetalhado: [],
+          classificacaoSnapshot,
+          jogosSnapshot,
+          artilhariaSnapshot,
+          linkCopaFacil: cleanSavedLink || undefined,
+          importadoEm: nowIso,
+        };
+        nextCampeoes = [newHist, ...nextCampeoes];
+      } else {
+        nextCampeoes = nextCampeoes.map((item) =>
+          item.id === targetId
+            ? {
+                ...item,
+                rotuloEdicao: histRotulo.trim() || item.rotuloEdicao,
+                temaCampeonato: histTema.trim() || item.temaCampeonato,
+                nomeCopa: histNomeCopa.trim() || item.nomeCopa,
+                ano: anoNum !== null ? anoNum : item.ano,
+                semestre: semNum !== null ? semNum : item.semestre,
+                nomeTimeCampeao: campeaoFinal,
+                nomeVice: viceFinal,
+                artilheiro: artilheiroFinal,
+                placarFinal: histPlacarFinal.trim() || item.placarFinal,
+                observacoes: histObservacoes.trim() || item.observacoes,
+                timesParticipantes: finalParticipantes,
+                classificacaoSnapshot,
+                jogosSnapshot,
+                artilhariaSnapshot,
+                linkCopaFacil: cleanSavedLink || item.linkCopaFacil,
+                importadoEm: nowIso,
+                confirmar: false,
+              }
+            : item
+        );
+      }
+
+      const nextStoreHist: ClubStoreState = {
+        ...store,
+        campeoesHistoricos: nextCampeoes,
+        copaFacilMeta: {
+          link: cleanSavedLink,
+          ultimaImportacaoEm: nowIso,
+        },
+      };
+
+      setSavingImport(true);
+      try {
+        const res = await onApplyImport(nextStoreHist);
+        if (res && !res.ok && !res.queued) {
+          setErrorMsg(res.message || 'Falha ao publicar a edição histórica no Firestore.');
+          return;
+        }
+        setHasPreview(false);
+        setStatusMsg(
+          'Torneio histórico salvo em Galeria de Campeões e sincronizado sem alterar o campeonato atual!'
+        );
+      } finally {
+        setSavingImport(false);
+      }
+      return;
+    }
+
+    // FLUXO 2: CAMPEONATO ATUAL (12º Campeonato)
     const nextAssociados: Associado[] = [...store.associados];
     const createdByKey = new Map<string, string>();
 
@@ -616,99 +1135,147 @@ export function ImportarCopaFacilModal({
 
     // 1. JOGOS
     let nextJogos: Jogo[] = [...store.jogos];
+    let nextSumulas: SumulaJogo[] = [...store.sumulas];
     let nextClassificacaoImportada: ClassificacaoImportadaItem[] | null | undefined =
       store.classificacaoImportada ?? null;
+    const finalizedGameIds = new Set<string>();
 
     if (includeCat.jogos && draftJogos.length > 0) {
       const validDraftJogos = draftJogos.filter((j) => j.timeMandanteId && j.timeVisitanteId);
 
       if (mergeMode.jogos === 'substituir') {
-        const mappedNew: Jogo[] = validDraftJogos.map((dj, idx) => {
-          const existingMatch = store.jogos.find(
-            (ex) =>
-              ex.fase === dj.fase &&
-              ex.rodada === dj.rodada &&
-              ex.timeMandanteId === dj.timeMandanteId &&
-              ex.timeVisitanteId === dj.timeVisitanteId
-          );
-          const pm = dj.placarMandante !== '' ? Number(dj.placarMandante) : null;
-          const pv = dj.placarVisitante !== '' ? Number(dj.placarVisitante) : null;
-          const dataIso = normalizeDateToIso(dj.data, dj.rodada) || existingMatch?.dataIso;
-          return {
-            id: existingMatch?.id || `jogo-cf-${idx + 1}-${Date.now()}`,
-            campeonatoId: store.campeonatoAtual.id,
-            numeroJogo: existingMatch?.numeroJogo ?? idx + 1,
+        const mappedByKey = new Map<string, Jogo>();
+        validDraftJogos.forEach((dj, idx) => {
+          const draftKey = chaveCanonicaJogo({
             fase: dj.fase,
             rodada: dj.rodada,
             timeMandanteId: dj.timeMandanteId,
             timeVisitanteId: dj.timeVisitanteId,
+          });
+          const existingMatch = store.jogos.find(
+            (ex) => chaveCanonicaJogo(ex) === draftKey
+          );
+          const pmRaw = dj.placarMandante !== '' ? Number(dj.placarMandante) : null;
+          const pvRaw = dj.placarVisitante !== '' ? Number(dj.placarVisitante) : null;
+          const swapped = Boolean(
+            existingMatch &&
+              existingMatch.timeMandanteId === dj.timeVisitanteId &&
+              existingMatch.timeVisitanteId === dj.timeMandanteId
+          );
+          const pm = swapped ? pvRaw : pmRaw;
+          const pv = swapped ? pmRaw : pvRaw;
+          const finalStatus = pm !== null && pv !== null ? 'finalizado' : dj.status;
+          const gameId = existingMatch?.id || `jogo-cf-${idx + 1}-${Date.now()}`;
+          if (finalStatus === 'finalizado') finalizedGameIds.add(gameId);
+
+          const dataIso = normalizeDateToIso(dj.data, dj.rodada) || existingMatch?.dataIso;
+          mappedByKey.set(draftKey, {
+            id: gameId,
+            campeonatoId: store.campeonatoAtual.id,
+            numeroJogo: existingMatch?.numeroJogo ?? idx + 1,
+            fase: dj.fase,
+            rodada: dj.rodada,
+            timeMandanteId: existingMatch ? existingMatch.timeMandanteId : dj.timeMandanteId,
+            timeVisitanteId: existingMatch ? existingMatch.timeVisitanteId : dj.timeVisitanteId,
             placarMandante: pm,
             placarVisitante: pv,
             horario: dj.horario || existingMatch?.horario || '16:00',
             dataIso,
             local: existingMatch?.local || store.campeonatoAtual.localPadrao,
             rotuloData: dj.data || existingMatch?.rotuloData || `${dj.rodada}ª Rodada`,
-            status: pm !== null && pv !== null ? 'finalizado' : dj.status,
-          };
+            status: finalStatus,
+          });
         });
+        const mappedNew = Array.from(mappedByKey.values());
         if (mappedNew.length > 0) {
           nextJogos = mappedNew;
-          nextClassificacaoImportada = null;
+          if (!includeCat.classificacao) {
+            nextClassificacaoImportada = null;
+          }
         }
       } else {
-        // Mesclar sem duplicar: atualiza jogos existentes correspondentes ou adiciona se não existir
+        // Mesclar sem duplicar usando chave canônica (Time A / Time B trocados colidem na mesma fase+rodada)
         validDraftJogos.forEach((dj, idx) => {
-          const pm = dj.placarMandante !== '' ? Number(dj.placarMandante) : null;
-          const pv = dj.placarVisitante !== '' ? Number(dj.placarVisitante) : null;
-          const matchIdx = nextJogos.findIndex(
-            (ex) =>
-              ((ex.rodada === dj.rodada && ex.fase === dj.fase) ||
-                dj.fase === 'final') &&
-              ex.timeMandanteId === dj.timeMandanteId &&
-              ex.timeVisitanteId === dj.timeVisitanteId
-          );
-          const fallbackIdx =
-            matchIdx === -1
-              ? nextJogos.findIndex(
-                  (ex) =>
-                    ex.fase === dj.fase &&
-                    ex.timeMandanteId === dj.timeMandanteId &&
-                    ex.timeVisitanteId === dj.timeVisitanteId
-                )
-              : matchIdx;
+          const pmRaw = dj.placarMandante !== '' ? Number(dj.placarMandante) : null;
+          const pvRaw = dj.placarVisitante !== '' ? Number(dj.placarVisitante) : null;
+          const draftKey = chaveCanonicaJogo({
+            fase: dj.fase,
+            rodada: dj.rodada,
+            timeMandanteId: dj.timeMandanteId,
+            timeVisitanteId: dj.timeVisitanteId,
+          });
 
-          if (fallbackIdx !== -1) {
-            const cur = nextJogos[fallbackIdx];
-            nextJogos[fallbackIdx] = {
+          let matchIdx = nextJogos.findIndex((ex) => chaveCanonicaJogo(ex) === draftKey);
+          if (matchIdx === -1) {
+            matchIdx = nextJogos.findIndex(
+              (ex) =>
+                ex.fase === dj.fase &&
+                ((ex.timeMandanteId === dj.timeMandanteId &&
+                  ex.timeVisitanteId === dj.timeVisitanteId) ||
+                  (ex.timeMandanteId === dj.timeVisitanteId &&
+                    ex.timeVisitanteId === dj.timeMandanteId))
+            );
+          }
+
+          if (matchIdx !== -1) {
+            const cur = nextJogos[matchIdx];
+            const swapped =
+              cur.timeMandanteId === dj.timeVisitanteId &&
+              cur.timeVisitanteId === dj.timeMandanteId;
+            const pm = swapped ? pvRaw : pmRaw;
+            const pv = swapped ? pmRaw : pvRaw;
+            const finalStatus = pm !== null && pv !== null ? 'finalizado' : dj.status;
+            if (finalStatus === 'finalizado') finalizedGameIds.add(cur.id);
+            nextJogos[matchIdx] = {
               ...cur,
               placarMandante: pm !== null ? pm : cur.placarMandante,
               placarVisitante: pv !== null ? pv : cur.placarVisitante,
               horario: dj.horario || cur.horario,
               dataIso: normalizeDateToIso(dj.data, dj.rodada) || cur.dataIso,
               rotuloData: dj.data || cur.rotuloData,
-              status: pm !== null && pv !== null ? 'finalizado' : dj.status,
+              status: finalStatus,
             };
           } else {
+            const finalStatus = pmRaw !== null && pvRaw !== null ? 'finalizado' : dj.status;
+            const newId = `jogo-cf-${nextJogos.length + idx + 1}-${Date.now()}`;
+            if (finalStatus === 'finalizado') finalizedGameIds.add(newId);
             nextJogos.push({
-              id: `jogo-cf-${nextJogos.length + idx + 1}-${Date.now()}`,
+              id: newId,
               campeonatoId: store.campeonatoAtual.id,
               numeroJogo: nextJogos.length + 1,
               fase: dj.fase,
               rodada: dj.rodada,
               timeMandanteId: dj.timeMandanteId,
               timeVisitanteId: dj.timeVisitanteId,
-              placarMandante: pm,
-              placarVisitante: pv,
+              placarMandante: pmRaw,
+              placarVisitante: pvRaw,
               horario: dj.horario || '16:00',
               dataIso: normalizeDateToIso(dj.data, dj.rodada),
               local: store.campeonatoAtual.localPadrao,
               rotuloData: dj.data || `${dj.rodada}ª Rodada`,
-              status: pm !== null && pv !== null ? 'finalizado' : dj.status,
+              status: finalStatus,
             });
           }
         });
-        nextClassificacaoImportada = null;
+        if (!includeCat.classificacao) {
+          nextClassificacaoImportada = null;
+        }
       }
+    }
+
+    // Garante que súmulas de jogos finalizados pela importação não fiquem travadas como 'parada: true'
+    if (finalizedGameIds.size > 0) {
+      nextSumulas = nextSumulas.map((s) =>
+        finalizedGameIds.has(s.jogoId)
+          ? {
+              ...s,
+              encerrada: true,
+              parada: false,
+              periodoAtual: 'encerrado',
+              cronometroIniciadoEm: null,
+            }
+          : s
+      );
     }
 
     // 2. CLASSIFICAÇÃO
@@ -747,7 +1314,6 @@ export function ImportarCopaFacilModal({
 
     // 3 & 4. ARTILHARIA E CARTÕES via eventos vinculados à súmula resumo 'cf-import-summary'
     let nextEventos: JogoEvento[] = [...store.eventos];
-    let nextSumulas: SumulaJogo[] = [...store.sumulas];
     let nextGolsLegacy = [...store.gols];
 
     const ensureSummarySumula = () => {
@@ -778,7 +1344,6 @@ export function ImportarCopaFacilModal({
         nextEventos = nextEventos.filter((ev) => !ev.id.startsWith('cf-ev-gol-'));
         nextGolsLegacy = [];
       }
-      const nowIso = new Date().toISOString();
       draftArtilharia.forEach((item, idx) => {
         const pid = ensurePlayer(item.associadoId, item.novoNome, item.timeId);
         if (!pid || item.gols <= 0) return;
@@ -811,7 +1376,6 @@ export function ImportarCopaFacilModal({
       if (mergeMode.cartoes === 'substituir') {
         nextEventos = nextEventos.filter((ev) => !ev.id.startsWith('cf-ev-card-'));
       }
-      const nowIso = new Date().toISOString();
       draftCartoes.forEach((item, idx) => {
         const pid = ensurePlayer(item.associadoId, item.novoNome, item.timeId);
         if (!pid) return;
@@ -879,7 +1443,6 @@ export function ImportarCopaFacilModal({
       });
     }
 
-    const cleanSavedLink = linkInput.trim() || savedLink;
     const nextStore: ClubStoreState = {
       ...store,
       associados: nextAssociados,
@@ -898,13 +1461,26 @@ export function ImportarCopaFacilModal({
       },
       copaFacilMeta: {
         link: cleanSavedLink,
-        ultimaImportacaoEm: new Date().toISOString(),
+        ultimaImportacaoEm: nowIso,
       },
     };
 
-    onApplyImport(nextStore);
-    setHasPreview(false);
-    setStatusMsg('Importação salva! Classificação, tabela, artilharia e disciplina atualizadas.');
+    setSavingImport(true);
+    try {
+      const res = await onApplyImport(nextStore);
+      if (res && !res.ok && !res.queued) {
+        setErrorMsg(res.message || 'Não foi possível salvar e sincronizar no Firestore.');
+        return;
+      }
+      setHasPreview(false);
+      setStatusMsg(
+        res?.queued
+          ? 'Importação salva localmente e na fila para publicar assim que a conexão voltar.'
+          : 'Importação salva e publicada no Firestore! Todos os aparelhos já recebem os dados atualizados.'
+      );
+    } finally {
+      setSavingImport(false);
+    }
   };
 
   const categoryTabs: Array<{ id: ImportCategory; label: string; count: number }> = [
@@ -915,6 +1491,20 @@ export function ImportarCopaFacilModal({
     { id: 'penalidades', label: 'Penalidades', count: draftPenalidades.length },
   ];
 
+  const inputTabs: Array<{ id: InputMethodTab; label: string; icon: typeof ImagePlus }> = [
+    { id: 'files', label: 'Print / Imagem / PDF', icon: ImagePlus },
+    { id: 'text', label: 'Colar Texto / Tabela', icon: ClipboardPaste },
+    { id: 'json', label: 'JSON / CSV', icon: FileSpreadsheet },
+    { id: 'link', label: 'Por Link (URL)', icon: Link2 },
+  ];
+
+  const showReplaceWarning =
+    !isHistoricalTarget &&
+    activeCategory === 'jogos' &&
+    mergeMode.jogos === 'substituir' &&
+    draftJogos.length > 0 &&
+    draftJogos.length < store.jogos.length;
+
   return (
     <div
       className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4"
@@ -924,20 +1514,20 @@ export function ImportarCopaFacilModal({
       <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/70 rounded-t-3xl sm:rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-emerald-900/60 flex items-center justify-between gap-3 shrink-0">
-          <div>
+          <div className="min-w-0">
             <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] text-[10px] font-bold uppercase">
-              Direção · Integração
+              Direção · Integração Copa Fácil
             </span>
-            <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">
-              Importar do Copa Fácil
+            <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white mt-0.5 truncate">
+              Importar Campeonato ou Edição Histórica
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {ultimaImportacao
                 ? `Última importação: ${new Date(ultimaImportacao).toLocaleString('pt-BR')}`
-                : 'Nenhuma importação realizada ainda.'}
+                : 'Escolha o torneio de destino e importe via Print (Ctrl+V), Texto, JSON/CSV ou Link.'}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {hasBackup && (
               <button
                 type="button"
@@ -948,13 +1538,14 @@ export function ImportarCopaFacilModal({
                 className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Undo2 className="w-3.5 h-3.5" />
-                <span>Desfazer importação</span>
+                <span className="hidden sm:inline">Desfazer</span>
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
               className="min-h-[38px] min-w-[38px] rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#112E2B] flex items-center justify-center cursor-pointer"
+              aria-label="Fechar modal"
             >
               <X className="w-5 h-5" />
             </button>
@@ -963,166 +1554,467 @@ export function ImportarCopaFacilModal({
 
         {/* Body */}
         <div className="overflow-y-auto p-5 space-y-5">
-          {/* CAMINHO PRINCIPAL: Importar por print, PDF ou texto */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border-2 border-[#A3E635]/45 space-y-4">
+          {/* 1. SELETOR DE TORNEIO DE DESTINO */}
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h4 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Upload className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-                  <span>Importar por print, PDF ou texto</span>
-                </h4>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Anexe até {MAX_COPAFACIL_FILES} arquivos (prints PNG, JPG, WEBP ou PDF de até 10 MB cada) de jogos, classificação, artilharia, cartões ou penalidades — tudo é lido de uma vez.
-                </p>
+              <div className="flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  Destino da Importação
+                </span>
               </div>
-              <label className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer">
-                <ImagePlus className="w-4 h-4" />
-                <span>Anexar Prints / PDF ({attachedFiles.length}/{MAX_COPAFACIL_FILES})</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,application/pdf"
-                  multiple
-                  onChange={handleFilesUpload}
-                  className="hidden"
-                />
-              </label>
+              <span
+                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full self-start sm:self-center ${
+                  isHistoricalTarget
+                    ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border border-sky-500/30'
+                    : 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
+                }`}
+              >
+                {isHistoricalTarget
+                  ? 'Edição Histórica (preserva o 12º Campeonato Atual)'
+                  : '12º Campeonato Atual (tabela & jogos ao vivo)'}
+              </span>
             </div>
 
-            {attachedFiles.length > 0 && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {attachedFiles.map((file) => (
-                  <div
-                    key={file.id}
-                    className="relative rounded-xl overflow-hidden border border-emerald-800/50 bg-white dark:bg-[#0C2422] flex flex-col"
-                  >
-                    {file.isPdf ? (
-                      <div className="h-24 px-2.5 flex flex-col items-center justify-center text-center bg-slate-100 dark:bg-[#112E2B]/70">
-                        <FileText className="w-7 h-7 text-red-500 mb-1" />
-                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-red-500">
-                          PDF
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="h-24 bg-black">
-                        <img
-                          src={file.previewUrl}
-                          alt={file.name}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                    )}
-                    <div className="px-2 py-1.5 border-t border-slate-200 dark:border-emerald-900/50">
-                      <p className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
-                        {file.name}
-                      </p>
-                      <p className="text-[10px] text-slate-400">{formatFileSize(file.sizeBytes)}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
-                      }
-                      className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/80 hover:bg-red-600 text-white text-xs font-bold flex items-center justify-center cursor-pointer"
-                      aria-label={`Remover ${file.name}`}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
+            <select
+              value={targetId}
+              onChange={(e) => setTargetId(e.target.value)}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs sm:text-sm font-bold text-slate-900 dark:text-white"
+            >
+              <option value="atual">
+                {store.campeonatoAtual.rotuloEdicao} — {store.campeonatoAtual.tema} (Atual)
+              </option>
+              <option value="__new_hist__">
+                + Criar Nova Edição Histórica (Copa América, 2ª Copa Vinícius Moreira, etc.)
+              </option>
+              {historicalChoices.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Histórico: {c.rotuloEdicao} — {c.temaCampeonato}
+                  {c.ano ? ` (${c.ano})` : ''}
+                </option>
+              ))}
+            </select>
+
+            {targetId === '__new_hist__' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Atalhos rápidos:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => applyHistPreset('vm2')}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] font-bold cursor-pointer"
+                >
+                  2ª Copa Vinícius Moreira
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyHistPreset('america')}
+                  className="px-2.5 py-1 rounded-lg bg-slate-200/70 dark:bg-[#112E2B] text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                >
+                  Copa América
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyHistPreset('nordeste')}
+                  className="px-2.5 py-1 rounded-lg bg-slate-200/70 dark:bg-[#112E2B] text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                >
+                  Copa do Nordeste
+                </button>
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                Texto copiado do Copa Fácil (opcional)
-              </label>
-              <textarea
-                rows={4}
-                value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
-                placeholder="Se preferir, cole aqui também o texto copiado de qualquer aba do Copa Fácil..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
-              />
-            </div>
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void handleExtractFilesAndText()}
-              className="w-full min-h-[46px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              {loading && loadingSource === 'files' ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Lendo seus arquivos…</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="w-4 h-4" />
-                  <span>Ler Arquivos e Gerar Pré-visualização</span>
-                </>
-              )}
-            </button>
+            {isHistoricalTarget && (
+              <div className="p-3.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 space-y-2.5 text-xs">
+                <p className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
+                  <span>Resumo da Edição Histórica (salvo em Campeões &amp; RECOPA)</span>
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={histRotulo}
+                    onChange={(e) => setHistRotulo(e.target.value)}
+                    placeholder="Rótulo (ex.: 11ª Edição)"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={histTema}
+                    onChange={(e) => setHistTema(e.target.value)}
+                    placeholder="Tema / Torneio (ex.: Copa América)"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                  <select
+                    value={histNomeCopa}
+                    onChange={(e) => setHistNomeCopa(e.target.value)}
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  >
+                    <option value="Copa Baba da Chácara">Copa Baba da Chácara</option>
+                    <option value="Copa Vinícius Moreira">Copa Vinícius Moreira</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <input
+                    type="number"
+                    value={histAno}
+                    onChange={(e) => setHistAno(e.target.value)}
+                    placeholder="Ano (ex.: 2025)"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                  <select
+                    value={histSemestre}
+                    onChange={(e) => setHistSemestre(e.target.value)}
+                    className="min-h-[36px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  >
+                    <option value="">Semestre...</option>
+                    <option value="1">1º Semestre</option>
+                    <option value="2">2º Semestre</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={histCampeao}
+                    onChange={(e) => setHistCampeao(e.target.value)}
+                    placeholder="Time Campeão"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={histVice}
+                    onChange={(e) => setHistVice(e.target.value)}
+                    placeholder="Vice-campeão"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={histArtilheiro}
+                    onChange={(e) => setHistArtilheiro(e.target.value)}
+                    placeholder="Artilheiro (ex.: Pedro - 6 gols)"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={histPlacarFinal}
+                    onChange={(e) => setHistPlacarFinal(e.target.value)}
+                    placeholder="Placar da Final (opcional)"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={histParticipantes}
+                    onChange={(e) => setHistParticipantes(e.target.value)}
+                    placeholder="Times participantes (vírgula)"
+                    className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={histObservacoes}
+                  onChange={(e) => setHistObservacoes(e.target.value)}
+                  placeholder="Observações da edição (opcional)"
+                  className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white"
+                />
+              </div>
+            )}
           </div>
 
-          {/* CAMINHO SECUNDÁRIO RECOLHIDO: Por link */}
-          <div className="rounded-2xl bg-slate-50 dark:bg-[#071716]/60 border border-slate-200 dark:border-emerald-900/60 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowLinkMethod((prev) => !prev)}
-              className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-[#0C2422] cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Link2 className="w-4 h-4 text-slate-400" />
-                <span>Por link (opção secundária)</span>
-              </span>
-              {showLinkMethod ? (
-                <ChevronUp className="w-4 h-4 text-slate-400" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              )}
-            </button>
+          {/* 2. ABAS DE ENTRADA (4 FORMAS DE IMPORTAR) */}
+          <div className="rounded-2xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#071716]/75 overflow-hidden">
+            <div className="grid grid-cols-2 sm:grid-cols-4 border-b border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#0C2422]">
+              {inputTabs.map((tab) => {
+                const active = inputTab === tab.id;
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setInputTab(tab.id);
+                      setErrorMsg('');
+                    }}
+                    className={`min-h-[44px] px-3 py-2 text-xs font-bold inline-flex items-center justify-center gap-1.5 border-b-2 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#A3E635] bg-white dark:bg-[#071716] text-slate-900 dark:text-[#A3E635]'
+                        : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-            {showLinkMethod && (
-              <div className="px-4 pb-4 pt-1 border-t border-slate-200 dark:border-emerald-900/50 space-y-3">
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-800 dark:text-amber-200">
-                  O Copa Fácil monta as tabelas pelo navegador, então a leitura por link normalmente não funciona. Use prints ou PDF.
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="url"
-                    value={linkInput}
-                    onChange={(e) => setLinkInput(e.target.value)}
-                    placeholder="https://copafacil.com/12campeonatobabadachacara"
-                    className="flex-1 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs font-mono text-slate-900 dark:text-white"
-                  />
+            <div className="p-4 sm:p-5 space-y-4">
+              {/* TAB 1: PRINT / IMAGEM / PDF */}
+              {inputTab === 'files' && (
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h4 className="font-display text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                        <Upload className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                        <span>Prints, Imagens (Ctrl+V) ou PDF do Copa Fácil</span>
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Anexe até {MAX_COPAFACIL_FILES} arquivos (PNG, JPG, WEBP ou PDF, até 10 MB cada) ou cole um print diretamente com <strong>Ctrl+V</strong>.
+                      </p>
+                    </div>
+                    <label className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer">
+                      <ImagePlus className="w-4 h-4" />
+                      <span>Selecionar ({attachedFiles.length}/{MAX_COPAFACIL_FILES})</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,application/pdf"
+                        multiple
+                        onChange={handleFilesUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  {attachedFiles.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {attachedFiles.map((file) => (
+                        <div
+                          key={file.id}
+                          className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-emerald-800/50 bg-slate-50 dark:bg-[#0C2422] flex flex-col"
+                        >
+                          {file.isPdf ? (
+                            <div className="h-24 px-2.5 flex flex-col items-center justify-center text-center bg-slate-100 dark:bg-[#112E2B]/70">
+                              <FileText className="w-7 h-7 text-red-500 mb-1" />
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-red-500">
+                                PDF
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="h-24 bg-black">
+                              <img
+                                src={file.previewUrl}
+                                alt={file.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          )}
+                          <div className="px-2 py-1.5 border-t border-slate-200 dark:border-emerald-900/50">
+                            <p className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                              {file.name}
+                            </p>
+                            <p className="text-[10px] text-slate-400">{formatFileSize(file.sizeBytes)}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
+                            }
+                            className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/80 hover:bg-red-600 text-white text-xs font-bold flex items-center justify-center cursor-pointer"
+                            aria-label={`Remover ${file.name}`}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-6 rounded-xl border border-dashed border-slate-300 dark:border-emerald-800/60 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Nenhum print ou PDF anexado ainda. Tire um print da tabela/jogos no Copa Fácil e pressione <strong>Ctrl+V</strong> aqui, ou clique em <strong>Selecionar</strong>.
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={() => void handleFetchByLink()}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-800 dark:bg-[#112E2B] hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    onClick={() => void handleExtractWithAI('files')}
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {loading && loadingSource === 'link' ? (
+                    {loading && loadingSource === 'files' ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Lendo link…</span>
+                        <span>Lendo imagens / PDF com IA…</span>
                       </>
                     ) : (
                       <>
-                        <Link2 className="w-4 h-4" />
-                        <span>Tentar ler link</span>
+                        <Sparkles className="w-4 h-4" />
+                        <span>Extrair Dados com IA (Prints / PDF)</span>
                       </>
                     )}
                   </button>
                 </div>
-              </div>
-            )}
+              )}
+
+              {/* TAB 2: COLAR TEXTO / TABELA */}
+              {inputTab === 'text' && (
+                <div className="space-y-3">
+                  <div>
+                    <h4 className="font-display text-sm font-extrabold text-slate-900 dark:text-white">
+                      Colar Texto, Placares ou Tabela do Copa Fácil
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Funciona instantaneamente offline! Cole a tabela de classificação, linhas de jogos (<code>Peñarol 1 x 2 River Plate</code>) ou artilharia copiados do site/WhatsApp.
+                    </p>
+                  </div>
+                  <textarea
+                    rows={7}
+                    value={pasteText}
+                    onChange={(e) => setPasteText(e.target.value)}
+                    placeholder={`Exemplo:\n1ª Rodada\nPeñarol 1 x 2 River Plate\nBoca Juniors 1 x 0 Independiente del Valle\n\nClassificação\n1º Boca Juniors   10   4   3   1   0   8   3\n2º River Plate    7   4   2   1   1   6   4`}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#0C2422] text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      onClick={handleParseTextOffline}
+                      className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <ClipboardPaste className="w-4 h-4" />
+                      <span>Extrair Instantaneamente (Texto / Tabela)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void handleExtractWithAI('text')}
+                      className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#112E2B] hover:bg-slate-200 dark:hover:bg-[#163A36] border border-slate-200 dark:border-emerald-800/60 text-slate-800 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {loading && loadingSource === 'text' ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Lendo com IA…</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                          <span>Extrair com IA (Texto complexo)</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: JSON / CSV */}
+              {inputTab === 'json' && (
+                <div className="space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h4 className="font-display text-sm font-extrabold text-slate-900 dark:text-white">
+                        Importar Arquivo ou Texto JSON / CSV
+                      </h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Aceita CSV exportado de jogos ou classificação, ou JSON estruturado com torneios completos.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setJsonCsvInput(SAMPLE_JSON_TEMPLATE)}
+                        className="min-h-[36px] px-3 rounded-xl bg-slate-100 dark:bg-[#112E2B] text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        Inserir Exemplo
+                      </button>
+                      <label className="min-h-[36px] px-3 rounded-xl bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Subir .json/.csv</span>
+                        <input
+                          type="file"
+                          accept=".json,.csv,.txt,application/json,text/csv"
+                          onChange={handleUploadJsonCsvFile}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={7}
+                    value={jsonCsvInput}
+                    onChange={(e) => setJsonCsvInput(e.target.value)}
+                    placeholder="Cole seu JSON ou CSV aqui (ex.: Rodada;Data;TimeA;GolsA;GolsB;TimeB)..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#0C2422] text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleParseJsonOrCsv}
+                    className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>Ler JSON / CSV e Gerar Pré-visualização</span>
+                  </button>
+                </div>
+              )}
+
+              {/* TAB 4: POR LINK (URL) */}
+              {inputTab === 'link' && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-800 dark:text-amber-200">
+                    O Copa Fácil carrega as tabelas dinamicamente no navegador. Se o link direto estiver bloqueado ou retornar vazio, use <strong>Colar Texto / Tabela</strong> ou <strong>Print / Imagem (Ctrl+V)</strong>.
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="url"
+                      value={linkInput}
+                      onChange={(e) => setLinkInput(e.target.value)}
+                      placeholder="https://copafacil.com/12campeonatobabadachacara"
+                      className="flex-1 min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#0C2422] text-xs font-mono text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void handleFetchByLink()}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {loading && loadingSource === 'link' ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Buscando Link…</span>
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="w-4 h-4" />
+                          <span>Buscar Link</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {linkBlocked && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setInputTab('text')}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" />
+                        <span>Usar Colar Texto / Tabela</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInputTab('files')}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-slate-100 dark:bg-[#112E2B] text-slate-800 dark:text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>Usar Print / Imagem (Ctrl+V)</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {errorMsg && (
-            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/50 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/50 text-xs text-amber-800 dark:text-amber-200 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              {inputTab === 'files' && (
+                <button
+                  type="button"
+                  onClick={() => setInputTab('text')}
+                  className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 font-bold hover:bg-amber-500/30 cursor-pointer"
+                >
+                  Ir p/ Texto
+                </button>
+              )}
             </div>
           )}
 
@@ -1139,11 +2031,31 @@ export function ImportarCopaFacilModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                    Pré-visualização Antes de Salvar ({totalPreviewCount} itens encontrados)
+                    Pré-visualização Editável ({totalPreviewCount} itens)
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Campos destacados em âmbar precisam de vínculo manual ou criação de novo jogador.
+                    {isHistoricalTarget
+                      ? 'Edição histórica: times e jogadores são salvos diretamente no histórico sem precisar vincular aos 5 times atuais.'
+                      : 'Confira os times e placares antes de salvar. Campos em âmbar aguardam vínculo com o elenco atual.'}
                   </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleAddBlankJogo}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Jogo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddBlankClassificacao}
+                    className="min-h-[34px] px-2.5 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Classificação</span>
+                  </button>
                 </div>
               </div>
 
@@ -1191,29 +2103,40 @@ export function ImportarCopaFacilModal({
                     }
                     className="w-4 h-4 accent-[#A3E635]"
                   />
-                  <span>Importar esta categoria</span>
+                  <span>Incluir esta categoria ao salvar</span>
                 </label>
 
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Modo:</span>
-                  {(['mesclar', 'substituir'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() =>
-                        setMergeMode((prev) => ({ ...prev, [activeCategory]: m }))
-                      }
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                        mergeMode[activeCategory] === m
-                          ? 'bg-[#A3E635] text-[#071716]'
-                          : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {m === 'substituir' ? 'Substituir tudo' : 'Mesclar sem duplicar'}
-                    </button>
-                  ))}
-                </div>
+                {!isHistoricalTarget && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">Modo:</span>
+                    {(['mesclar', 'substituir'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() =>
+                          setMergeMode((prev) => ({ ...prev, [activeCategory]: m }))
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                          mergeMode[activeCategory] === m
+                            ? 'bg-[#A3E635] text-[#071716]'
+                            : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {m === 'substituir' ? 'Substituir tudo' : 'Mesclar sem duplicar'}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
+
+              {showReplaceWarning && (
+                <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/50 text-[11px] text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <span>
+                    Atenção: &quot;Substituir tudo&quot; deixará apenas os {draftJogos.length} jogo(s) desta lista no campeonato (atualmente existem {store.jogos.length}). Para atualizar só alguns resultados sem apagar outras rodadas, prefira <strong>Mesclar sem duplicar</strong>.
+                  </span>
+                </div>
+              )}
 
               {/* Tabela Editável: JOGOS */}
               {activeCategory === 'jogos' && (
@@ -1224,7 +2147,8 @@ export function ImportarCopaFacilModal({
                     </p>
                   ) : (
                     draftJogos.map((j) => {
-                      const unresolved = !j.timeMandanteId || !j.timeVisitanteId;
+                      const unresolved =
+                        !isHistoricalTarget && (!j.timeMandanteId || !j.timeVisitanteId);
                       return (
                         <div
                           key={j.uid}
@@ -1240,12 +2164,14 @@ export function ImportarCopaFacilModal({
                               <input
                                 type="number"
                                 min={1}
-                                max={10}
+                                max={20}
                                 value={j.rodada}
                                 onChange={(e) =>
                                   setDraftJogos((prev) =>
                                     prev.map((x) =>
-                                      x.uid === j.uid ? { ...x, rodada: Number(e.target.value) || 1 } : x
+                                      x.uid === j.uid
+                                        ? { ...x, rodada: Number(e.target.value) || 1 }
+                                        : x
                                     )
                                   )
                                 }
@@ -1282,28 +2208,46 @@ export function ImportarCopaFacilModal({
 
                           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] items-center gap-2">
                             <div>
-                              <select
-                                value={j.timeMandanteId}
-                                onChange={(e) =>
-                                  setDraftJogos((prev) =>
-                                    prev.map((x) =>
-                                      x.uid === j.uid ? { ...x, timeMandanteId: e.target.value } : x
+                              {isHistoricalTarget ? (
+                                <input
+                                  type="text"
+                                  value={j.rawMandante}
+                                  onChange={(e) =>
+                                    setDraftJogos((prev) =>
+                                      prev.map((x) =>
+                                        x.uid === j.uid ? { ...x, rawMandante: e.target.value } : x
+                                      )
                                     )
-                                  )
-                                }
-                                className={`w-full min-h-[34px] px-2 rounded-lg border bg-slate-50 dark:bg-[#071716] ${
-                                  !j.timeMandanteId
-                                    ? 'border-amber-500 text-amber-600 dark:text-amber-300'
-                                    : 'border-slate-200 dark:border-emerald-900/60'
-                                }`}
-                              >
-                                <option value="">Vincular ({j.rawMandante})...</option>
-                                {store.times.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.nomeTime}
-                                  </option>
-                                ))}
-                              </select>
+                                  }
+                                  placeholder="Time A"
+                                  className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
+                                />
+                              ) : (
+                                <select
+                                  value={j.timeMandanteId}
+                                  onChange={(e) =>
+                                    setDraftJogos((prev) =>
+                                      prev.map((x) =>
+                                        x.uid === j.uid
+                                          ? { ...x, timeMandanteId: e.target.value }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                  className={`w-full min-h-[34px] px-2 rounded-lg border bg-slate-50 dark:bg-[#071716] ${
+                                    !j.timeMandanteId
+                                      ? 'border-amber-500 text-amber-600 dark:text-amber-300'
+                                      : 'border-slate-200 dark:border-emerald-900/60'
+                                  }`}
+                                >
+                                  <option value="">Time A ({j.rawMandante || 'Selecionar'})...</option>
+                                  {store.times.map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.nomeTime}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                             </div>
 
                             <div className="flex items-center justify-center gap-1">
@@ -1314,12 +2258,14 @@ export function ImportarCopaFacilModal({
                                 onChange={(e) =>
                                   setDraftJogos((prev) =>
                                     prev.map((x) =>
-                                      x.uid === j.uid ? { ...x, placarMandante: e.target.value } : x
+                                      x.uid === j.uid
+                                        ? { ...x, placarMandante: e.target.value }
+                                        : x
                                     )
                                   )
                                 }
                                 placeholder="-"
-                                className="w-11 min-h-[34px] px-1 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold"
+                                className="w-11 min-h-[34px] px-1 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold tabular-nums"
                               />
                               <span className="font-bold text-slate-400">×</span>
                               <input
@@ -1329,38 +2275,58 @@ export function ImportarCopaFacilModal({
                                 onChange={(e) =>
                                   setDraftJogos((prev) =>
                                     prev.map((x) =>
-                                      x.uid === j.uid ? { ...x, placarVisitante: e.target.value } : x
+                                      x.uid === j.uid
+                                        ? { ...x, placarVisitante: e.target.value }
+                                        : x
                                     )
                                   )
                                 }
                                 placeholder="-"
-                                className="w-11 min-h-[34px] px-1 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold"
+                                className="w-11 min-h-[34px] px-1 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold tabular-nums"
                               />
                             </div>
 
                             <div>
-                              <select
-                                value={j.timeVisitanteId}
-                                onChange={(e) =>
-                                  setDraftJogos((prev) =>
-                                    prev.map((x) =>
-                                      x.uid === j.uid ? { ...x, timeVisitanteId: e.target.value } : x
+                              {isHistoricalTarget ? (
+                                <input
+                                  type="text"
+                                  value={j.rawVisitante}
+                                  onChange={(e) =>
+                                    setDraftJogos((prev) =>
+                                      prev.map((x) =>
+                                        x.uid === j.uid ? { ...x, rawVisitante: e.target.value } : x
+                                      )
                                     )
-                                  )
-                                }
-                                className={`w-full min-h-[34px] px-2 rounded-lg border bg-slate-50 dark:bg-[#071716] ${
-                                  !j.timeVisitanteId
-                                    ? 'border-amber-500 text-amber-600 dark:text-amber-300'
-                                    : 'border-slate-200 dark:border-emerald-900/60'
-                                }`}
-                              >
-                                <option value="">Vincular ({j.rawVisitante})...</option>
-                                {store.times.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.nomeTime}
-                                  </option>
-                                ))}
-                              </select>
+                                  }
+                                  placeholder="Time B"
+                                  className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
+                                />
+                              ) : (
+                                <select
+                                  value={j.timeVisitanteId}
+                                  onChange={(e) =>
+                                    setDraftJogos((prev) =>
+                                      prev.map((x) =>
+                                        x.uid === j.uid
+                                          ? { ...x, timeVisitanteId: e.target.value }
+                                          : x
+                                      )
+                                    )
+                                  }
+                                  className={`w-full min-h-[34px] px-2 rounded-lg border bg-slate-50 dark:bg-[#071716] ${
+                                    !j.timeVisitanteId
+                                      ? 'border-amber-500 text-amber-600 dark:text-amber-300'
+                                      : 'border-slate-200 dark:border-emerald-900/60'
+                                  }`}
+                                >
+                                  <option value="">Time B ({j.rawVisitante || 'Selecionar'})...</option>
+                                  {store.times.map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.nomeTime}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1381,31 +2347,47 @@ export function ImportarCopaFacilModal({
                     draftClassificacao.map((c) => (
                       <div
                         key={c.uid}
-                        className={`p-3 rounded-xl border text-xs grid grid-cols-2 sm:grid-cols-8 gap-2 items-center ${
-                          !c.timeId
+                        className={`p-3 rounded-xl border text-xs grid grid-cols-2 sm:grid-cols-10 gap-2 items-center ${
+                          !isHistoricalTarget && !c.timeId
                             ? 'bg-amber-500/10 border-amber-400/70'
                             : 'bg-white dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/50'
                         }`}
                       >
                         <div className="col-span-2 sm:col-span-2">
-                          <select
-                            value={c.timeId}
-                            onChange={(e) =>
-                              setDraftClassificacao((prev) =>
-                                prev.map((x) =>
-                                  x.uid === c.uid ? { ...x, timeId: e.target.value } : x
+                          {isHistoricalTarget ? (
+                            <input
+                              type="text"
+                              value={c.rawTime}
+                              onChange={(e) =>
+                                setDraftClassificacao((prev) =>
+                                  prev.map((x) =>
+                                    x.uid === c.uid ? { ...x, rawTime: e.target.value } : x
+                                  )
                                 )
-                              )
-                            }
-                            className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
-                          >
-                            <option value="">Vincular ({c.rawTime})...</option>
-                            {store.times.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.nomeTime}
-                              </option>
-                            ))}
-                          </select>
+                              }
+                              placeholder="Nome do Time"
+                              className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
+                            />
+                          ) : (
+                            <select
+                              value={c.timeId}
+                              onChange={(e) =>
+                                setDraftClassificacao((prev) =>
+                                  prev.map((x) =>
+                                    x.uid === c.uid ? { ...x, timeId: e.target.value } : x
+                                  )
+                                )
+                              }
+                              className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
+                            >
+                              <option value="">Vincular ({c.rawTime})...</option>
+                              {store.times.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.nomeTime}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </div>
                         {(
                           [
@@ -1414,6 +2396,8 @@ export function ImportarCopaFacilModal({
                             ['vitorias', 'V'],
                             ['empates', 'E'],
                             ['derrotas', 'D'],
+                            ['golsPro', 'GP'],
+                            ['golsContra', 'GC'],
                           ] as const
                         ).map(([field, label]) => (
                           <div key={field}>
@@ -1430,7 +2414,7 @@ export function ImportarCopaFacilModal({
                                   )
                                 )
                               }
-                              className="w-full min-h-[30px] px-1.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold"
+                              className="w-full min-h-[30px] px-1 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold tabular-nums"
                             />
                           </div>
                         ))}
@@ -1460,7 +2444,7 @@ export function ImportarCopaFacilModal({
                     </p>
                   ) : (
                     draftArtilharia.map((a) => {
-                      const unresolved = !a.associadoId;
+                      const unresolved = !isHistoricalTarget && !a.associadoId;
                       return (
                         <div
                           key={a.uid}
@@ -1471,26 +2455,7 @@ export function ImportarCopaFacilModal({
                           }`}
                         >
                           <div className="flex-1 space-y-1.5">
-                            <select
-                              value={a.associadoId}
-                              onChange={(e) =>
-                                setDraftArtilharia((prev) =>
-                                  prev.map((x) =>
-                                    x.uid === a.uid ? { ...x, associadoId: e.target.value } : x
-                                  )
-                                )
-                              }
-                              className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
-                            >
-                              <option value="">Não vinculado ({a.rawJogador})...</option>
-                              <option value="__new__">+ Criar novo associado: {a.rawJogador}</option>
-                              {sortedAssociados.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.nome} ({p.apelido})
-                                </option>
-                              ))}
-                            </select>
-                            {a.associadoId === '__new__' && (
+                            {isHistoricalTarget ? (
                               <input
                                 type="text"
                                 value={a.novoNome}
@@ -1501,29 +2466,82 @@ export function ImportarCopaFacilModal({
                                     )
                                   )
                                 }
-                                placeholder="Nome do novo jogador"
-                                className="w-full min-h-[32px] px-2 rounded-lg border border-[#A3E635]/60 bg-slate-50 dark:bg-[#071716]"
+                                placeholder="Nome do jogador"
+                                className="w-full min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
                               />
+                            ) : (
+                              <>
+                                <select
+                                  value={a.associadoId}
+                                  onChange={(e) =>
+                                    setDraftArtilharia((prev) =>
+                                      prev.map((x) =>
+                                        x.uid === a.uid ? { ...x, associadoId: e.target.value } : x
+                                      )
+                                    )
+                                  }
+                                  className="w-full min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
+                                >
+                                  <option value="">Não vinculado ({a.rawJogador})...</option>
+                                  <option value="__new__">+ Criar novo associado: {a.rawJogador}</option>
+                                  {sortedAssociados.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.nome} ({p.apelido})
+                                    </option>
+                                  ))}
+                                </select>
+                                {a.associadoId === '__new__' && (
+                                  <input
+                                    type="text"
+                                    value={a.novoNome}
+                                    onChange={(e) =>
+                                      setDraftArtilharia((prev) =>
+                                        prev.map((x) =>
+                                          x.uid === a.uid ? { ...x, novoNome: e.target.value } : x
+                                        )
+                                      )
+                                    }
+                                    placeholder="Nome do novo jogador"
+                                    className="w-full min-h-[32px] px-2 rounded-lg border border-[#A3E635]/60 bg-slate-50 dark:bg-[#071716]"
+                                  />
+                                )}
+                              </>
                             )}
                           </div>
-                          <select
-                            value={a.timeId}
-                            onChange={(e) =>
-                              setDraftArtilharia((prev) =>
-                                prev.map((x) =>
-                                  x.uid === a.uid ? { ...x, timeId: e.target.value } : x
+                          {isHistoricalTarget ? (
+                            <input
+                              type="text"
+                              value={a.rawTime}
+                              onChange={(e) =>
+                                setDraftArtilharia((prev) =>
+                                  prev.map((x) =>
+                                    x.uid === a.uid ? { ...x, rawTime: e.target.value } : x
+                                  )
                                 )
-                              )
-                            }
-                            className="sm:w-40 min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
-                          >
-                            <option value="">Time...</option>
-                            {store.times.map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.nomeTime}
-                              </option>
-                            ))}
-                          </select>
+                              }
+                              placeholder="Time (opcional)"
+                              className="sm:w-40 min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
+                            />
+                          ) : (
+                            <select
+                              value={a.timeId}
+                              onChange={(e) =>
+                                setDraftArtilharia((prev) =>
+                                  prev.map((x) =>
+                                    x.uid === a.uid ? { ...x, timeId: e.target.value } : x
+                                  )
+                                )
+                              }
+                              className="sm:w-40 min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
+                            >
+                              <option value="">Time...</option>
+                              {store.times.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.nomeTime}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <div className="flex items-center gap-2">
                             <span className="text-[10px] text-slate-400">Gols</span>
                             <input
@@ -1539,7 +2557,7 @@ export function ImportarCopaFacilModal({
                                   )
                                 )
                               }
-                              className="w-16 min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold"
+                              className="w-16 min-h-[34px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold tabular-nums"
                             />
                             <button
                               type="button"
@@ -1567,7 +2585,7 @@ export function ImportarCopaFacilModal({
                     </p>
                   ) : (
                     draftCartoes.map((c) => {
-                      const unresolved = !c.associadoId;
+                      const unresolved = !isHistoricalTarget && !c.associadoId;
                       return (
                         <div
                           key={c.uid}
@@ -1627,7 +2645,7 @@ export function ImportarCopaFacilModal({
                                   )
                                 )
                               }
-                              className="w-14 min-h-[34px] px-1.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold"
+                              className="w-14 min-h-[34px] px-1.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold tabular-nums"
                             />
                             <span className="text-[10px]">🟥</span>
                             <input
@@ -1643,7 +2661,7 @@ export function ImportarCopaFacilModal({
                                   )
                                 )
                               }
-                              className="w-14 min-h-[34px] px-1.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold"
+                              className="w-14 min-h-[34px] px-1.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold tabular-nums"
                             />
                             <button
                               type="button"
@@ -1671,7 +2689,7 @@ export function ImportarCopaFacilModal({
                     </p>
                   ) : (
                     draftPenalidades.map((p) => {
-                      const unresolved = !p.associadoId;
+                      const unresolved = !isHistoricalTarget && !p.associadoId;
                       return (
                         <div
                           key={p.uid}
@@ -1719,7 +2737,7 @@ export function ImportarCopaFacilModal({
                                     )
                                   )
                                 }
-                                className="w-14 min-h-[34px] px-1.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold"
+                                className="w-14 min-h-[34px] px-1.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-center font-mono font-bold tabular-nums"
                               />
                               <button
                                 type="button"
@@ -1755,6 +2773,7 @@ export function ImportarCopaFacilModal({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-emerald-900/60">
                 <button
                   type="button"
+                  disabled={savingImport}
                   onClick={() => setHasPreview(false)}
                   className="min-h-[42px] px-4 py-2 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
@@ -1762,13 +2781,51 @@ export function ImportarCopaFacilModal({
                 </button>
                 <button
                   type="button"
-                  onClick={handleConfirmImport}
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
+                  disabled={savingImport}
+                  onClick={() => void handleConfirmImport()}
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Confirmar e Salvar Importação</span>
+                  {savingImport ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Salvando e Sincronizando…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Award className="w-4 h-4" />
+                      <span>
+                        {isHistoricalTarget
+                          ? 'Salvar Edição Histórica no Firestore'
+                          : 'Confirmar e Publicar no Campeonato'}
+                      </span>
+                    </>
+                  )}
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Caso histórico sem prévia de jogos/tabela: permite salvar apenas o resumo preenchido */}
+          {isHistoricalTarget && !hasPreview && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={savingImport}
+                onClick={() => void handleConfirmImport()}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
+              >
+                {savingImport ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Salvando…</span>
+                  </>
+                ) : (
+                  <>
+                    <Award className="w-4 h-4" />
+                    <span>Salvar Resumo Histórico no Firestore</span>
+                  </>
+                )}
+              </button>
             </div>
           )}
         </div>

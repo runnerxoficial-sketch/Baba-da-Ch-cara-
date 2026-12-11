@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   Plus,
   Shield,
@@ -10,6 +12,7 @@ import {
   Star,
   Trash2,
   Trophy,
+  Upload,
 } from 'lucide-react';
 import {
   CampeaoElencoItem,
@@ -31,6 +34,7 @@ interface CampeoesHistoriaProps {
   onDeleteCampeao: (id: string) => void;
   onAddRecopa: (nova: Omit<RecopaEdicao, 'id'>) => void;
   onUpdateRecopa: (id: string, patch: Partial<RecopaEdicao>) => void;
+  onOpenImportarCopaFacil?: (targetHistId?: string) => void;
 }
 
 function parseElencoTextoParaItens(raw: string): {
@@ -80,12 +84,14 @@ export function CampeoesHistoria({
   onDeleteCampeao,
   onAddRecopa,
   onUpdateRecopa,
+  onOpenImportarCopaFacil,
 }: CampeoesHistoriaProps) {
   const isDirecao = nivelAcesso === 'direcao';
 
   const [editingHistId, setEditingHistId] = useState<string | null>(null);
   const [editingRecopaId, setEditingRecopaId] = useState<string | null>(null);
   const [editingHistoria, setEditingHistoria] = useState(false);
+  const [expandedSnapshotId, setExpandedSnapshotId] = useState<string | null>(null);
 
   const [historiaDraft, setHistoriaDraft] = useState(configuracoes.historiaResumo);
   const [anoCriacaoDraft, setAnoCriacaoDraft] = useState(configuracoes.rotuloCriacao);
@@ -476,31 +482,43 @@ export function CampeoesHistoria({
           </div>
 
           {isDirecao && (
-            <button
-              type="button"
-              onClick={() =>
-                onAddCampeao({
-                  numeroEdicao: null,
-                  rotuloEdicao: 'Nova Edição',
-                  semestre: null,
-                  ano: null,
-                  temaCampeonato: 'A preencher',
-                  nomeCopa: 'Copa Baba da Chácara',
-                  formato: 'A preencher',
-                  nomeTimeCampeao: 'A preencher',
-                  nomeVice: 'A preencher',
-                  artilheiro: 'A preencher',
-                  observacoes: 'Edição adicionada pela Direção.',
-                  timesParticipantes: [],
-                  jogadoresCampeoes: [],
-                  elencoDetalhado: [],
-                })
-              }
-              className="min-h-[38px] px-3.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 self-start sm:self-center cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Adicionar Edição</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+              {onOpenImportarCopaFacil && (
+                <button
+                  type="button"
+                  onClick={() => onOpenImportarCopaFacil('__new_hist__')}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-slate-100 dark:bg-[#112E2B] hover:bg-slate-200 dark:hover:bg-[#163A36] border border-slate-200 dark:border-emerald-800/60 text-slate-800 dark:text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
+                  <span>Importar Copa Fácil</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onAddCampeao({
+                    numeroEdicao: null,
+                    rotuloEdicao: 'Nova Edição',
+                    semestre: null,
+                    ano: null,
+                    temaCampeonato: 'A preencher',
+                    nomeCopa: 'Copa Baba da Chácara',
+                    formato: 'A preencher',
+                    nomeTimeCampeao: 'A preencher',
+                    nomeVice: 'A preencher',
+                    artilheiro: 'A preencher',
+                    observacoes: 'Edição adicionada pela Direção.',
+                    timesParticipantes: [],
+                    jogadoresCampeoes: [],
+                    elencoDetalhado: [],
+                  })
+                }
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Adicionar Edição</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -555,6 +573,17 @@ export function CampeoesHistoria({
 
                   {isDirecao && (
                     <div className="flex items-center gap-1 shrink-0">
+                      {onOpenImportarCopaFacil && c.id !== 'hist-12' && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenImportarCopaFacil(c.id)}
+                          title="Importar dados do Copa Fácil para esta edição"
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[#A3E635]/15 border border-[#A3E635]/35 text-[11px] font-bold text-[#65A30D] dark:text-[#A3E635] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>Importar</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -706,6 +735,11 @@ export function CampeoesHistoria({
                     <p className="text-slate-600 dark:text-slate-300">
                       Vice: {c.nomeVice} · Artilheiro: {c.artilheiro}
                     </p>
+                    {c.placarFinal && (
+                      <p className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                        Final: {c.placarFinal}
+                      </p>
+                    )}
                     {c.formato && c.formato !== 'A preencher' && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         Formato: {c.formato}
@@ -741,6 +775,135 @@ export function CampeoesHistoria({
                             </span>
                           ))}
                         </div>
+                      </div>
+                    )}
+                    {((c.classificacaoSnapshot?.length || 0) > 0 ||
+                      (c.jogosSnapshot?.length || 0) > 0 ||
+                      (c.artilhariaSnapshot?.length || 0) > 0) && (
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-emerald-900/40">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSnapshotId((prev) => (prev === c.id ? null : c.id))
+                          }
+                          className="w-full min-h-[34px] px-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/80 hover:bg-slate-100 dark:hover:bg-[#112E2B] flex items-center justify-between text-[11px] font-bold text-[#65A30D] dark:text-[#A3E635] cursor-pointer"
+                        >
+                          <span>
+                            Dados importados (
+                            {[
+                              c.classificacaoSnapshot?.length
+                                ? `${c.classificacaoSnapshot.length} times`
+                                : '',
+                              c.jogosSnapshot?.length ? `${c.jogosSnapshot.length} jogos` : '',
+                              c.artilhariaSnapshot?.length
+                                ? `${c.artilhariaSnapshot.length} artilheiros`
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                            )
+                          </span>
+                          {expandedSnapshotId === c.id ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        {expandedSnapshotId === c.id && (
+                          <div className="mt-2 space-y-3 text-[11px]">
+                            {c.classificacaoSnapshot && c.classificacaoSnapshot.length > 0 && (
+                              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-emerald-900/50">
+                                <table className="w-full text-left border-collapse tabular-nums">
+                                  <thead>
+                                    <tr className="bg-slate-50 dark:bg-[#071716] text-[10px] uppercase text-slate-500 dark:text-slate-400">
+                                      <th className="py-1.5 px-2">#</th>
+                                      <th className="py-1.5 px-2">Time</th>
+                                      <th className="py-1.5 px-1.5 text-center">PTS</th>
+                                      <th className="py-1.5 px-1.5 text-center">J</th>
+                                      <th className="py-1.5 px-1.5 text-center">V</th>
+                                      <th className="py-1.5 px-1.5 text-center">SG</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40">
+                                    {c.classificacaoSnapshot.map((row, idx) => (
+                                      <tr key={`${c.id}-cls-${idx}`}>
+                                        <td className="py-1.5 px-2 font-mono font-bold text-slate-400">
+                                          {row.posicao ?? idx + 1}º
+                                        </td>
+                                        <td className="py-1.5 px-2 font-semibold text-slate-800 dark:text-white">
+                                          {row.timeNome}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-center font-mono font-extrabold text-[#65A30D] dark:text-[#A3E635]">
+                                          {row.pontos}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-center font-mono">
+                                          {row.jogos}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-center font-mono">
+                                          {row.vitorias}
+                                        </td>
+                                        <td className="py-1.5 px-1.5 text-center font-mono">
+                                          {row.golsPro - row.golsContra}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+
+                            {c.jogosSnapshot && c.jogosSnapshot.length > 0 && (
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                                  Jogos Registrados
+                                </span>
+                                <div className="space-y-1 max-h-44 overflow-y-auto pr-1">
+                                  {c.jogosSnapshot.map((jg, idx) => (
+                                    <div
+                                      key={`${c.id}-jg-${idx}`}
+                                      className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-[#071716]/70 border border-slate-200/70 dark:border-emerald-900/40 flex items-center justify-between gap-2 tabular-nums"
+                                    >
+                                      <span className="truncate font-semibold text-slate-800 dark:text-slate-100 text-right flex-1">
+                                        {jg.timeA}
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded bg-white dark:bg-[#0C2422] font-mono font-extrabold text-slate-900 dark:text-[#A3E635] shrink-0">
+                                        {jg.placarA !== null && jg.placarB !== null
+                                          ? `${jg.placarA} × ${jg.placarB}`
+                                          : '×'}
+                                      </span>
+                                      <span className="truncate font-semibold text-slate-800 dark:text-slate-100 text-left flex-1">
+                                        {jg.timeB}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {c.artilhariaSnapshot && c.artilhariaSnapshot.length > 0 && (
+                              <div className="space-y-1">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                                  Artilharia
+                                </span>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {c.artilhariaSnapshot.slice(0, 12).map((art, idx) => (
+                                    <span
+                                      key={`${c.id}-art-${idx}`}
+                                      className="px-2 py-0.5 rounded-lg bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 text-slate-700 dark:text-slate-200 font-medium tabular-nums"
+                                    >
+                                      {art.jogador}
+                                      {art.time ? ` (${art.time})` : ''} ·{' '}
+                                      <strong className="text-[#65A30D] dark:text-[#A3E635]">
+                                        {art.gols}
+                                      </strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                     {c.observacoes && (

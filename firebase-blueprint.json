@@ -18,6 +18,10 @@
           "maxLength": 128,
           "description": "UID of the Direção user who updated the document."
         },
+        "revision": {
+          "type": "number",
+          "description": "Optimistic concurrency revision incremented atomically in transactions."
+        },
         "payload": {
           "type": "object",
           "description": "Structured non-PII club sports state including championship data, annual Capas/Artilharia events (eventosPontuacao, capasConfig), and annual disciplinary records/rules (disciplinaProcessos, disciplinaRegulamentoAnual)."
@@ -341,6 +345,68 @@
         "enviadoEm": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "rodadaId", "rodada", "eleitorId", "eleitorNome", "eleitorTipo", "capitaoAssociadoId", "melhorJogadorId", "enviadoEm"]
+    },
+    "VotoEleicaoCapitao": {
+      "title": "VotoEleicaoCapitao",
+      "description": "Captain election ballot restricted to active official club members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "edicaoKey": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eleitorAssociadoId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eleitorNome": { "type": "string", "maxLength": 120 },
+        "candidatoIds": { "type": "array" },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "edicaoKey", "eleitorAssociadoId", "eleitorNome", "candidatoIds", "criadoEm", "atualizadoEm"]
+    },
+    "InscricaoCampeonatoRegistro": {
+      "title": "InscricaoCampeonatoRegistro",
+      "description": "Pre-registration for June/July 2027 championships isolated from the active 12th Championship.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "edicaoKey": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "associadoId": { "type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "associadoNome": { "type": "string", "maxLength": 120 },
+        "posicaoPrincipal": { "type": "string", "enum": ["Goleiro", "Zagueiro", "Lateral", "Meio-campo", "Atacante", "Linha"] },
+        "previsaoMes": { "type": "string", "enum": ["junho_2027", "julho_2027", "ambos"] },
+        "status": { "type": "string", "enum": ["confirmado", "inscrito", "lista_espera", "desistiu"] },
+        "observacao": { "type": "string", "maxLength": 200 },
+        "criadoEm": { "type": "string", "maxLength": 64 },
+        "atualizadoEm": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "edicaoKey", "associadoId", "associadoNome", "posicaoPrincipal", "previsaoMes", "status", "criadoEm", "atualizadoEm"]
+    },
+    "ConfigSegurancaDiretoria": {
+      "title": "ConfigSegurancaDiretoria",
+      "description": "Server-side only PIN configuration document for Diretoria verification (config_seguranca/diretoria).",
+      "type": "object",
+      "properties": {
+        "chave": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "PIN secret verified exclusively inside Firestore security rules."
+        }
+      },
+      "required": ["chave"]
+    },
+    "DiretoriaSessao": {
+      "title": "DiretoriaSessao",
+      "description": "PIN-verified Diretoria session record keyed by anonymous or authenticated Firebase UID.",
+      "type": "object",
+      "properties": {
+        "chave": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "criadoEm": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["chave", "criadoEm"]
     }
   },
   "firestore": {
@@ -403,6 +469,22 @@
     "/votacao_privada/{docId}": {
       "schema": { "$ref": "#/entities/VotacaoPrivadaDocument" },
       "description": "Direção-only private voter tokens, guest list, and vote annulment audit records."
+    },
+    "/eleicao_capitaes_votos/{votoId}": {
+      "schema": { "$ref": "#/entities/VotoEleicaoCapitao" },
+      "description": "Associate-only captain election ballots for upcoming championships."
+    },
+    "/inscricoes_campeonato_2027/{inscId}": {
+      "schema": { "$ref": "#/entities/InscricaoCampeonatoRegistro" },
+      "description": "Pre-registrations for June/July 2027 championships."
+    },
+    "/config_seguranca/{docId}": {
+      "schema": { "$ref": "#/entities/ConfigSegurancaDiretoria" },
+      "description": "Private server-only PIN configuration (read and write denied to all client SDKs)."
+    },
+    "/diretoria_sessoes/{uid}": {
+      "schema": { "$ref": "#/entities/DiretoriaSessao" },
+      "description": "Active Diretoria PIN-verified sessions validated against config_seguranca/diretoria."
     }
   }
 }

@@ -33,14 +33,20 @@ import {
   CampeonatoSubTab,
   ClassificacaoImportadaItem,
   ClassificacaoLinha,
+  ClubStoreState,
+  ConfiguracoesAssociacao,
   DisciplinaConfig,
   ElencoJogador,
+  EleicaoCapitaesConfig,
   EventoPontuacao,
   GolRegistro,
   GuestVoteInviteContext,
+  InscricaoCampeonatoConfig,
+  InscricaoCampeonatoRegistro,
   Jogo,
   JogoEvento,
   NivelAcesso,
+  RecopaEdicao,
   RevelacaoRodada,
   SumulaJogo,
   TimeCampeonato,
@@ -48,6 +54,7 @@ import {
   VotoAnulacaoRegistro,
   VotoCapitaoRodada,
   VotoCraque,
+  VotoEleicaoCapitao,
 } from '../types/club';
 import { calcularAproveitamentoPct, formatarAproveitamento } from '../utils/simuladorEngine';
 import {
@@ -55,12 +62,24 @@ import {
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
   calcularSelecaoRodada,
+  DuplicateMatchesCleanupResult,
+  getDiasDeVotacao,
   getRodadasCampeonato,
+  limparJogosDuplicadosState,
   obterPlacarEfetivoJogo,
   ordenarJogos,
   RODADA_SELECAO_CAMPEONATO,
   VAGAS_CLASSIFICACAO,
 } from '../utils/tournamentEngine';
+import {
+  APP_BUILD_VERSION_LABEL,
+  diagnosticarElencos,
+  downloadStoreBackupJson,
+  formatTimeHHMM,
+  repararElencosState,
+  RosterDiagnosisReport,
+  RosterRepairResult,
+} from '../utils/rosterRepair';
 import {
   buildTextoClassificacaoWhatsApp,
   buildTextoRodadaWhatsApp,
@@ -72,6 +91,9 @@ import {
   PublicSyncFeedback,
   SubmitVoteFirestoreResult,
 } from '../services/firestoreSync';
+import { CampeoesHistoria } from './CampeoesHistoria';
+import { EleicaoCapitaesTab } from './EleicaoCapitaesTab';
+import { InscricaoCampeonatosTab } from './InscricaoCampeonatosTab';
 import { ModoTelaoModal } from './ModoTelaoModal';
 import { RankingsTab } from './RankingsTab';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
@@ -87,6 +109,10 @@ interface CampeonatoAtualProps {
   isYuri: boolean;
   isFirebaseAdmin?: boolean;
   hasPendingPublicPublish?: boolean;
+  hasNewerServerData?: boolean;
+  refreshingServer?: boolean;
+  fullStore?: ClubStoreState;
+  onApplyCleanedStore?: (next: ClubStoreState) => Promise<PublicPublishResult>;
   publicSyncFeedback?: PublicSyncFeedback;
   onDismissPublicSyncFeedback?: () => void;
   onPublishClassificacaoOficial?: () => Promise<PublicPublishResult | { ok: boolean; message: string }>;
@@ -151,6 +177,31 @@ interface CampeonatoAtualProps {
   simuladorTriggerKey?: number;
   isPublicVisitor?: boolean;
   onOpenLogin?: () => void;
+  regulamentoCampeonato?: string;
+  onUpdateRegulamentoCampeonato?: (texto: string) => void;
+  eleicaoCapitaesConfig?: EleicaoCapitaesConfig;
+  votosEleicaoCapitaes?: VotoEleicaoCapitao[];
+  onUpdateEleicaoCapitaesConfig?: (patch: Partial<EleicaoCapitaesConfig>) => void;
+  onSubmitVotoEleicaoCapitao?: (
+    voto: VotoEleicaoCapitao
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteVotoEleicaoCapitao?: (votoId: string) => Promise<{ ok: boolean; error?: string }>;
+  inscricoes2027Config?: InscricaoCampeonatoConfig;
+  inscricoes2027?: InscricaoCampeonatoRegistro[];
+  onUpdateInscricoes2027Config?: (patch: Partial<InscricaoCampeonatoConfig>) => void;
+  onSaveInscricao2027?: (
+    reg: InscricaoCampeonatoRegistro
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteInscricao2027?: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  recopas?: RecopaEdicao[];
+  configuracoes?: ConfiguracoesAssociacao;
+  onUpdateConfig?: (patch: Partial<ConfiguracoesAssociacao>) => void;
+  onAddCampeaoHistorico?: (novo: Omit<CampeaoHistorico, 'id'>) => void;
+  onUpdateCampeaoHistorico?: (id: string, patch: Partial<CampeaoHistorico>) => void;
+  onDeleteCampeaoHistorico?: (id: string) => void;
+  onAddRecopa?: (nova: Omit<RecopaEdicao, 'id'>) => void;
+  onUpdateRecopa?: (id: string, patch: Partial<RecopaEdicao>) => void;
+  onOpenImportarCopaFacilHistorico?: (targetHistId?: string) => void;
 }
 
 const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
@@ -158,10 +209,13 @@ const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
   { id: 'tabela', label: 'Tabela de Jogos' },
   { id: 'elencos', label: 'Elencos' },
   { id: 'rankings', label: 'Rankings' },
-  { id: 'votacao', label: 'Votação da Rodada' },
-  { id: 'disciplina', label: 'Disciplina' },
+  { id: 'votacao', label: 'Votação por Dia' },
+  { id: 'disciplina', label: 'Disciplina & Regras' },
   { id: 'selecao', label: 'Vencedores / Time Ideal' },
   { id: 'selecaoCampeonato', label: 'Seleção do Campeonato' },
+  { id: 'capitaes', label: 'Votação de Capitães' },
+  { id: 'inscricao2027', label: 'Inscrição 2027' },
+  { id: 'historico', label: 'Campeões & Copa V.M.' },
 ];
 
 export function CampeonatoAtual({
@@ -171,6 +225,10 @@ export function CampeonatoAtual({
   loggedAssociado,
   isYuri,
   isFirebaseAdmin = false,
+  hasNewerServerData = false,
+  refreshingServer = false,
+  fullStore,
+  onApplyCleanedStore,
   publicSyncFeedback,
   onDismissPublicSyncFeedback,
   onPublishClassificacaoOficial,
@@ -224,6 +282,27 @@ export function CampeonatoAtual({
   simuladorTriggerKey = 0,
   isPublicVisitor = false,
   onOpenLogin,
+  regulamentoCampeonato = '',
+  onUpdateRegulamentoCampeonato,
+  eleicaoCapitaesConfig,
+  votosEleicaoCapitaes = [],
+  onUpdateEleicaoCapitaesConfig,
+  onSubmitVotoEleicaoCapitao,
+  onDeleteVotoEleicaoCapitao,
+  inscricoes2027Config,
+  inscricoes2027 = [],
+  onUpdateInscricoes2027Config,
+  onSaveInscricao2027,
+  onDeleteInscricao2027,
+  recopas = [],
+  configuracoes,
+  onUpdateConfig,
+  onAddCampeaoHistorico,
+  onUpdateCampeaoHistorico,
+  onDeleteCampeaoHistorico,
+  onAddRecopa,
+  onUpdateRecopa,
+  onOpenImportarCopaFacilHistorico,
 }: CampeonatoAtualProps) {
   const dynamicRounds = useMemo(
     () =>
@@ -253,7 +332,7 @@ export function CampeonatoAtual({
   const effectiveSubTab: CampeonatoSubTab =
     subTab === 'selecao' && !isYuri && !hasVisibleResultRound ? 'classificacao' : subTab;
 
-  const [rodadaFiltro, setRodadaFiltro] = useState<'todas' | 1 | 2 | 3 | 4>('todas');
+  const [rodadaFiltro, setRodadaFiltro] = useState<'todas' | number>('todas');
   const [rodadaSelecao, setRodadaSelecao] = useState<number>(1);
   const [selectedTimeElenco, setSelectedTimeElenco] = useState<string>('todos');
   const [editingCamp, setEditingCamp] = useState(false);
@@ -278,6 +357,20 @@ export function CampeonatoAtual({
   const [telaoOpen, setTelaoOpen] = useState(false);
   const [shareClassMsg, setShareClassMsg] = useState<string | null>(null);
   const [shareRodadaMsg, setShareRodadaMsg] = useState<{ rodada: number; msg: string } | null>(null);
+  const [editingRegCamp, setEditingRegCamp] = useState(false);
+  const [regCampDraft, setRegCampDraft] = useState(regulamentoCampeonato);
+  const diasDeVotacao = useMemo(() => getDiasDeVotacao(jogos), [jogos]);
+
+  const [dupModalOpen, setDupModalOpen] = useState(false);
+  const [dupReport, setDupReport] = useState<DuplicateMatchesCleanupResult | null>(null);
+  const [applyingDup, setApplyingDup] = useState(false);
+  const [dupFeedback, setDupFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [rosterModalOpen, setRosterModalOpen] = useState(false);
+  const [rosterDiagReport, setRosterDiagReport] = useState<RosterDiagnosisReport | null>(null);
+  const [rosterRepairResult, setRosterRepairResult] = useState<RosterRepairResult | null>(null);
+  const [applyingRosterRepair, setApplyingRosterRepair] = useState(false);
+  const [rosterFeedback, setRosterFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   type TabelaDraftRow = {
     pontos: string;
@@ -470,7 +563,7 @@ export function CampeonatoAtual({
   const finalJogo = useMemo(() => jogosOrdenados.find((j) => j.fase === 'final'), [jogosOrdenados]);
 
   const buildCopaFacilCsv = () => {
-    const header = 'Jogo;Rodada;Data;Horario;Mandante;PlacarMandante;PlacarVisitante;Visitante;Status';
+    const header = 'Jogo;Rodada;Data;Horario;TimeA;GolsA;GolsB;TimeB;Status';
     const rows = jogosOrdenados.map((j) => {
       const m = teamMap.get(j.timeMandanteId)?.nomeTime || '1º Colocado';
       const v = teamMap.get(j.timeVisitanteId)?.nomeTime || '2º Colocado';
@@ -695,19 +788,45 @@ export function CampeonatoAtual({
           const idx1 = normLine.indexOf(normalizeTeam(matchedTeams[1].nomeTime));
           const firstTeam = idx0 < idx1 ? matchedTeams[0] : matchedTeams[1];
           const secondTeam = idx0 < idx1 ? matchedTeams[1] : matchedTeams[0];
-          const targetJogo = jogos.find(
-            (j) =>
-              j.timeMandanteId === firstTeam.id &&
-              j.timeVisitanteId === secondTeam.id &&
-              j.status !== 'finalizado'
-          ) || jogos.find((j) => j.timeMandanteId === firstTeam.id && j.timeVisitanteId === secondTeam.id);
+          const directJogo =
+            jogos.find(
+              (j) =>
+                j.timeMandanteId === firstTeam.id &&
+                j.timeVisitanteId === secondTeam.id &&
+                j.status !== 'finalizado'
+            ) ||
+            jogos.find(
+              (j) =>
+                j.timeMandanteId === firstTeam.id &&
+                j.timeVisitanteId === secondTeam.id
+            );
 
-          if (targetJogo) {
-            updatesMap.set(targetJogo.id, {
+          if (directJogo) {
+            updatesMap.set(directJogo.id, {
               placarMandante: gm,
               placarVisitante: gv,
               status: 'finalizado',
             });
+          } else {
+            const reversedJogo =
+              jogos.find(
+                (j) =>
+                  j.timeMandanteId === secondTeam.id &&
+                  j.timeVisitanteId === firstTeam.id &&
+                  j.status !== 'finalizado'
+              ) ||
+              jogos.find(
+                (j) =>
+                  j.timeMandanteId === secondTeam.id &&
+                  j.timeVisitanteId === firstTeam.id
+              );
+            if (reversedJogo) {
+              updatesMap.set(reversedJogo.id, {
+                placarMandante: gv,
+                placarVisitante: gm,
+                status: 'finalizado',
+              });
+            }
           }
         }
       }
@@ -1094,7 +1213,7 @@ export function CampeonatoAtual({
         publicSyncFeedback.status !== 'idle' &&
         publicSyncFeedback.status !== 'needs_auth' && (
           <div
-            className={`rounded-2xl px-4 py-3 border text-xs flex items-center justify-between gap-3 ${
+            className={`rounded-2xl px-4 py-3 border text-xs flex flex-wrap items-center justify-between gap-3 ${
               publicSyncFeedback.status === 'saved'
                 ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-emerald-900 dark:text-[#A3E635]'
                 : publicSyncFeedback.status === 'saving'
@@ -1112,16 +1231,28 @@ export function CampeonatoAtual({
               )}
               <span className="font-semibold">{publicSyncFeedback.message}</span>
             </div>
-            {onDismissPublicSyncFeedback && publicSyncFeedback.status !== 'saving' && (
-              <button
-                type="button"
-                onClick={onDismissPublicSyncFeedback}
-                aria-label="Fechar aviso de sincronização"
-                className="p-1 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {publicSyncFeedback.status === 'error' && onPublishClassificacaoOficial && (
+                <button
+                  type="button"
+                  disabled={publishingNow}
+                  onClick={() => void handlePublishClick()}
+                  className="min-h-[30px] px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {publishingNow ? 'Tentando...' : 'Tentar de novo'}
+                </button>
+              )}
+              {onDismissPublicSyncFeedback && publicSyncFeedback.status !== 'saving' && (
+                <button
+                  type="button"
+                  onClick={onDismissPublicSyncFeedback}
+                  aria-label="Fechar aviso de sincronização"
+                  className="p-1 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1155,11 +1286,31 @@ export function CampeonatoAtual({
               </button>
             </div>
 
-            {formattedServerUpdate && (
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                Última atualização do servidor: <strong>{formattedServerUpdate}</strong>
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {lastServerUpdatedIso && (
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  Dados do servidor de <strong>{formatTimeHHMM(lastServerUpdatedIso)}</strong> · Versão:{' '}
+                  <strong>{APP_BUILD_VERSION_LABEL}</strong>
+                  {formattedServerUpdate ? ` (${formattedServerUpdate})` : ''}
+                </span>
+              )}
+              {hasNewerServerData && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-400/50 text-amber-700 dark:text-amber-300 text-[11px] font-extrabold">
+                  Há dados mais novos no servidor
+                </span>
+              )}
+              {onRefreshPublicState && (
+                <button
+                  type="button"
+                  disabled={refreshingNow || refreshingServer}
+                  onClick={() => void handleRefreshClick()}
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshingNow || refreshingServer ? 'animate-spin' : ''}`} />
+                  <span>{refreshingNow || refreshingServer ? 'Atualizando...' : 'Atualizar agora'}</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {modoTabela === 'simulador' ? (
@@ -1554,294 +1705,267 @@ export function CampeonatoAtual({
         </div>
       )}
 
-      {/* SUB-ABA 2: TABELA DE JOGOS (21 Jogos agrupados por rodada + Abrir Súmula) */}
+      {/* SUB-ABA 2: TABELA DE JOGOS (Jogos agrupados por rodada + Abrir Súmula) */}
       {effectiveSubTab === 'tabela' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { id: 'todas', label: 'Todos (21)' },
-                { id: 1, label: '1ª Rodada (05/12)' },
-                { id: 2, label: '2ª Rodada (12/12)' },
-                { id: 3, label: '3ª Rodada (19/12)' },
-                { id: 4, label: 'Final (Jogo 21)' },
-              ] as const
-            ).map((f) => (
-              <button
-                key={String(f.id)}
-                type="button"
-                onClick={() => setRodadaFiltro(f.id)}
-                className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                  rodadaFiltro === f.id
-                    ? 'bg-[#A3E635] text-[#071716]'
-                    : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+          {(() => {
+            const baseRoundGroups = [
+              { rodada: 1, label: '1ª Rodada (05/12)', titulo: '1ª Rodada — 05/12/2026 (Sábado) · Chácara Alegria' },
+              { rodada: 2, label: '2ª Rodada (12/12)', titulo: '2ª Rodada — 12/12/2026 (Sábado) · Chácara Alegria' },
+              { rodada: 3, label: '3ª Rodada (19/12)', titulo: '3ª Rodada — 19/12/2026 (Sábado) · Chácara Alegria' },
+              { rodada: 4, label: 'Final (Jogo 21)', titulo: 'Jogo 21 — GRANDE FINAL — 19/12/2026 (Sábado) · 18:00' },
+            ];
+            const extraRounds = Array.from(
+              new Set(
+                jogosOrdenados
+                  .map((j) => j.rodada)
+                  .filter((r) => !baseRoundGroups.some((b) => b.rodada === r))
+              )
+            )
+              .sort((a, b) => a - b)
+              .map((r) => ({
+                rodada: r,
+                label: `${r}ª Rodada`,
+                titulo: `${r}ª Rodada · ${campeonato.localPadrao}`,
+              }));
+            const roundGroups = [...baseRoundGroups, ...extraRounds].filter((g) =>
+              jogosOrdenados.some((j) => j.rodada === g.rodada)
+            );
 
-          {[
-            { rodada: 1, titulo: '1ª Rodada — 05/12/2026 (Sábado) · Chácara Alegria' },
-            { rodada: 2, titulo: '2ª Rodada — 12/12/2026 (Sábado) · Chácara Alegria' },
-            { rodada: 3, titulo: '3ª Rodada — 19/12/2026 (Sábado) · Chácara Alegria' },
-            { rodada: 4, titulo: 'Jogo 21 — GRANDE FINAL — 19/12/2026 (Sábado) · 18:00' },
-          ]
-            .filter((g) => rodadaFiltro === 'todas' || rodadaFiltro === g.rodada)
-            .map((grupo) => {
-              const lista = jogosFiltrados.filter((j) => j.rodada === grupo.rodada);
-              if (lista.length === 0) return null;
-
-              return (
-                <div key={grupo.rodada} className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                    <div>
-                      <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-[#A3E635]">
-                        {grupo.titulo}
-                      </h3>
-                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {lista.length} jogo(s)
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {shareRodadaMsg && shareRodadaMsg.rodada === grupo.rodada && (
-                        <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
-                          {shareRodadaMsg.msg}
-                        </span>
-                      )}
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRodadaFiltro('todas')}
+                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                        rodadaFiltro === 'todas'
+                          ? 'bg-[#A3E635] text-[#071716]'
+                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Todos ({jogosOrdenados.length})
+                    </button>
+                    {roundGroups.map((f) => (
                       <button
+                        key={f.rodada}
                         type="button"
-                        onClick={() => handleShareRodada(grupo.rodada, grupo.titulo, lista)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        onClick={() => setRodadaFiltro(f.rodada)}
+                        className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                          rodadaFiltro === f.rodada
+                            ? 'bg-[#A3E635] text-[#071716]'
+                            : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                        }`}
                       >
-                        <Share2 className="w-3.5 h-3.5" />
-                        <span>Compartilhar rodada</span>
+                        {f.label}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyRodadaTexto(grupo.rodada, grupo.titulo, lista)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copiar texto</span>
-                      </button>
-                    </div>
+                    ))}
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {lista.map((jogo) => {
-                      const mandante = teamMap.get(jogo.timeMandanteId);
-                      const visitante = teamMap.get(jogo.timeVisitanteId);
-                      const sum = sumulaMap.get(jogo.id);
-                      const placar = obterPlacarEfetivoJogo(jogo, eventos, sumulas);
-                      const isLive =
-                        jogo.status !== 'adiado' &&
-                        jogo.status !== 'cancelado' &&
-                        jogo.status !== 'finalizado' &&
-                        ((sum &&
-                          sum.periodoAtual !== 'nao_iniciado' &&
-                          sum.periodoAtual !== 'encerrado' &&
-                          !sum.encerrada) ||
-                          jogo.status === 'em_andamento');
-                      const isStopped = Boolean(isLive && (sum?.parada || (sum && sum.cronometroIniciadoEm === null && sum.periodoAtual !== 'nao_iniciado' && sum.periodoAtual !== 'intervalo')));
-                      const isPendingScore = Boolean(
-                        isStopped &&
-                          (sum?.observacoesArbitro?.toLowerCase().includes('pendente') ||
-                            jogo.observacoes?.toLowerCase().includes('pendente'))
-                      );
-                      const isHalfTime = Boolean(isLive && sum?.periodoAtual === 'intervalo');
-                      const isFinalPlaceholder = jogo.fase === 'final' && Boolean(jogo.rotuloConfronto);
-                      const eventosCard = eventos.filter(
-                        (e) =>
-                          e.jogoId === jogo.id &&
-                          (e.tipo === 'gol' ||
-                            e.tipo === 'penalti_marcado' ||
-                            e.tipo === 'gol_contra' ||
-                            e.tipo === 'amarelo' ||
-                            e.tipo === 'vermelho')
-                      );
+                  {nivelAcesso === 'direcao' && fullStore && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDupReport(limparJogosDuplicadosState(fullStore));
+                        setDupFeedback(null);
+                        setDupModalOpen(true);
+                      }}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-700 dark:text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>Verificar jogos duplicados</span>
+                    </button>
+                  )}
+                </div>
 
-                      return (
-                        <div
-                          key={jogo.id}
-                          className={`bg-white dark:bg-[#0C2422] border rounded-2xl p-4 space-y-3 ${
-                            isPendingScore
-                              ? 'border-amber-400/75 ring-1 ring-amber-400/35'
-                              : isLive
-                              ? isStopped
-                                ? 'border-orange-400/70 ring-1 ring-orange-400/30'
-                                : 'border-red-500/70 ring-1 ring-red-500/40'
-                              : jogo.status === 'adiado'
-                              ? 'border-amber-400/60'
-                              : jogo.fase === 'final'
-                              ? 'border-[#A3E635]/60'
-                              : 'border-slate-200 dark:border-emerald-900/60'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-mono font-semibold text-slate-500 dark:text-slate-400">
-                              {jogo.fase === 'final'
-                                ? 'JOGO 21 · FINAL'
-                                : `JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')} · ${jogo.fase.toUpperCase()}`}
+                {roundGroups
+                  .filter((g) => rodadaFiltro === 'todas' || rodadaFiltro === g.rodada)
+                  .map((grupo) => {
+                    const lista = jogosFiltrados.filter((j) => j.rodada === grupo.rodada);
+                    if (lista.length === 0) return null;
+
+                    return (
+                      <div key={grupo.rodada} className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                          <div>
+                            <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-[#A3E635]">
+                              {grupo.titulo}
+                            </h3>
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {lista.length} jogo(s)
                             </span>
-                            {jogo.status === 'cancelado' ? (
-                              <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-400 font-bold">
-                                Cancelada
-                              </span>
-                            ) : jogo.status === 'adiado' ? (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-500 font-bold">
-                                Adiada
-                              </span>
-                            ) : isHalfTime ? (
-                              <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 font-bold">
-                                Intervalo
-                              </span>
-                            ) : isPendingScore ? (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-600 dark:text-amber-300 font-bold">
-                                Placar pendente
-                              </span>
-                            ) : isStopped ? (
-                              <span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 font-bold">
-                                Parada
-                              </span>
-                            ) : isLive ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 font-bold">
-                                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
-                                {sum?.periodoAtual === '2T' ? '2º tempo' : sum?.periodoAtual === '1T' ? '1º tempo' : 'AO VIVO'}
-                              </span>
-                            ) : jogo.status === 'finalizado' ? (
-                              <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] font-bold">
-                                Finalizada
-                              </span>
-                            ) : (
-                              <span className="font-mono text-slate-500 dark:text-slate-400">
-                                {jogo.horario || jogo.rotuloData}
-                              </span>
-                            )}
                           </div>
 
-                          {isFinalPlaceholder ? (
-                            <div className="py-2 px-3 rounded-xl bg-slate-100 dark:bg-[#071716] text-center font-display text-sm font-bold text-[#65A30D] dark:text-[#A3E635]">
-                              {jogo.rotuloConfronto}
-                            </div>
-                          ) : (
-                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                              <div className="flex items-center justify-end gap-1.5 min-w-0">
-                                <span className="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate text-right">
-                                  {mandante?.nomeTime || 'Mandante'}
-                                </span>
-                                <span
-                                  className="w-3 h-3 rounded-full shrink-0"
-                                  style={{ backgroundColor: mandante?.corPrimaria }}
-                                />
-                              </div>
-
-                              <div className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] font-display text-base font-extrabold text-slate-900 dark:text-[#A3E635] tabular-nums shrink-0 text-center">
-                                {placar ? `${placar.mandante} × ${placar.visitante}` : '×'}
-                                {isPendingScore && placar && (
-                                  <span className="block text-[9px] font-sans font-bold uppercase tracking-wider text-amber-500 dark:text-amber-300 leading-none mt-0.5">
-                                    parcial
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span
-                                  className="w-3 h-3 rounded-full shrink-0"
-                                  style={{ backgroundColor: visitante?.corPrimaria }}
-                                />
-                                <span className="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                                  {visitante?.nomeTime || 'Visitante'}
-                                </span>
-                              </div>
-                            </div>
-                          )}
-
-                          {!isFinalPlaceholder && eventosCard.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              {eventosCard.map((ev) => {
-                                const player = assocMap.get(ev.associadoId);
-                                const team = teamMap.get(ev.timeId);
-                                const nomeCurto = player?.apelido || player?.nome || 'Atleta';
-                                const icon =
-                                  ev.tipo === 'gol' || ev.tipo === 'penalti_marcado'
-                                    ? '⚽'
-                                    : ev.tipo === 'gol_contra'
-                                    ? '🥅'
-                                    : ev.tipo === 'amarelo'
-                                    ? '🟨'
-                                    : '🟥';
-                                const suffix =
-                                  ev.tipo === 'gol_contra'
-                                    ? ` (${team?.sigla || 'GC'} · GC)`
-                                    : team?.sigla
-                                    ? ` (${team.sigla})`
-                                    : '';
-                                return (
-                                  <span
-                                    key={ev.id}
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold border ${
-                                      ev.tipo === 'vermelho'
-                                        ? 'bg-red-500/12 border-red-500/35 text-red-600 dark:text-red-300'
-                                        : ev.tipo === 'amarelo'
-                                        ? 'bg-amber-400/12 border-amber-400/35 text-amber-700 dark:text-amber-300'
-                                        : ev.tipo === 'gol_contra'
-                                        ? 'bg-rose-500/12 border-rose-500/35 text-rose-600 dark:text-rose-300'
-                                        : 'bg-[#A3E635]/12 border-[#A3E635]/35 text-emerald-800 dark:text-[#A3E635]'
-                                    }`}
-                                  >
-                                    <span>{icon}</span>
-                                    <span>
-                                      {nomeCurto}
-                                      {suffix}
-                                    </span>
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          {isPendingScore && (jogo.observacoes || sum?.observacoesArbitro) && (
-                            <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-400/30 rounded-xl px-2.5 py-1.5 leading-snug">
-                              {jogo.observacoes || sum?.observacoesArbitro}
-                            </p>
-                          )}
-
-                          {jogo.status === 'adiado' && (jogo.motivoAdiamento || jogo.novaDataAdiamento) && (
-                            <p className="text-[11px] text-amber-500 dark:text-amber-300 bg-amber-500/10 rounded-xl px-2.5 py-1.5">
-                              {jogo.motivoAdiamento ? `Motivo: ${jogo.motivoAdiamento}` : 'Jogo adiado'}
-                              {jogo.novaDataAdiamento ? ` · Nova data: ${jogo.novaDataAdiamento}` : ''}
-                            </p>
-                          )}
-
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-emerald-900/40">
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {jogo.rotuloData} · {jogo.local || campeonato.localPadrao}
-                            </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {shareRodadaMsg && shareRodadaMsg.rodada === grupo.rodada && (
+                              <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
+                                {shareRodadaMsg.msg}
+                              </span>
+                            )}
                             <button
                               type="button"
-                              onClick={() => onOpenSumula(jogo.id)}
-                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                              onClick={() => handleShareRodada(grupo.rodada, grupo.titulo, lista)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <Play className="w-3.5 h-3.5" />
-                              <span>
-                                {sum?.encerrada
-                                  ? 'Ver Súmula'
-                                  : isPendingScore
-                                  ? 'Completar Súmula'
-                                  : 'Abrir Súmula'}
-                              </span>
+                              <Share2 className="w-3.5 h-3.5" />
+                              <span>Compartilhar rodada</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyRodadaTexto(grupo.rodada, grupo.titulo, lista)}
+                              className="min-h-[34px] px-2.5 py-1 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copiar texto</span>
                             </button>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {lista.map((jogo) => {
+                            const mandante = teamMap.get(jogo.timeMandanteId);
+                            const visitante = teamMap.get(jogo.timeVisitanteId);
+                            const sum = sumulaMap.get(jogo.id);
+                            const placar = obterPlacarEfetivoJogo(jogo, eventos, sumulas);
+                            const isRunningLive =
+                              jogo.status !== 'adiado' &&
+                              jogo.status !== 'cancelado' &&
+                              jogo.status !== 'finalizado' &&
+                              Boolean(
+                                sum &&
+                                  !sum.encerrada &&
+                                  !sum.parada &&
+                                  (sum.cronometroIniciadoEm !== null ||
+                                    sum.periodoAtual === '1T' ||
+                                    sum.periodoAtual === '2T')
+                              );
+                            const isInProgress =
+                              jogo.status !== 'adiado' &&
+                              jogo.status !== 'cancelado' &&
+                              jogo.status !== 'finalizado' &&
+                              (jogo.status === 'em_andamento' ||
+                                Boolean(sum && sum.periodoAtual !== 'nao_iniciado' && !sum.encerrada));
+                            const isHalfTime = Boolean(isInProgress && sum?.periodoAtual === 'intervalo');
+                            const isFinalPlaceholder = jogo.fase === 'final' && Boolean(jogo.rotuloConfronto);
+
+                            return (
+                              <div
+                                key={jogo.id}
+                                className={`bg-white dark:bg-[#0C2422] border rounded-2xl p-4 space-y-3 ${
+                                  isRunningLive
+                                    ? 'border-red-500/70 ring-1 ring-red-500/35'
+                                    : jogo.status === 'adiado'
+                                    ? 'border-amber-400/60'
+                                    : jogo.fase === 'final'
+                                    ? 'border-[#A3E635]/60'
+                                    : 'border-slate-200 dark:border-emerald-900/60'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-mono font-semibold text-slate-500 dark:text-slate-400">
+                                    {jogo.fase === 'final'
+                                      ? 'JOGO 21 · FINAL'
+                                      : `JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')} · ${jogo.fase.toUpperCase()}`}
+                                  </span>
+                                  {jogo.status === 'cancelado' ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-400 font-bold">
+                                      Cancelada
+                                    </span>
+                                  ) : jogo.status === 'adiado' ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-500 font-bold">
+                                      Adiada
+                                    </span>
+                                  ) : isHalfTime ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 font-bold">
+                                      Intervalo
+                                    </span>
+                                  ) : isRunningLive ? (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/20 text-red-400 font-bold">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
+                                      {sum?.periodoAtual === '2T' ? '2º tempo' : sum?.periodoAtual === '1T' ? '1º tempo' : 'AO VIVO'}
+                                    </span>
+                                  ) : isInProgress ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-300 font-bold">
+                                      Em andamento
+                                    </span>
+                                  ) : jogo.status === 'finalizado' ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] font-bold">
+                                      Finalizada
+                                    </span>
+                                  ) : (
+                                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                                      {jogo.horario || jogo.rotuloData}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {isFinalPlaceholder ? (
+                                  <div className="py-2 px-3 rounded-xl bg-slate-100 dark:bg-[#071716] text-center font-display text-sm font-bold text-[#65A30D] dark:text-[#A3E635]">
+                                    {jogo.rotuloConfronto}
+                                  </div>
+                                ) : (
+                                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                                    <div className="flex items-center justify-end gap-1.5 min-w-0">
+                                      <span className="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate text-right">
+                                        {mandante?.nomeTime || 'Time A'}
+                                      </span>
+                                      <span
+                                        className="w-3 h-3 rounded-full shrink-0"
+                                        style={{ backgroundColor: mandante?.corPrimaria }}
+                                      />
+                                    </div>
+
+                                    <div className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] font-display text-base font-extrabold text-slate-900 dark:text-[#A3E635] tabular-nums shrink-0 text-center">
+                                      {placar ? `${placar.mandante} × ${placar.visitante}` : '×'}
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        className="w-3 h-3 rounded-full shrink-0"
+                                        style={{ backgroundColor: visitante?.corPrimaria }}
+                                      />
+                                      <span className="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                                        {visitante?.nomeTime || 'Time B'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {jogo.status === 'adiado' && (jogo.motivoAdiamento || jogo.novaDataAdiamento) && (
+                                  <p className="text-[11px] text-amber-500 dark:text-amber-300 bg-amber-500/10 rounded-xl px-2.5 py-1.5">
+                                    {jogo.motivoAdiamento ? `Motivo: ${jogo.motivoAdiamento}` : 'Jogo adiado'}
+                                    {jogo.novaDataAdiamento ? ` · Nova data: ${jogo.novaDataAdiamento}` : ''}
+                                  </p>
+                                )}
+
+                                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-emerald-900/40">
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {jogo.rotuloData} · {jogo.local || campeonato.localPadrao}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenSumula(jogo.id)}
+                                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                                  >
+                                    <Play className="w-3.5 h-3.5" />
+                                    <span>
+                                      {sum?.encerrada || jogo.status === 'finalizado'
+                                        ? 'Ver Súmula'
+                                        : 'Abrir Súmula'}
+                                    </span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -1912,41 +2036,102 @@ export function CampeonatoAtual({
           </div>
 
           {/* Seletor de Clube (Todos os 5 elencos ou filtro por equipe) */}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setSelectedTimeElenco('todos')}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                selectedTimeElenco === 'todos'
-                  ? 'bg-[#A3E635] text-[#071716]'
-                  : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              Todos os 5 Elencos
-            </button>
-            {times.slice(0, 5).map((t) => {
-              const active = selectedTimeElenco === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSelectedTimeElenco(t.id)}
-                  className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer ${
-                    active
-                      ? 'bg-[#A3E635] text-[#071716]'
-                      : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
-                  }`}
-                >
-                  <span
-                    className="w-3 h-3 rounded-full border border-white/40"
-                    style={{ backgroundColor: t.corPrimaria }}
-                  />
-                  <span>{t.nomeTime}</span>
-                  {t.sigla && <span className="font-mono text-[10px] opacity-80">({t.sigla})</span>}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedTimeElenco('todos')}
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                  selectedTimeElenco === 'todos'
+                    ? 'bg-[#A3E635] text-[#071716]'
+                    : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                Todos os 5 Elencos
+              </button>
+              {times.slice(0, 5).map((t) => {
+                const active = selectedTimeElenco === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSelectedTimeElenco(t.id)}
+                    className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer ${
+                      active
+                        ? 'bg-[#A3E635] text-[#071716]'
+                        : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full border border-white/40"
+                      style={{ backgroundColor: t.corPrimaria }}
+                    />
+                    <span>{t.nomeTime}</span>
+                    {t.sigla && <span className="font-mono text-[10px] opacity-80">({t.sigla})</span>}
+                  </button>
+                );
+              })}
+            </div>
+
+            {nivelAcesso === 'direcao' && fullStore && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRosterDiagReport(
+                    diagnosticarElencos(
+                      fullStore.associados,
+                      fullStore.times,
+                      fullStore.elencoJogadores,
+                      fullStore.sumulas,
+                      fullStore.eventos,
+                      fullStore.jogos
+                    )
+                  );
+                  setRosterRepairResult(null);
+                  setRosterFeedback(null);
+                  setRosterModalOpen(true);
+                }}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/50 text-amber-700 dark:text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Shield className="w-4 h-4" />
+                <span>Verificar elencos</span>
+              </button>
+            )}
           </div>
+
+          {times.slice(0, 5).some((t) => !associados.some((a) => a.timeId === t.id)) && (
+            <div className="p-3.5 rounded-2xl bg-amber-400/15 border border-amber-400/50 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                ⚠️ Há time(s) com 0 atletas vinculados neste elenco.{' '}
+                {nivelAcesso === 'direcao' && fullStore
+                  ? 'Clique em "Verificar elencos" para diagnosticar e restaurar o vínculo (timeId) pelos dados oficiais.'
+                  : 'Solicite à Diretoria a verificação dos elencos.'}
+              </span>
+              {nivelAcesso === 'direcao' && fullStore && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRosterDiagReport(
+                      diagnosticarElencos(
+                        fullStore.associados,
+                        fullStore.times,
+                        fullStore.elencoJogadores,
+                        fullStore.sumulas,
+                        fullStore.eventos,
+                        fullStore.jogos
+                      )
+                    );
+                    setRosterRepairResult(null);
+                    setRosterFeedback(null);
+                    setRosterModalOpen(true);
+                  }}
+                  className="min-h-[32px] px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
+                >
+                  Diagnosticar agora
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="space-y-4">
             {times
@@ -2093,28 +2278,31 @@ export function CampeonatoAtual({
         />
       )}
 
-      {/* SUB-ABA 4: DISCIPLINA (Suspensos, Pendurados e Reset) */}
+      {/* SUB-ABA 4: DISCIPLINA & REGRAS EXCLUSIVAS DE CAMPEONATOS */}
       {effectiveSubTab === 'disciplina' && (
         <div className="space-y-4">
-          {onOpenDisciplinaAnual && (
-            <div className="bg-white dark:bg-[#0C2422] border border-emerald-900/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                  Comissão Disciplinar Anual, Babas de Sábado &amp; Multas
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Consulte ocorrências do ano inteiro, decisões da Comissão, regras vigentes e multas enviadas ao Financeiro.
-                </p>
-              </div>
+          <div className="bg-white dark:bg-[#0C2422] border border-emerald-900/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#C9A227]/15 text-[#9A740C] dark:text-[#D4AF37] text-[10px] font-extrabold uppercase tracking-wider">
+                Ambiente 2 · Regras Exclusivas de Campeonatos &amp; Copa Vinícius Moreira
+              </span>
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                Suspensões e Cartões de Campeonato não se aplicam ao Baba da Chácara
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Cartões vermelhos e amarelos desta competição (como o cartão de 1ª rodada do Alex) são cumpridos exclusivamente nos jogos do Campeonato / Copa Vinícius Moreira.
+              </p>
+            </div>
+            {onOpenDisciplinaAnual && (
               <button
                 type="button"
                 onClick={onOpenDisciplinaAnual}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold shrink-0 cursor-pointer"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] border border-emerald-900/50 hover:border-[#A3E635] text-slate-800 dark:text-[#A3E635] text-xs font-extrabold shrink-0 cursor-pointer"
               >
-                Abrir Disciplina Anual →
+                Disciplina Anual do Baba →
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white dark:bg-[#0C2422] border border-red-500/40 rounded-2xl p-4 sm:p-5 space-y-3">
@@ -2250,6 +2438,54 @@ export function CampeonatoAtual({
               </div>
             </div>
           </div>
+
+          {/* Regulamento Exclusivo — Campeonatos & Copa Vinícius Moreira */}
+          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-[#C9A227]" />
+                <span>Regulamento Exclusivo — Campeonatos &amp; Copa Vinícius Moreira</span>
+              </h3>
+              {nivelAcesso === 'direcao' && onUpdateRegulamentoCampeonato && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegCampDraft(regulamentoCampeonato);
+                    setEditingRegCamp(!editingRegCamp);
+                  }}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#112E2B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{editingRegCamp ? 'Fechar Edição' : 'Editar Regulamento do Campeonato'}</span>
+                </button>
+              )}
+            </div>
+            {editingRegCamp && nivelAcesso === 'direcao' && onUpdateRegulamentoCampeonato ? (
+              <div className="space-y-2">
+                <textarea
+                  rows={6}
+                  value={regCampDraft}
+                  onChange={(e) => setRegCampDraft(e.target.value)}
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs leading-relaxed"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateRegulamentoCampeonato(regCampDraft);
+                    setEditingRegCamp(false);
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold cursor-pointer"
+                >
+                  Salvar Regulamento de Campeonatos
+                </button>
+              </div>
+            ) : (
+              <pre className="whitespace-pre-wrap font-sans text-xs text-slate-700 dark:text-slate-200 leading-relaxed bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 rounded-xl p-3.5">
+                {regulamentoCampeonato ||
+                  'Regras exclusivas dos Campeonatos e Copa Vinícius Moreira em vigor.'}
+              </pre>
+            )}
+          </div>
         </div>
       )}
 
@@ -2289,7 +2525,7 @@ export function CampeonatoAtual({
         />
       )}
 
-      {/* SUB-ABA 6: VENCEDORES / TIME IDEAL */}
+      {/* SUB-ABA 6: VENCEDORES / TIME IDEAL (POR DIA DE JOGO) */}
       {effectiveSubTab === 'selecao' && (isYuri || hasVisibleResultRound) && (() => {
         const availableRounds = dynamicRounds.filter(
           (r) => isYuri || isRoundVisiblePublicly(r)
@@ -2297,6 +2533,7 @@ export function CampeonatoAtual({
         const activeRodada = availableRounds.includes(rodadaSelecao)
           ? rodadaSelecao
           : availableRounds[0] ?? 1;
+        const activeDiaInfo = diasDeVotacao.find((d) => d.rodadaRef === activeRodada) || null;
         const rev = revelacoesRodada.find((item) => item.rodada === activeRodada) ?? null;
         const roundVotesForActive = votosCapitaes.filter((v) => v.rodada === activeRodada);
         const computed =
@@ -2308,6 +2545,7 @@ export function CampeonatoAtual({
                 jogos,
                 eventos,
                 sumulas,
+                dataIsoFilter: activeDiaInfo?.dataIso,
               })
             : null;
 
@@ -2331,23 +2569,37 @@ export function CampeonatoAtual({
         return (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2">
-              {availableRounds.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setRodadaSelecao(r)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                    activeRodada === r
-                      ? 'bg-[#A3E635] text-[#071716]'
-                      : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {r}ª Rodada
-                </button>
-              ))}
+              {availableRounds.map((r) => {
+                const diaObj = diasDeVotacao.find((d) => d.rodadaRef === r);
+                const btnLabel = diaObj
+                  ? diaObj.tituloCompleto
+                  : `Rodada ${r}`;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setRodadaSelecao(r)}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                      activeRodada === r
+                        ? 'bg-[#A3E635] text-[#071716]'
+                        : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {btnLabel}
+                  </button>
+                );
+              })}
             </div>
             <SelecaoRodadaSvg
               rodada={activeRodada}
+              tituloOverride={
+                activeDiaInfo
+                  ? `Seleção do Dia — ${activeDiaInfo.tituloCompleto}`
+                  : undefined
+              }
+              melhorLabelOverride={
+                activeDiaInfo ? `Melhor Jogador · Dia ${activeDiaInfo.dataFormatada}` : undefined
+              }
               jogadores={isYuri ? selecaoRodada : []}
               revelacao={
                 isYuri || isRoundVisiblePublicly(activeRodada) ? effectiveReveal : null
@@ -2393,6 +2645,68 @@ export function CampeonatoAtual({
         />
       )}
 
+      {/* SUB-ABA 8: VOTAÇÃO DE CAPITÃES (SOMENTE ASSOCIADOS) */}
+      {effectiveSubTab === 'capitaes' && eleicaoCapitaesConfig && (
+        <EleicaoCapitaesTab
+          nivelAcesso={nivelAcesso}
+          loggedAssociado={loggedAssociado || undefined}
+          isYuri={isYuri}
+          associados={associados}
+          times={times}
+          config={eleicaoCapitaesConfig}
+          votos={votosEleicaoCapitaes}
+          onUpdateConfig={(patch) => onUpdateEleicaoCapitaesConfig?.(patch)}
+          onSubmitVoto={
+            onSubmitVotoEleicaoCapitao ||
+            (async () => ({ ok: false, error: 'Handler indisponível.' }))
+          }
+          onDeleteVoto={
+            onDeleteVotoEleicaoCapitao ||
+            (async () => ({ ok: false, error: 'Handler indisponível.' }))
+          }
+          onSelectAssociado={onSelectAssociado}
+        />
+      )}
+
+      {/* SUB-ABA 9: INSCRIÇÃO PRÓXIMOS CAMPEONATOS (JUNHO / JULHO DE 2027) */}
+      {effectiveSubTab === 'inscricao2027' && inscricoes2027Config && (
+        <InscricaoCampeonatosTab
+          nivelAcesso={nivelAcesso}
+          loggedAssociado={loggedAssociado || undefined}
+          isYuri={isYuri}
+          associados={associados}
+          config={inscricoes2027Config}
+          inscricoes={inscricoes2027}
+          onUpdateConfig={(patch) => onUpdateInscricoes2027Config?.(patch)}
+          onSaveInscricao={
+            onSaveInscricao2027 ||
+            (async () => ({ ok: false, error: 'Handler indisponível.' }))
+          }
+          onDeleteInscricao={
+            onDeleteInscricao2027 ||
+            (async () => ({ ok: false, error: 'Handler indisponível.' }))
+          }
+          onSelectAssociado={onSelectAssociado}
+        />
+      )}
+
+      {/* SUB-ABA 10: CAMPEÕES HISTÓRICOS & COPA VINÍCIUS MOREIRA */}
+      {effectiveSubTab === 'historico' && configuracoes && (
+        <CampeoesHistoria
+          nivelAcesso={nivelAcesso}
+          configuracoes={configuracoes}
+          campeoes={campeoesHistoricos}
+          recopas={recopas}
+          onUpdateConfig={(patch) => onUpdateConfig?.(patch)}
+          onAddCampeao={(c) => onAddCampeaoHistorico?.(c)}
+          onUpdateCampeao={(id, p) => onUpdateCampeaoHistorico?.(id, p)}
+          onDeleteCampeao={(id) => onDeleteCampeaoHistorico?.(id)}
+          onAddRecopa={(r) => onAddRecopa?.(r)}
+          onUpdateRecopa={(id, p) => onUpdateRecopa?.(id, p)}
+          onOpenImportarCopaFacil={onOpenImportarCopaFacilHistorico}
+        />
+      )}
+
       <ModoTelaoModal
         open={telaoOpen}
         onClose={() => setTelaoOpen(false)}
@@ -2404,6 +2718,281 @@ export function CampeonatoAtual({
         associados={associados}
         classificacao={classificacao}
       />
+
+      {dupModalOpen && dupReport && fullStore && (
+        <div
+          className="fixed inset-0 z-[88] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/70 rounded-t-3xl sm:rounded-2xl w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-emerald-900/60 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white">
+                  Verificar Jogos Duplicados
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Comparação por data + times (mandante/visitante normalizados)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDupModalOpen(false)}
+                className="min-h-[36px] min-w-[36px] rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#112E2B] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 text-xs flex-1">
+              {dupReport.removedCount === 0 ? (
+                <div className="p-4 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635] font-bold">
+                  Nenhum jogo duplicado encontrado. Todos os {dupReport.nextState.jogos.length} jogos possuem confronto único.
+                </div>
+              ) : (
+                <>
+                  {(() => {
+                    const totalEv = dupReport.groups.reduce((acc, g) => acc + g.remappedEventos, 0);
+                    const totalSum = dupReport.groups.reduce((acc, g) => acc + g.remappedSumulas, 0);
+                    return (
+                      <div className="p-3.5 rounded-xl bg-amber-400/15 border border-amber-400/50 text-amber-800 dark:text-amber-200 space-y-1">
+                        <p className="font-extrabold">
+                          {dupReport.groups.length} grupo(s) duplicado(s) detectado(s) ·{' '}
+                          {dupReport.removedCount} jogo(s) excedente(s) serão removidos e{' '}
+                          {totalEv} evento(s) / {totalSum} súmula(s) unificados no jogo principal.
+                        </p>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="space-y-2 max-h-60 overflow-y-auto">
+                    {dupReport.groups.map((g) => (
+                      <div
+                        key={g.canonicalKey}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 space-y-1"
+                      >
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          {teamMap.get(g.kept.timeMandanteId)?.nomeTime || g.kept.timeMandanteId} ×{' '}
+                          {teamMap.get(g.kept.timeVisitanteId)?.nomeTime || g.kept.timeVisitanteId} ({g.kept.rotuloData})
+                        </p>
+                        <p className="text-[11px] font-mono text-[#65A30D] dark:text-[#A3E635]">
+                          Mantido: {g.kept.id}
+                        </p>
+                        <p className="text-[11px] font-mono text-red-500">
+                          Removido(s): {g.removed.map((r) => r.id).join(', ')}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {dupFeedback && (
+                <div
+                  className={`p-3 rounded-xl border font-bold ${
+                    dupFeedback.ok
+                      ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635]'
+                      : 'bg-red-500/10 border-red-500/40 text-red-500'
+                  }`}
+                >
+                  {dupFeedback.text}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-4 border-t border-slate-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => downloadStoreBackupJson(fullStore, 'baba_antes_dedup')}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar cópia (JSON)</span>
+              </button>
+
+              {dupReport.removedCount > 0 && onApplyCleanedStore && (
+                <button
+                  type="button"
+                  disabled={applyingDup}
+                  onClick={async () => {
+                    setApplyingDup(true);
+                    setDupFeedback(null);
+                    try {
+                      const pub = await onApplyCleanedStore(dupReport.nextState);
+                      if (pub.ok) {
+                        setDupFeedback({
+                          ok: true,
+                          text: `✅ ${dupReport.removedCount} duplicado(s) removido(s) e publicado no servidor.`,
+                        });
+                        setDupReport(limparJogosDuplicadosState(dupReport.nextState));
+                      } else {
+                        setDupFeedback({
+                          ok: false,
+                          text: `❌ Falhou ao publicar: ${pub.message}`,
+                        });
+                      }
+                    } finally {
+                      setApplyingDup(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold cursor-pointer"
+                >
+                  {applyingDup ? 'Publicando...' : 'Remover duplicados e publicar'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rosterModalOpen && rosterDiagReport && fullStore && (
+        <div
+          className="fixed inset-0 z-[88] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/70 rounded-t-3xl sm:rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-emerald-900/60 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white">
+                  Diagnóstico &amp; Reparo de Elencos
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Verifica e restaura o vínculo <code>timeId</code> usando cadastro oficial, eventos e súmulas
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRosterModalOpen(false)}
+                className="min-h-[36px] min-w-[36px] rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#112E2B] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 text-xs flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {rosterDiagReport.teams.map((tr) => (
+                  <div
+                    key={tr.timeId}
+                    className={`p-3 rounded-xl border ${
+                      tr.countBefore === 0
+                        ? 'bg-red-500/10 border-red-500/40'
+                        : 'bg-slate-50 dark:bg-[#071716]/80 border-slate-200 dark:border-emerald-900/50'
+                    }`}
+                  >
+                    <p className="font-bold text-slate-900 dark:text-white">{tr.nomeTime}</p>
+                    <p className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
+                      Atual: <strong>{tr.countBefore}</strong> atleta(s) → Recuperável:{' '}
+                      <strong className="text-[#65A30D] dark:text-[#A3E635]">{tr.countAfter}</strong>
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 space-y-1">
+                <p>
+                  • Atletas sem <code>timeId</code> válido atualmente:{' '}
+                  <strong>{rosterDiagReport.associadosSemTime + rosterDiagReport.associadosTimeInvalido}</strong>
+                </p>
+                <p>
+                  • Vínculos recuperáveis automaticamente:{' '}
+                  <strong>{rosterDiagReport.recuperaveis.length}</strong> · Atletas da base oficial ausentes:{' '}
+                  <strong>{rosterDiagReport.associadosFaltantesDoSeed}</strong>
+                </p>
+              </div>
+
+              {rosterDiagReport.recuperaveis.length > 0 && (
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {rosterDiagReport.recuperaveis.slice(0, 20).map((entry) => (
+                    <div
+                      key={`${entry.associadoId}-${entry.timeId}`}
+                      className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#071716]/60 border border-slate-200 dark:border-emerald-900/40 flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {entry.nome}
+                      </span>
+                      <span className="font-mono text-[#65A30D] dark:text-[#A3E635] shrink-0">
+                        → {entry.timeNome} ({entry.fonte})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {rosterRepairResult && (
+                <div className="p-3 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635] font-semibold">
+                  Reparo gerado: {rosterRepairResult.repairedPlayers.length} vínculo(s) restaurado(s) e{' '}
+                  {rosterRepairResult.addedSeedAssociatesCount} atleta(s) reinserido(s).
+                </div>
+              )}
+
+              {rosterFeedback && (
+                <div
+                  className={`p-3 rounded-xl border font-bold ${
+                    rosterFeedback.ok
+                      ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635]'
+                      : 'bg-red-500/10 border-red-500/40 text-red-500'
+                  }`}
+                >
+                  {rosterFeedback.text}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-4 border-t border-slate-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => downloadStoreBackupJson(fullStore, 'baba_antes_reparo_elencos')}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar cópia (JSON)</span>
+              </button>
+
+              {onApplyCleanedStore && (
+                <button
+                  type="button"
+                  disabled={applyingRosterRepair}
+                  onClick={async () => {
+                    setApplyingRosterRepair(true);
+                    setRosterFeedback(null);
+                    try {
+                      const repaired = repararElencosState(fullStore);
+                      setRosterRepairResult(repaired);
+                      setRosterDiagReport(repaired.reportAfter);
+                      if (repaired.repairedPlayers.length === 0 && repaired.addedSeedAssociatesCount === 0) {
+                        setRosterFeedback({
+                          ok: true,
+                          text: 'Todos os elencos já estão completos e vinculados corretamente.',
+                        });
+                        return;
+                      }
+                      const pub = await onApplyCleanedStore(repaired.nextState);
+                      if (pub.ok) {
+                        setRosterFeedback({
+                          ok: true,
+                          text: `✅ Elencos reparados (${repaired.repairedPlayers.length} vínculos, ${repaired.addedSeedAssociatesCount} reinseridos) e publicados no servidor!`,
+                        });
+                      } else {
+                        setRosterFeedback({
+                          ok: false,
+                          text: `❌ Reparo local aplicado, mas falhou ao publicar: ${pub.message}`,
+                        });
+                      }
+                    } finally {
+                      setApplyingRosterRepair(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold cursor-pointer"
+                >
+                  {applyingRosterRepair ? 'Reparando...' : 'Reparar elencos e publicar'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

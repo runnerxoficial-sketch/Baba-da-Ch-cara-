@@ -41,8 +41,9 @@ import { ADMIN_NOME, getCapitaesObrigatoriosDosTimes } from '../utils/phoneAuth'
 import {
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
+  getDiasDeVotacao,
   getJogadoresQueAtuaramNaRodada,
-  getRodadasCampeonato,
+  getOrdinalRodadaEscolhaLabel,
   RODADA_SELECAO_CAMPEONATO,
 } from '../utils/tournamentEngine';
 import {
@@ -181,23 +182,38 @@ export function VotacaoCapitaesTab({
   rodadaFixa,
   guestInviteContext = null,
 }: VotacaoCapitaesTabProps) {
+  const diasDeVotacao = useMemo(() => {
+    const byMatchDays = getDiasDeVotacao(jogos);
+    const knownRefs = new Set(byMatchDays.map((d) => d.rodadaRef));
+    const extras = Array.from(
+      new Set([
+        ...Object.keys(selecaoPrazos)
+          .map(Number)
+          .filter((n) => Number.isFinite(n) && n >= 1 && n < RODADA_SELECAO_CAMPEONATO),
+        ...votosCapitaes
+          .map((v) => v.rodada)
+          .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
+        ...revelacoesRodada
+          .map((r) => r.rodada)
+          .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
+      ])
+    )
+      .filter((r) => !knownRefs.has(r))
+      .sort((a, b) => a - b)
+      .map((r) => ({
+        rodadaRef: r,
+        dataIso: '',
+        dataFormatada: '',
+        ordinalLabel: getOrdinalRodadaEscolhaLabel(r),
+        tituloCompleto: `${getOrdinalRodadaEscolhaLabel(r)} (Dia ${r})`,
+        jogosDoDia: [] as Jogo[],
+      }));
+    return [...byMatchDays, ...extras];
+  }, [jogos, selecaoPrazos, votosCapitaes, revelacoesRodada]);
+
   const availableRounds = useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...getRodadasCampeonato(jogos),
-          ...Object.keys(selecaoPrazos)
-            .map(Number)
-            .filter((n) => Number.isFinite(n) && n >= 1 && n < RODADA_SELECAO_CAMPEONATO),
-          ...votosCapitaes
-            .map((v) => v.rodada)
-            .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
-          ...revelacoesRodada
-            .map((r) => r.rodada)
-            .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
-        ])
-      ).sort((a, b) => a - b),
-    [jogos, selecaoPrazos, votosCapitaes, revelacoesRodada]
+    () => diasDeVotacao.map((d) => d.rodadaRef),
+    [diasDeVotacao]
   );
 
   const [selectedRodada, setSelectedRodada] = useState<number>(
@@ -219,14 +235,25 @@ export function VotacaoCapitaesTab({
 
   const activeRodada = typeof rodadaFixa === 'number' ? rodadaFixa : selectedRodada;
   const isSelecaoCampeonato = activeRodada === RODADA_SELECAO_CAMPEONATO;
+  const activeDia = useMemo(
+    () =>
+      isSelecaoCampeonato
+        ? null
+        : diasDeVotacao.find((d) => d.rodadaRef === activeRodada) ?? diasDeVotacao[0] ?? null,
+    [isSelecaoCampeonato, diasDeVotacao, activeRodada]
+  );
   const roundContextLabel = isSelecaoCampeonato
     ? 'Seleção do Campeonato'
-    : `${activeRodada}ª Rodada`;
+    : activeDia?.tituloCompleto || `${activeRodada}ª Rodada`;
   const roundContextGenitive = isSelecaoCampeonato
     ? 'do Campeonato'
+    : activeDia
+    ? `da ${activeDia.tituloCompleto}`
     : `da ${activeRodada}ª Rodada`;
   const roundContextIn = isSelecaoCampeonato
     ? 'na Seleção do Campeonato'
+    : activeDia
+    ? `na ${activeDia.tituloCompleto}`
     : `na ${activeRodada}ª Rodada`;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -417,18 +444,19 @@ export function VotacaoCapitaesTab({
     [revelacoesRodada, activeRodada]
   );
 
-  // Jogadores disponíveis para votação na rodada
+  // Jogadores disponíveis para votação no dia selecionado
   const roundPlayersInfo = useMemo(
     () =>
       getJogadoresQueAtuaramNaRodada({
         rodada: activeRodada,
+        dataIsoFilter: activeDia?.dataIso || undefined,
         jogos,
         sumulas,
         eventos,
         associados,
         times,
       }),
-    [activeRodada, jogos, sumulas, eventos, associados, times]
+    [activeRodada, activeDia?.dataIso, jogos, sumulas, eventos, associados, times]
   );
 
   // Eleitor ativo conforme a aba escolhida ("Sou Capitão" vs "Sou Convidado")
@@ -784,18 +812,19 @@ export function VotacaoCapitaesTab({
     }
   };
 
-  // Apuração consolidada da rodada
+  // Apuração consolidada do dia
   const resultadoApurado = useMemo(
     () =>
       calcularResultadoSelecaoLivre({
         rodada: activeRodada,
+        dataIsoFilter: activeDia?.dataIso || undefined,
         votos: roundVotes,
         associados,
         jogos,
         eventos,
         sumulas,
       }),
-    [activeRodada, roundVotes, associados, jogos, eventos, sumulas]
+    [activeRodada, activeDia?.dataIso, roundVotes, associados, jogos, eventos, sumulas]
   );
 
   const captainAndPresVotes = useMemo(
@@ -930,13 +959,13 @@ export function VotacaoCapitaesTab({
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
                 {isSelecaoCampeonato
                   ? 'Seleção do Campeonato'
-                  : `Votação da ${activeRodada}ª Rodada`}
+                  : roundContextLabel}
               </h2>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {isSelecaoCampeonato
                 ? 'Eleição oficial da Seleção do Campeonato (1 GOL + 6 Linha) pelos Capitães/Presidência e Melhor Jogador do Campeonato por Capitães e Convidados.'
-                : 'Vote direto aqui no app: Capitães montam o Time Ideal (1 GOL + 6 Linha) e escolhem o Melhor Jogador; Convidados escolhem o Melhor Jogador.'}
+                : 'Votação separada por dia de jogos na tabela: Capitães montam o Time Ideal (1 GOL + 6 Linha) e escolhem o Melhor Jogador do dia; Convidados escolhem o Melhor Jogador do dia.'}
             </p>
           </div>
 
@@ -979,26 +1008,45 @@ export function VotacaoCapitaesTab({
           )}
         </div>
 
-        {/* Seletor de rodadas (oculto no modo Seleção do Campeonato) */}
+        {/* Seletor agrupado por DIA de jogo (oculto no modo Seleção do Campeonato) */}
         {typeof rodadaFixa !== 'number' && (
-          <div className="flex flex-wrap items-center gap-2">
-            {availableRounds.map((rod) => {
-              const active = rod === activeRodada;
-              return (
-                <button
-                  key={rod}
-                  type="button"
-                  onClick={() => setSelectedRodada(rod)}
-                  className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#A3E635] text-[#071716]'
-                      : 'bg-slate-100 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-emerald-900/60'
-                  }`}
-                >
-                  {rod}ª Rodada
-                </button>
-              );
-            })}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {diasDeVotacao.map((dia) => {
+                const active = dia.rodadaRef === activeRodada;
+                return (
+                  <button
+                    key={`${dia.rodadaRef}-${dia.dataIso}`}
+                    type="button"
+                    onClick={() => setSelectedRodada(dia.rodadaRef)}
+                    className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer text-left ${
+                      active
+                        ? 'bg-[#A3E635] text-[#071716]'
+                        : 'bg-slate-100 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-emerald-900/60'
+                    }`}
+                  >
+                    <span>{dia.tituloCompleto}</span>
+                    {dia.jogosDoDia.length > 0 && (
+                      <span className={`ml-1.5 text-[10px] font-mono ${active ? 'text-[#071716]/80' : 'text-slate-500 dark:text-slate-400'}`}>
+                        ({dia.jogosDoDia.length} jogos)
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {activeDia && activeDia.jogosDoDia.length > 0 && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Jogos deste dia ({activeDia.dataFormatada}):{' '}
+                {activeDia.jogosDoDia
+                  .map((j) => {
+                    const m = teamMap.get(j.timeMandanteId)?.sigla || teamMap.get(j.timeMandanteId)?.nomeTime || 'Time A';
+                    const v = teamMap.get(j.timeVisitanteId)?.sigla || teamMap.get(j.timeVisitanteId)?.nomeTime || 'Time B';
+                    return `${m}×${v}`;
+                  })
+                  .join(' · ')}
+              </p>
+            )}
           </div>
         )}
 
@@ -1038,6 +1086,16 @@ export function VotacaoCapitaesTab({
 
           <SelecaoRodadaSvg
             rodada={activeRodada}
+            tituloOverride={
+              isSelecaoCampeonato
+                ? undefined
+                : `Vencedores & Time Ideal — ${roundContextLabel}`
+            }
+            melhorLabelOverride={
+              isSelecaoCampeonato
+                ? undefined
+                : `Melhor Jogador · ${roundContextLabel}`
+            }
             jogadores={[]}
             revelacao={revelacaoAtiva}
             associados={associados}
@@ -1281,7 +1339,9 @@ export function VotacaoCapitaesTab({
                       >
                         <div className="min-w-0">
                           <p className="font-extrabold text-slate-900 dark:text-white truncate">
-                            {inv.nome} · {inv.rodada}ª Rodada{' '}
+                            {inv.nome} ·{' '}
+                            {diasDeVotacao.find((d) => d.rodadaRef === inv.rodada)?.tituloCompleto ||
+                              `${inv.rodada}ª Rodada`}{' '}
                             {alreadyVoted && (
                               <span className="ml-1 text-[10px] font-bold text-[#65A30D] dark:text-[#A3E635]">
                                 (Já votou ✔)
@@ -1532,6 +1592,16 @@ export function VotacaoCapitaesTab({
                 (resultadoApurado.goleiroId && resultadoApurado.linhaIds.length === 6)) && (
                 <SelecaoRodadaSvg
                   rodada={activeRodada}
+                  tituloOverride={
+                    isSelecaoCampeonato
+                      ? undefined
+                      : `Vencedores & Time Ideal — ${roundContextLabel}`
+                  }
+                  melhorLabelOverride={
+                    isSelecaoCampeonato
+                      ? undefined
+                      : `Melhor Jogador · ${roundContextLabel}`
+                  }
                   jogadores={[]}
                   revelacao={{
                     rodada: activeRodada,
@@ -1781,7 +1851,7 @@ export function VotacaoCapitaesTab({
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 text-center space-y-1">
               <Clock className="w-6 h-6 text-amber-500 mx-auto" />
               <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                Votação encerrada para {isSelecaoCampeonato ? 'a Seleção do Campeonato' : `a ${activeRodada}ª Rodada`}
+                Votação encerrada para {isSelecaoCampeonato ? 'a Seleção do Campeonato' : `a ${roundContextLabel}`}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-300">
                 Aguarde a Presidência reabrir o prazo ou publicar o resultado.
@@ -1930,7 +2000,7 @@ export function VotacaoCapitaesTab({
                   <span>
                     {isSelecaoCampeonato
                       ? '2. Toque em 1 jogador abaixo para votar no Melhor Jogador do Campeonato.'
-                      : `2. Toque em 1 jogador abaixo para votar no Melhor Jogador da ${activeRodada}ª Rodada.`}
+                      : `2. Toque em 1 jogador abaixo para votar no Melhor Jogador (${roundContextLabel}).`}
                   </span>
                 </div>
               )}

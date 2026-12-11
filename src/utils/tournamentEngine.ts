@@ -4,6 +4,7 @@ import {
   Campeonato,
   ClassificacaoImportadaItem,
   ClassificacaoLinha,
+  ClubStoreState,
   DisciplinaConfig,
   GolRegistro,
   Jogo,
@@ -19,6 +20,239 @@ import {
 } from '../types/club';
 
 export const RODADA_SELECAO_CAMPEONATO = 50;
+
+export function chaveCanonicaJogo(
+  jogo: Pick<Jogo, 'fase' | 'rodada' | 'timeMandanteId' | 'timeVisitanteId'>
+): string {
+  const fase = jogo.fase || 'turno';
+  const rodada = Math.trunc(Number(jogo.rodada) || 1);
+  const teams = [String(jogo.timeMandanteId || ''), String(jogo.timeVisitanteId || '')].sort();
+  return `${fase}::${rodada}::${teams[0]}::${teams[1]}`;
+}
+
+export function resolveCanonicalJogoId(jogoId: string, jogos: Jogo[]): string {
+  const direct = jogos.find((j) => j.id === jogoId);
+  if (!direct) return jogoId;
+  const canonicalKey = chaveCanonicaJogo(direct);
+  const sameKey = jogos.filter((j) => chaveCanonicaJogo(j) === canonicalKey);
+  if (sameKey.length <= 1) return direct.id;
+  const rank = (j: Jogo) => {
+    const scoreFilled = j.placarMandante !== null && j.placarVisitante !== null ? 1 : 0;
+    const statusWeight = j.status === 'finalizado' ? 3 : j.status === 'em_andamento' ? 2 : 1;
+    return statusWeight * 10 + scoreFilled;
+  };
+  const sorted = [...sameKey].sort(
+    (a, b) => rank(b) - rank(a) || a.id.localeCompare(b.id)
+  );
+  return sorted[0]?.id || direct.id;
+}
+
+export interface DuplicateMatchGroupInfo {
+  canonicalKey: string;
+  kept: Jogo;
+  removed: Jogo[];
+  remappedSumulas: number;
+  remappedEventos: number;
+}
+
+export interface DuplicateMatchesCleanupResult {
+  nextState: ClubStoreState;
+  removedCount: number;
+  groups: DuplicateMatchGroupInfo[];
+}
+
+export function limparJogosDuplicadosState(state: ClubStoreState): DuplicateMatchesCleanupResult {
+  const jogos = state.jogos || [];
+  if (jogos.length === 0) {
+    return { nextState: state, removedCount: 0, groups: [] };
+  }
+
+  const byKey = new Map<string, Jogo[]>();
+  for (const j of jogos) {
+    const key = chaveCanonicaJogo(j);
+    const list = byKey.get(key) || [];
+    list.push(j);
+    byKey.set(key, list);
+  }
+
+  const sumulaIds = new Set((state.sumulas || []).map((s) => s.jogoId));
+  const eventCounts = new Map<string, number>();
+  for (const ev of state.eventos || []) {
+    eventCounts.set(ev.jogoId, (eventCounts.get(ev.jogoId) || 0) + 1);
+  }
+
+  const hasLinkedRecords = (jogoId: string) =>
+    sumulaIds.has(jogoId) || (eventCounts.get(jogoId) || 0) > 0;
+
+  const statusPriority = (status: Jogo['status']) => {
+    if (status === 'finalizado') return 3;
+    if (status === 'em_andamento') return 2;
+    return 1;
+  };
+
+  const keptGames: Jogo[] = [];
+  const idRemap = new Map<string, { targetId: string; swapped: boolean }>();
+  const groups: DuplicateMatchGroupInfo[] = [];
+
+  for (const [canonicalKey, group] of byKey.entries()) {
+    if (group.length === 1) {
+      keptGames.push(group[0]);
+      continue;
+    }
+
+    // Priority: 1) has sumula or events > 2) status === 'finalizado' > 3) status === 'em_andamento' > 4) oldest/canonical id
+    const sorted = [...group].sort((a, b) => {
+      const aLinked = hasLinkedRecords(a.id) ? 1 : 0;
+      const bLinked = hasLinkedRecords(b.id) ? 1 : 0;
+      if (bLinked !== aLinked) return bLinked - aLinked;
+
+      const sDiff = statusPriority(b.status) - statusPriority(a.status);
+      if (sDiff !== 0) return sDiff;
+
+      const aScore = a.placarMandante !== null && a.placarVisitante !== null ? 1 : 0;
+      const bScore = b.placarMandante !== null && b.placarVisitante !== null ? 1 : 0;
+      if (bScore !== aScore) return bScore - aScore;
+
+      const numA = a.numeroJogo ?? 9999;
+      const numB = b.numeroJogo ?? 9999;
+      if (numA !== numB) return numA - numB;
+
+      return a.id.localeCompare(b.id);
+    });
+
+    const winnerBase = sorted[0];
+    const removed = sorted.slice(1);
+    let mergedWinner: Jogo = { ...winnerBase };
+
+    // Fill missing score/metadata on kept match from duplicates (respecting inverted orientation!)
+    for (const dup of removed) {
+      const swapped =
+        dup.timeMandanteId === mergedWinner.timeVisitanteId &&
+        dup.timeVisitanteId === mergedWinner.timeMandanteId;
+      idRemap.set(dup.id, { targetId: mergedWinner.id, swapped });
+
+      const dupPm = swapped ? dup.placarVisitante : dup.placarMandante;
+      const dupPv = swapped ? dup.placarMandante : dup.placarVisitante;
+      if (
+        (mergedWinner.placarMandante === null || mergedWinner.placarVisitante === null) &&
+        dupPm !== null &&
+        dupPv !== null
+      ) {
+        mergedWinner = {
+          ...mergedWinner,
+          placarMandante: dupPm,
+          placarVisitante: dupPv,
+          status:
+            mergedWinner.status === 'agendado' && dup.status !== 'agendado'
+              ? dup.status
+              : mergedWinner.status,
+        };
+      }
+      if (!mergedWinner.dataIso && dup.dataIso) {
+        mergedWinner = { ...mergedWinner, dataIso: dup.dataIso };
+      }
+      if (!mergedWinner.observacoes && dup.observacoes) {
+        mergedWinner = { ...mergedWinner, observacoes: dup.observacoes };
+      }
+    }
+
+    keptGames.push(mergedWinner);
+
+    const remappedSumulas = (state.sumulas || []).filter((s) =>
+      removed.some((r) => r.id === s.jogoId)
+    ).length;
+    const remappedEventos = (state.eventos || []).filter((e) =>
+      removed.some((r) => r.id === e.jogoId)
+    ).length;
+
+    groups.push({
+      canonicalKey,
+      kept: mergedWinner,
+      removed,
+      remappedSumulas,
+      remappedEventos,
+    });
+  }
+
+  if (groups.length === 0) {
+    return { nextState: state, removedCount: 0, groups: [] };
+  }
+
+  // Remap sumulas (merge/dedup by target jogoId)
+  const sumulaByJogo = new Map<string, SumulaJogo>();
+  for (const s of state.sumulas || []) {
+    const remap = idRemap.get(s.jogoId);
+    const targetJogoId = remap ? remap.targetId : s.jogoId;
+    const normalizedSumula: SumulaJogo = remap
+      ? {
+          ...s,
+          jogoId: targetJogoId,
+          escalacaoMandanteIds: remap.swapped
+            ? s.escalacaoVisitanteIds
+            : s.escalacaoMandanteIds,
+          escalacaoVisitanteIds: remap.swapped
+            ? s.escalacaoMandanteIds
+            : s.escalacaoVisitanteIds,
+        }
+      : s;
+
+    const existing = sumulaByJogo.get(targetJogoId);
+    if (!existing) {
+      sumulaByJogo.set(targetJogoId, normalizedSumula);
+    } else {
+      const existingWeight =
+        (existing.encerrada ? 10 : 0) +
+        (existing.escalacaoMandanteIds?.length || 0) +
+        (existing.escalacaoVisitanteIds?.length || 0);
+      const nextWeight =
+        (normalizedSumula.encerrada ? 10 : 0) +
+        (normalizedSumula.escalacaoMandanteIds?.length || 0) +
+        (normalizedSumula.escalacaoVisitanteIds?.length || 0);
+      if (nextWeight > existingWeight) {
+        sumulaByJogo.set(targetJogoId, normalizedSumula);
+      }
+    }
+  }
+
+  // Remap eventos (always preserving original evento.timeId)
+  const nextEventos = (state.eventos || []).map((ev) => {
+    const remap = idRemap.get(ev.jogoId);
+    if (!remap) return ev;
+    return {
+      ...ev,
+      jogoId: remap.targetId,
+    };
+  });
+
+  // Remap legacy gols & votosCraque
+  const nextGols = (state.gols || []).map((g) => {
+    const remap = idRemap.get(g.jogoId);
+    return remap ? { ...g, jogoId: remap.targetId } : g;
+  });
+  const nextVotosCraque = (state.votosCraque || []).map((v) => {
+    const remap = idRemap.get(v.jogoId);
+    return remap ? { ...v, jogoId: remap.targetId } : v;
+  });
+
+  const removedCount = gruposTotalRemoved(groups);
+
+  return {
+    nextState: {
+      ...state,
+      jogos: ordenarJogos(keptGames),
+      sumulas: Array.from(sumulaByJogo.values()),
+      eventos: nextEventos,
+      gols: nextGols,
+      votosCraque: nextVotosCraque,
+    },
+    removedCount,
+    groups,
+  };
+}
+
+function gruposTotalRemoved(groups: DuplicateMatchGroupInfo[]): number {
+  return groups.reduce((acc, g) => acc + g.removed.length, 0);
+}
 
 export function ordenarJogos(jogos: Jogo[]): Jogo[] {
   return [...jogos].sort((a, b) => {
@@ -76,6 +310,16 @@ export function obterPlacarEfetivoJogo(
   if (jogo.status === 'cancelado' || jogo.status === 'adiado') {
     return null;
   }
+
+  // Jogos finalizados (por súmula encerrada, edição da Direção ou importação Copa Fácil) respeitam o placar oficial gravado no jogo
+  if (
+    jogo.status === 'finalizado' &&
+    jogo.placarMandante !== null &&
+    jogo.placarVisitante !== null
+  ) {
+    return { mandante: jogo.placarMandante, visitante: jogo.placarVisitante };
+  }
+
   const sumula = sumulas.find((s) => s.jogoId === jogo.id);
   const jogoEventos = eventos.filter((e) => e.jogoId === jogo.id);
 
@@ -781,6 +1025,105 @@ export interface JogadoresRodadaResumo {
   roundStats: Record<string, EstatisticaJogador>;
 }
 
+export interface DiaDeVotacaoInfo {
+  rodadaRef: number;
+  dataIso: string;
+  dataFormatada: string;
+  ordinalLabel: string;
+  tituloCompleto: string;
+  jogosDoDia: Jogo[];
+}
+
+const ORDINAL_ESCOLHA_FEM = [
+  'Primeira',
+  'Segunda',
+  'Terceira',
+  'Quarta',
+  'Quinta',
+  'Sexta',
+  'Sétima',
+  'Oitava',
+  'Nona',
+  'Décima',
+];
+
+export function formatDataBrShort(dataIso?: string, fallbackLabel?: string): string {
+  if (dataIso && /^\d{4}-\d{2}-\d{2}/.test(dataIso)) {
+    const [y, m, d] = dataIso.slice(0, 10).split('-');
+    return `${d}/${m}/${y}`;
+  }
+  if (fallbackLabel) {
+    const m = fallbackLabel.match(/(\d{2}\/\d{2}(?:\/\d{4})?)/);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+export function getOrdinalRodadaEscolhaLabel(index1Based: number): string {
+  if (index1Based >= 1 && index1Based <= ORDINAL_ESCOLHA_FEM.length) {
+    return `${ORDINAL_ESCOLHA_FEM[index1Based - 1]} rodada de escolha`;
+  }
+  return `${index1Based}ª rodada de escolha`;
+}
+
+export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
+  const validGames = jogos.filter(
+    (j) => (Number(j.rodada) || 0) >= 1 && (Number(j.rodada) || 0) < RODADA_SELECAO_CAMPEONATO
+  );
+
+  // Agrupa jogos por dia real (dataIso); se faltar dataIso, agrupa por rodada
+  const byDayMap = new Map<string, Jogo[]>();
+  for (const j of ordenarJogos(validGames)) {
+    const iso =
+      j.dataIso && /^\d{4}-\d{2}-\d{2}/.test(j.dataIso)
+        ? j.dataIso.slice(0, 10)
+        : `rodada-${j.rodada}`;
+    const arr = byDayMap.get(iso) || [];
+    arr.push(j);
+    byDayMap.set(iso, arr);
+  }
+
+  const sortedKeys = Array.from(byDayMap.keys()).sort((a, b) => a.localeCompare(b));
+  if (sortedKeys.length === 0) {
+    return [
+      {
+        rodadaRef: 1,
+        dataIso: '',
+        dataFormatada: 'Data a definir',
+        ordinalLabel: 'Primeira rodada de escolha',
+        tituloCompleto: 'Primeira rodada de escolha',
+        jogosDoDia: [],
+      },
+    ];
+  }
+
+  return sortedKeys.map((key, idx) => {
+    const list = byDayMap.get(key) || [];
+    const minRodada = list.reduce(
+      (acc, g) => Math.min(acc, Math.trunc(Number(g.rodada) || idx + 1)),
+      idx + 1
+    );
+    const rodadaRef = minRodada >= 1 && minRodada < RODADA_SELECAO_CAMPEONATO ? minRodada : idx + 1;
+    const isIso = /^\d{4}-\d{2}-\d{2}$/.test(key);
+    const dataFormatada = isIso
+      ? formatDataBrShort(key, list[0]?.rotuloData)
+      : formatDataBrShort(undefined, list[0]?.rotuloData) || `Dia ${idx + 1}`;
+    const ordinalLabel = getOrdinalRodadaEscolhaLabel(idx + 1);
+    const tituloCompleto = dataFormatada
+      ? `${ordinalLabel} — Dia ${dataFormatada}`
+      : ordinalLabel;
+
+    return {
+      rodadaRef,
+      dataIso: isIso ? key : '',
+      dataFormatada,
+      ordinalLabel,
+      tituloCompleto,
+      jogosDoDia: list,
+    };
+  });
+}
+
 export function getRodadasCampeonato(jogos: Jogo[] = []): number[] {
   const nonFinalSet = new Set<number>();
   const allSet = new Set<number>();
@@ -801,17 +1144,26 @@ export function getRodadasCampeonato(jogos: Jogo[] = []): number[] {
 
 export function getJogadoresQueAtuaramNaRodada(params: {
   rodada: number;
+  dataIsoFilter?: string;
   jogos: Jogo[];
   sumulas: SumulaJogo[];
   eventos: JogoEvento[];
   associados: Associado[];
   times?: TimeCampeonato[];
 }): JogadoresRodadaResumo {
-  const { rodada, jogos, sumulas, eventos, associados, times = [] } = params;
+  const { rodada, dataIsoFilter, jogos, sumulas, eventos, associados, times = [] } = params;
   const roundGames =
     rodada === RODADA_SELECAO_CAMPEONATO
       ? jogos.filter(
           (j) =>
+            j.rodada < RODADA_SELECAO_CAMPEONATO &&
+            j.status !== 'cancelado' &&
+            j.status !== 'adiado'
+        )
+      : dataIsoFilter
+      ? jogos.filter(
+          (j) =>
+            j.dataIso?.slice(0, 10) === dataIsoFilter.slice(0, 10) &&
             j.rodada < RODADA_SELECAO_CAMPEONATO &&
             j.status !== 'cancelado' &&
             j.status !== 'adiado'
@@ -886,18 +1238,27 @@ export interface ResultadoSelecaoLivre {
 
 export function calcularResultadoSelecaoLivre(params: {
   rodada: number;
+  dataIsoFilter?: string;
   votos: VotoCapitaoRodada[];
   associados: Associado[];
   jogos: Jogo[];
   eventos: JogoEvento[];
   sumulas: SumulaJogo[];
 }): ResultadoSelecaoLivre {
-  const { rodada, votos, associados, jogos, eventos, sumulas } = params;
+  const { rodada, dataIsoFilter, votos, associados, jogos, eventos, sumulas } = params;
   const assocMap = new Map(associados.map((a) => [a.id, a]));
   const roundGames =
     rodada === RODADA_SELECAO_CAMPEONATO
       ? jogos.filter(
           (j) =>
+            j.rodada < RODADA_SELECAO_CAMPEONATO &&
+            j.status !== 'cancelado' &&
+            j.status !== 'adiado'
+        )
+      : dataIsoFilter
+      ? jogos.filter(
+          (j) =>
+            j.dataIso?.slice(0, 10) === dataIsoFilter.slice(0, 10) &&
             j.rodada < RODADA_SELECAO_CAMPEONATO &&
             j.status !== 'cancelado' &&
             j.status !== 'adiado'

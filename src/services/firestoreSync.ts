@@ -1,4 +1,4 @@
-import { signInAnonymously, signOut } from 'firebase/auth';
+import { signInAnonymously, signOut, User } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -30,22 +30,31 @@ import {
   FinanceiroMovimento,
   FinanceiroMovimentoPublicoItem,
   FinanceiroResumoPublico,
+  InscricaoCampeonatoRegistro,
+  Jogo,
+  JogoEvento,
   MemorialData,
   MemorialHomenagem,
   Pagamento,
   ParticipacaoMensal,
   PresencaRegistro,
+  SumulaJogo,
   VotoAnulacaoRegistro,
   VotoCapitaoRodada,
   VotoCraque,
+  VotoEleicaoCapitao,
 } from '../types/club';
 import {
   buildAutoEntradasEAreceber,
   calcularFluxoCaixaExtrato,
 } from '../utils/financeiroHelpers';
+import { hasMinimumRosterIntegrity } from '../utils/rosterRepair';
 import {
   calcularClassificacaoComImportada,
+  chaveCanonicaJogo,
   getRodadasCampeonato,
+  limparJogosDuplicadosState,
+  ordenarJogos,
 } from '../utils/tournamentEngine';
 
 const PUBLIC_DOC_PATH = 'clube_publico/main';
@@ -375,6 +384,10 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     },
     disciplinaProcessos: state.disciplinaProcessos || [],
     disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
+    disciplinaRegulamentoCampeonato: state.disciplinaRegulamentoCampeonato || '',
+    disciplinaScopeVersion: state.disciplinaScopeVersion ?? 2,
+    eleicaoCapitaesConfig: state.eleicaoCapitaesConfig,
+    inscricoes2027Config: state.inscricoes2027Config,
     rodada1SeedVersion: state.rodada1SeedVersion ?? 1,
     })
   );
@@ -438,6 +451,104 @@ export async function verifyIsFirebaseAdmin(
   }
 }
 
+export interface DiretoriaPinSessionResult {
+  ok: boolean;
+  uid?: string;
+  permissionDenied?: boolean;
+  anonymousDisabled?: boolean;
+  offline?: boolean;
+  message?: string;
+}
+
+export async function ativarSessaoDiretoriaPinFirebase(
+  pin: string
+): Promise<DiretoriaPinSessionResult> {
+  const cleanPin = pin.trim();
+  if (!cleanPin) {
+    return { ok: false, message: 'Informe o PIN da Diretoria.' };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      offline: true,
+      message: 'Sem conexão com a internet para validar o PIN da Diretoria no servidor.',
+    };
+  }
+
+  const authRes = await ensureAnonymousFirebaseAuth();
+  if (!authRes.ok || !authRes.uid) {
+    return {
+      ok: false,
+      anonymousDisabled: authRes.anonymousDisabled,
+      offline: authRes.offline,
+      message:
+        authRes.message ||
+        'Não foi possível autenticar a sessão no Firebase para validar o PIN.',
+    };
+  }
+
+  try {
+    await setDoc(doc(db, 'diretoria_sessoes', authRes.uid), {
+      chave: cleanPin,
+      criadoEm: new Date().toISOString(),
+    });
+    await waitForPendingWrites(db);
+    return { ok: true, uid: authRes.uid };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const permissionDenied =
+      code === 'permission-denied' ||
+      msg.includes('PERMISSION_DENIED') ||
+      msg.toLowerCase().includes('permission');
+    return {
+      ok: false,
+      permissionDenied,
+      message: permissionDenied
+        ? 'PIN da Diretoria recusado pelo Firestore (confira config_seguranca/diretoria no Console do Firebase).'
+        : `Falha ao validar PIN da Diretoria no Firestore (${code || msg}).`,
+    };
+  }
+}
+
+export async function encerrarSessaoDiretoriaPinFirebase(): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  try {
+    await deleteDoc(doc(db, 'diretoria_sessoes', uid));
+  } catch {
+    // Sessão pode já ter sido encerrada ou estar offline
+  }
+}
+
+export async function verificarSessaoDiretoriaNoServidor(
+  user: User | null
+): Promise<boolean> {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  if (user.emailVerified && EMAILS_DIRECAO.includes(email)) {
+    return true;
+  }
+  try {
+    const pinSnap = await getDocFromServer(doc(db, 'diretoria_sessoes', user.uid));
+    if (pinSnap.exists()) return true;
+  } catch {
+    // Sessão PIN não confirmada ou offline
+  }
+  if (!user.isAnonymous && user.emailVerified) {
+    try {
+      const adminSnap = await getDocFromServer(doc(db, 'admins', user.uid));
+      if (adminSnap.exists()) return true;
+    } catch {
+      // Sem registro de admin
+    }
+  }
+  return false;
+}
+
 export interface PublicSyncFeedback {
   status: 'idle' | 'saving' | 'saved' | 'needs_auth' | 'error';
   message?: string;
@@ -451,51 +562,309 @@ export interface PublicPublishResult {
   offline?: boolean;
   queued?: boolean;
   sizeExceeded?: boolean;
+  rosterIncomplete?: boolean;
+  sizeKb?: number;
   updatedAt?: string;
+  newRevision?: number;
+  mergedFromServer?: boolean;
+  mergedPayload?: Partial<ClubStoreState>;
   message: string;
 }
 
+function mergeArrayByIdNewest<T extends { id: string }>(
+  serverList: T[] | undefined,
+  localList: T[] | undefined,
+  localIsNewer: boolean
+): T[] {
+  const sArr = Array.isArray(serverList) ? serverList : [];
+  const lArr = Array.isArray(localList) ? localList : [];
+  const map = new Map<string, T>();
+  if (localIsNewer) {
+    sArr.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+    lArr.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+  } else {
+    lArr.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+    sArr.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+  }
+  return Array.from(map.values());
+}
+
+function mergePublicPayloads(
+  serverRaw: Record<string, unknown>,
+  localRaw: Record<string, unknown>,
+  serverUpdatedAt?: string,
+  localEditedAtIso?: string
+): Record<string, unknown> {
+  const serverMs = serverUpdatedAt ? Date.parse(serverUpdatedAt) || 0 : 0;
+  const localMs = localEditedAtIso ? Date.parse(localEditedAtIso) || Date.now() : Date.now();
+  const localIsNewer = localMs >= serverMs;
+
+  const s = serverRaw as Partial<ClubStoreState>;
+  const l = localRaw as Partial<ClubStoreState>;
+
+  // 1. Jogos combinados por chaveCanonicaJogo
+  const sJogos = Array.isArray(s.jogos) ? s.jogos : [];
+  const lJogos = Array.isArray(l.jogos) ? l.jogos : [];
+  const jogosByKey = new Map<string, Jogo>();
+  const oldIdToCanonicalId = new Map<string, { targetId: string; swapped: boolean }>();
+
+  const statusRank = (st?: Jogo['status']) =>
+    st === 'finalizado' ? 3 : st === 'em_andamento' ? 2 : 1;
+
+  for (const sj of sJogos) {
+    jogosByKey.set(chaveCanonicaJogo(sj), sj);
+  }
+  for (const lj of lJogos) {
+    const key = chaveCanonicaJogo(lj);
+    const existing = jogosByKey.get(key);
+    if (!existing) {
+      jogosByKey.set(key, lj);
+      continue;
+    }
+    const swapped =
+      lj.timeMandanteId === existing.timeVisitanteId &&
+      lj.timeVisitanteId === existing.timeMandanteId;
+    if (lj.id !== existing.id || swapped) {
+      oldIdToCanonicalId.set(lj.id, { targetId: existing.id, swapped });
+    }
+    const lPm = swapped ? lj.placarVisitante : lj.placarMandante;
+    const lPv = swapped ? lj.placarMandante : lj.placarVisitante;
+    const sHasScore =
+      existing.placarMandante !== null && existing.placarVisitante !== null;
+    const lHasScore = lPm !== null && lPv !== null;
+    const preferLocalScore =
+      lHasScore && (!sHasScore || localIsNewer || statusRank(lj.status) > statusRank(existing.status));
+    const finalStatus =
+      statusRank(lj.status) > statusRank(existing.status)
+        ? lj.status
+        : localIsNewer && lHasScore
+        ? lj.status
+        : existing.status;
+    jogosByKey.set(key, {
+      ...existing,
+      ...(localIsNewer ? { horario: lj.horario || existing.horario, dataIso: lj.dataIso || existing.dataIso, rotuloData: lj.rotuloData || existing.rotuloData } : {}),
+      placarMandante: preferLocalScore ? lPm : existing.placarMandante,
+      placarVisitante: preferLocalScore ? lPv : existing.placarVisitante,
+      status: finalStatus,
+      observacoes:
+        localIsNewer && lj.observacoes
+          ? lj.observacoes
+          : existing.observacoes || lj.observacoes,
+    });
+  }
+  const mergedJogos = ordenarJogos(Array.from(jogosByKey.values()));
+
+  // 2. Súmulas por jogoId canônico (preferindo mais recente ou encerrada/mais completa)
+  const normalizeSumula = (sum: SumulaJogo): SumulaJogo => {
+    const remap = oldIdToCanonicalId.get(sum.jogoId);
+    if (!remap) return sum;
+    return {
+      ...sum,
+      jogoId: remap.targetId,
+      escalacaoMandanteIds: remap.swapped
+        ? sum.escalacaoVisitanteIds
+        : sum.escalacaoMandanteIds,
+      escalacaoVisitanteIds: remap.swapped
+        ? sum.escalacaoMandanteIds
+        : sum.escalacaoVisitanteIds,
+    };
+  };
+  const sumulaMap = new Map<string, SumulaJogo>();
+  const scoreSumula = (sum: SumulaJogo) =>
+    (sum.encerrada ? 100 : 0) +
+    (sum.escalacaoMandanteIds?.length || 0) +
+    (sum.escalacaoVisitanteIds?.length || 0);
+
+  for (const ss of Array.isArray(s.sumulas) ? s.sumulas : []) {
+    const norm = normalizeSumula(ss);
+    sumulaMap.set(norm.jogoId, norm);
+  }
+  for (const ls of Array.isArray(l.sumulas) ? l.sumulas : []) {
+    const norm = normalizeSumula(ls);
+    const prev = sumulaMap.get(norm.jogoId);
+    if (!prev) {
+      sumulaMap.set(norm.jogoId, norm);
+    } else {
+      const getSumulaTs = (sum: SumulaJogo) => {
+        const lastHist = sum.historico?.[sum.historico.length - 1]?.dataHora;
+        return Date.parse(lastHist || sum.dataHora || '') || 0;
+      };
+      const prevAt = getSumulaTs(prev);
+      const nextAt = getSumulaTs(norm);
+      if (nextAt > prevAt || (nextAt === prevAt && (scoreSumula(norm) > scoreSumula(prev) || localIsNewer))) {
+        sumulaMap.set(norm.jogoId, norm);
+      }
+    }
+  }
+  const mergedSumulas = Array.from(sumulaMap.values());
+
+  // 3. Eventos união por id (remap jogoId, mantendo timeId)
+  const normalizeEvento = (ev: JogoEvento): JogoEvento => {
+    const remap = oldIdToCanonicalId.get(ev.jogoId);
+    return remap ? { ...ev, jogoId: remap.targetId } : ev;
+  };
+  const mergedEventos = mergeArrayByIdNewest(
+    (Array.isArray(s.eventos) ? s.eventos : []).map(normalizeEvento),
+    (Array.isArray(l.eventos) ? l.eventos : []).map(normalizeEvento),
+    localIsNewer
+  );
+
+  // 4. Associados — preserva timeId/numeroCamisa/ehGoleiro/ehCapitao se presentes em qualquer lado
+  const sAssocMap = new Map((Array.isArray(s.associados) ? s.associados : []).map((a) => [a.id, a]));
+  const lAssocMap = new Map((Array.isArray(l.associados) ? l.associados : []).map((a) => [a.id, a]));
+  const allAssocIds = new Set([...sAssocMap.keys(), ...lAssocMap.keys()]);
+  const mergedAssociados: Associado[] = [];
+  for (const id of allAssocIds) {
+    const sa = sAssocMap.get(id);
+    const la = lAssocMap.get(id);
+    if (sa && la) {
+      const base = localIsNewer ? la : sa;
+      const other = localIsNewer ? sa : la;
+      mergedAssociados.push({
+        ...other,
+        ...base,
+        timeId: base.timeId || other.timeId,
+        numeroCamisa: base.numeroCamisa ?? other.numeroCamisa,
+        ehGoleiro: base.ehGoleiro ?? other.ehGoleiro,
+        ehCapitao: base.ehCapitao ?? other.ehCapitao,
+      });
+    } else if (sa || la) {
+      mergedAssociados.push((sa || la)!);
+    }
+  }
+
+  // 5. Outras coleções por ID + configurações mais recentes
+  const votacaoLiberadas = Array.from(
+    new Set([
+      ...(Array.isArray(s.votacaoRodadasLiberadas) ? s.votacaoRodadasLiberadas : []),
+      ...(Array.isArray(l.votacaoRodadasLiberadas) ? l.votacaoRodadasLiberadas : []),
+    ])
+  ).sort((a, b) => a - b);
+
+  const classificacaoImportada = localIsNewer
+    ? l.classificacaoImportada !== undefined
+      ? l.classificacaoImportada
+      : s.classificacaoImportada
+    : s.classificacaoImportada !== undefined
+    ? s.classificacaoImportada
+    : l.classificacaoImportada;
+
+  return sanitizeLargeInlineAssets(
+    stripUndefinedDeep({
+      ...(localIsNewer ? s : l),
+      ...(localIsNewer ? l : s),
+      times: mergeArrayByIdNewest(s.times, l.times, localIsNewer),
+      elencoJogadores: mergeArrayByIdNewest(
+        s.elencoJogadores,
+        l.elencoJogadores,
+        localIsNewer
+      ),
+      jogos: mergedJogos,
+      sumulas: mergedSumulas,
+      eventos: mergedEventos,
+      associados: mergedAssociados,
+      gols: mergeArrayByIdNewest(s.gols, l.gols, localIsNewer),
+      calendario: mergeArrayByIdNewest(s.calendario, l.calendario, localIsNewer),
+      calendarioPresencas: mergeArrayByIdNewest(
+        s.calendarioPresencas,
+        l.calendarioPresencas,
+        localIsNewer
+      ),
+      eventosPontuacao: mergeArrayByIdNewest(
+        s.eventosPontuacao,
+        l.eventosPontuacao,
+        localIsNewer
+      ),
+      disciplinaProcessos: mergeArrayByIdNewest(
+        s.disciplinaProcessos,
+        l.disciplinaProcessos,
+        localIsNewer
+      ),
+      memorialHomenagens: mergeArrayByIdNewest(
+        s.memorialHomenagens,
+        l.memorialHomenagens,
+        localIsNewer
+      ),
+      campeoesHistoricos: mergeArrayByIdNewest(
+        s.campeoesHistoricos,
+        l.campeoesHistoricos,
+        localIsNewer
+      ),
+      votacaoRodadasLiberadas: votacaoLiberadas,
+      classificacaoImportada: classificacaoImportada ?? null,
+    })
+  );
+}
+
 export async function pushPublicStateConfirmedToFirestore(
-  state: ClubStoreState
+  state: ClubStoreState,
+  options?: {
+    baseRevision?: number;
+    localEditedAtIso?: string;
+    bypassRosterGuard?: boolean;
+  }
 ): Promise<PublicPublishResult> {
   const user = auth.currentUser;
-  const payload = buildPublicPayload(state);
+  const cleanedState = limparJogosDuplicadosState(state).nextState;
+
+  if (!options?.bypassRosterGuard) {
+    const integrity = hasMinimumRosterIntegrity(cleanedState);
+    if (!integrity.ok) {
+      return {
+        ok: false,
+        rosterIncomplete: true,
+        message: `Elencos incompletos (${integrity.validCount}/${integrity.expectedCount} atletas com time válido — ${integrity.pct}%). Abra "Verificar elencos" e use "Reparar elencos" antes de publicar.`,
+      };
+    }
+  }
+
+  const payload = buildPublicPayload(cleanedState);
   const updatedAt = new Date().toISOString();
+  const baseRevision = options?.baseRevision ?? 0;
   const body = {
     schemaVersion: 2,
+    revision: baseRevision + 1,
     updatedAt,
     updatedByUid: user?.uid || 'diretoria_pin',
     payload,
   };
 
-  try {
-    const approxBytes = new TextEncoder().encode(JSON.stringify(body)).length;
-    if (approxBytes > 980_000) {
-      return {
-        ok: false,
-        sizeExceeded: true,
-        message: `Os dados públicos do campeonato atingiram ${Math.round(
-          approxBytes / 1024
-        )} KB (limite 980 KB do Firestore). Remova imagens ou arquivos grandes antes de publicar.`,
-      };
-    }
-    if (approxBytes > 700_000) {
-      console.warn(
-        `[Firestore] clube_publico/main aproximando do limite de 1 MB (${Math.round(
-          approxBytes / 1024
-        )} KB).`
-      );
-    }
-  } catch {
-    // ignore size estimate error
+  let sizeKb = estimateJsonSizeKb(body);
+  if (sizeKb > 980) {
+    return {
+      ok: false,
+      sizeExceeded: true,
+      sizeKb,
+      message: `Os dados públicos do campeonato atingiram ${Math.round(
+        sizeKb
+      )} KB (limite 980 KB do Firestore). Remova imagens ou arquivos grandes antes de publicar.`,
+    };
+  }
+  if (sizeKb > 700) {
+    console.warn(
+      `[Firestore] clube_publico/main aproximando do limite de 1 MB (${sizeKb} KB).`
+    );
   }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    enqueueOfflineMutation({ kind: 'public_state', docId: 'main', data: body });
+    enqueueOfflineMutation({
+      kind: 'public_state',
+      docId: 'main',
+      data: { ...body, baseRevision },
+    });
     return {
       ok: false,
       offline: true,
       queued: true,
+      sizeKb,
       message:
         'Sem conexão com a internet. A alteração foi salva neste aparelho e será publicada automaticamente ao reconectar.',
     };
@@ -503,56 +872,126 @@ export async function pushPublicStateConfirmedToFirestore(
 
   try {
     const publicRef = doc(db, 'clube_publico', 'main');
-    await setDoc(publicRef, body);
-    await waitForPendingWrites(db);
-    const verifySnap = await getDocFromServer(publicRef);
-    if (!verifySnap.exists()) {
-      return {
-        ok: false,
-        message:
-          'O servidor do Firestore não confirmou a publicação em clube_publico/main. Tente novamente.',
+    const txOutcome = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(publicRef);
+      const serverData = snap.exists()
+        ? (snap.data() as {
+            revision?: unknown;
+            updatedAt?: string;
+            payload?: Record<string, unknown>;
+          })
+        : null;
+      const serverRevision =
+        typeof serverData?.revision === 'number' && Number.isFinite(serverData.revision)
+          ? serverData.revision
+          : 0;
+
+      const shouldMerge =
+        snap.exists() &&
+        Boolean(serverData?.payload) &&
+        serverRevision > baseRevision;
+
+      const finalPayload = shouldMerge && serverData?.payload
+        ? mergePublicPayloads(
+            serverData.payload,
+            payload,
+            serverData.updatedAt,
+            options?.localEditedAtIso || updatedAt
+          )
+        : payload;
+
+      const nextRevision = serverRevision + 1;
+      const finalBody = {
+        schemaVersion: 2,
+        revision: nextRevision,
+        updatedAt,
+        updatedByUid: user?.uid || 'diretoria_pin',
+        payload: finalPayload,
       };
-    }
+
+      const finalSizeKb = estimateJsonSizeKb(finalBody);
+      if (finalSizeKb > 980) {
+        throw new Error(`SIZE_EXCEEDED::${finalSizeKb}`);
+      }
+
+      tx.set(publicRef, finalBody);
+      return {
+        finalSizeKb,
+        nextRevision,
+        mergedFromServer: shouldMerge,
+        finalPayload,
+      };
+    });
+
+    await waitForPendingWrites(db);
+    sizeKb = txOutcome.finalSizeKb;
+
     const cleanQueue = readOfflineQueue().filter(
       (item) => !(item.kind === 'public_state' && item.docId === 'main')
     );
     writeOfflineQueue(cleanQueue);
+
     return {
       ok: true,
       updatedAt,
-      message: 'Classificação oficial salva e sincronizada para todos.',
+      sizeKb,
+      newRevision: txOutcome.nextRevision,
+      mergedFromServer: txOutcome.mergedFromServer,
+      mergedPayload: txOutcome.mergedFromServer
+        ? (txOutcome.finalPayload as Partial<ClubStoreState>)
+        : undefined,
+      message: txOutcome.mergedFromServer
+        ? 'Publicado com mesclagem automática das alterações feitas por outra pessoa.'
+        : 'Classificação oficial salva e sincronizada para todos.',
     };
   } catch (err: unknown) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (rawMsg.startsWith('SIZE_EXCEEDED::')) {
+      const exceededKb = Number(rawMsg.split('::')[1] || 980);
+      return {
+        ok: false,
+        sizeExceeded: true,
+        sizeKb: exceededKb,
+        message: `Após mesclar com o servidor, o documento atingiu ${Math.round(
+          exceededKb
+        )} KB (limite 980 KB do Firestore). Remova arquivos grandes antes de publicar.`,
+      };
+    }
+
     handleFirestoreError(err, OperationType.WRITE, PUBLIC_DOC_PATH);
     const code =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code || '')
         : '';
-    const msg = err instanceof Error ? err.message : String(err);
 
     if (
       code === 'permission-denied' ||
-      msg.includes('PERMISSION_DENIED') ||
-      msg.toLowerCase().includes('permission')
+      rawMsg.includes('PERMISSION_DENIED') ||
+      rawMsg.toLowerCase().includes('permission')
     ) {
       return {
         ok: false,
         permissionDenied: true,
         message:
-          'Permissão negada no Firestore ao gravar clube_publico/main. Verifique as regras publicadas do Firestore.',
+          'Permissão negada no Firestore ao gravar clube_publico/main. Verifique o PIN da Diretoria e as regras do Firestore.',
       };
     }
 
     if (
       code === 'unavailable' ||
-      msg.toLowerCase().includes('offline') ||
-      msg.toLowerCase().includes('network')
+      rawMsg.toLowerCase().includes('offline') ||
+      rawMsg.toLowerCase().includes('network')
     ) {
-      enqueueOfflineMutation({ kind: 'public_state', docId: 'main', data: body });
+      enqueueOfflineMutation({
+        kind: 'public_state',
+        docId: 'main',
+        data: { ...body, baseRevision },
+      });
       return {
         ok: false,
         offline: true,
         queued: true,
+        sizeKb,
         message:
           'Conexão instável com o Firestore. Alteração colocada na fila local para reenvio automático.',
       };
@@ -560,7 +999,7 @@ export async function pushPublicStateConfirmedToFirestore(
 
     return {
       ok: false,
-      message: `Falha ao salvar Classificação Oficial no Firestore (${code || msg}).`,
+      message: `Falha ao salvar Classificação Oficial no Firestore (${code || rawMsg}).`,
     };
   }
 }
@@ -574,6 +1013,7 @@ export async function forceFetchPublicStateFromServer(): Promise<{
   ok: boolean;
   payload?: Partial<ClubStoreState>;
   updatedAt?: string;
+  revision?: number;
   message?: string;
 }> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -590,7 +1030,11 @@ export async function forceFetchPublicStateFromServer(): Promise<{
         message: 'Nenhum dado publicado encontrado no Firestore (clube_publico/main).',
       };
     }
-    const raw = snap.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
+    const raw = snap.data() as {
+      payload?: Partial<ClubStoreState>;
+      updatedAt?: string;
+      revision?: number;
+    };
     if (!raw?.payload) {
       return {
         ok: false,
@@ -601,6 +1045,7 @@ export async function forceFetchPublicStateFromServer(): Promise<{
       ok: true,
       payload: raw.payload,
       updatedAt: raw.updatedAt || new Date().toISOString(),
+      revision: typeof raw.revision === 'number' ? raw.revision : 0,
     };
   } catch (err: unknown) {
     handleFirestoreError(err, OperationType.GET, PUBLIC_DOC_PATH);
@@ -609,6 +1054,28 @@ export async function forceFetchPublicStateFromServer(): Promise<{
       ok: false,
       message: `Não foi possível atualizar do servidor (${msg}).`,
     };
+  }
+}
+
+export async function fetchPublicServerMetadata(): Promise<{
+  ok: boolean;
+  updatedAt?: string;
+  revision?: number;
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false };
+  }
+  try {
+    const snap = await getDocFromServer(doc(db, 'clube_publico', 'main'));
+    if (!snap.exists()) return { ok: false };
+    const raw = snap.data() as { updatedAt?: string; revision?: number };
+    return {
+      ok: true,
+      updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+      revision: typeof raw.revision === 'number' ? raw.revision : undefined,
+    };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -953,19 +1420,81 @@ export async function pushMemorialHomenagemToFirestore(
   }
 }
 
-export async function flushOfflineQueue(): Promise<{ flushed: number; remaining: number }> {
+export async function flushOfflineQueue(
+  includeDiretoria = false
+): Promise<{ flushed: number; remaining: number }> {
   const queue = readOfflineQueue();
   if (queue.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return { flushed: 0, remaining: queue.length };
   }
 
+  const DIRETORIA_QUEUE_KINDS = new Set<OfflineMutation['kind']>([
+    'public_state',
+    'private_finance',
+    'participacao',
+    'financeiro_config',
+    'financeiro_movimento',
+    'memorial',
+  ]);
+
   const remaining: OfflineMutation[] = [];
   let flushed = 0;
 
   for (const item of queue) {
+    if (!includeDiretoria && DIRETORIA_QUEUE_KINDS.has(item.kind)) {
+      remaining.push(item);
+      continue;
+    }
     try {
       if (item.kind === 'public_state') {
-        await setDoc(doc(db, 'clube_publico', item.docId), item.data);
+        const publicRef = doc(db, 'clube_publico', item.docId);
+        const queuedPayload = item.data?.payload as Record<string, unknown> | undefined;
+        const queuedUpdatedAt =
+          typeof item.data?.updatedAt === 'string'
+            ? item.data.updatedAt
+            : item.createdAt;
+        const queuedBaseRev =
+          typeof item.data?.baseRevision === 'number' ? item.data.baseRevision : 0;
+
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(publicRef);
+          const serverData = snap.exists()
+            ? (snap.data() as {
+                revision?: unknown;
+                updatedAt?: string;
+                payload?: Record<string, unknown>;
+              })
+            : null;
+          const serverRev =
+            typeof serverData?.revision === 'number' ? serverData.revision : 0;
+          const shouldMerge =
+            snap.exists() &&
+            Boolean(serverData?.payload) &&
+            Boolean(queuedPayload) &&
+            serverRev > queuedBaseRev;
+
+          const nextPayload =
+            shouldMerge && serverData?.payload && queuedPayload
+              ? mergePublicPayloads(
+                  serverData.payload,
+                  queuedPayload,
+                  serverData.updatedAt,
+                  queuedUpdatedAt
+                )
+              : queuedPayload || item.data;
+
+          const body = {
+            schemaVersion: 2,
+            revision: serverRev + 1,
+            updatedAt: new Date().toISOString(),
+            updatedByUid: auth.currentUser?.uid || 'diretoria_pin',
+            payload: nextPayload,
+          };
+          if (estimateJsonSizeKb(body) > 980) {
+            throw new Error('Documento excede 980 KB ao sincronizar fila offline.');
+          }
+          tx.set(publicRef, body);
+        });
       } else if (item.kind === 'private_finance') {
         await setDoc(doc(db, 'clube_privado', item.docId), item.data);
       } else if (item.kind === 'presenca') {
@@ -1792,7 +2321,7 @@ export interface DiagnosticoOverview {
 
 export async function runFirebaseVotacaoDiagnostics(): Promise<DiagnosticoOverview> {
   const user = auth.currentUser;
-  const isDirecaoSession = Boolean(user && !user.isAnonymous && user.emailVerified);
+  const isDirecaoSession = await verificarSessaoDiretoriaNoServidor(user);
   const overview: DiagnosticoOverview = {
     projectId: FIREBASE_CONSOLE_GUIDE.projectId,
     databaseId: FIREBASE_CONSOLE_GUIDE.databaseId,
@@ -1911,10 +2440,17 @@ export interface TabelaSyncDiagnosticResult {
   direcaoEmail: string | null;
   serverExists: boolean;
   serverUpdatedAt: string | null;
+  serverRevision: number | null;
   serverSizeKb: number | null;
   serverWarning700Kb: boolean;
   localJogosFinalizados: number;
   serverJogosFinalizados: number | null;
+  localJogosCount: number;
+  serverJogosCount: number | null;
+  localSumulasCount: number;
+  serverSumulasCount: number | null;
+  localEventosCount: number;
+  serverEventosCount: number | null;
   localPrimeiroNome: string;
   localPrimeiroPontos: number;
   serverPrimeiroNome: string | null;
@@ -1941,6 +2477,9 @@ export async function runTestarSincronizacaoTabela(
   }
 
   const localJogosFinalizados = localState.jogos.filter((j) => j.status === 'finalizado').length;
+  const localJogosCount = localState.jogos.length;
+  const localSumulasCount = localState.sumulas.length;
+  const localEventosCount = localState.eventos.length;
   const localClass = calcularClassificacaoComImportada(
     localState.times,
     localState.jogos,
@@ -1960,10 +2499,17 @@ export async function runTestarSincronizacaoTabela(
       direcaoEmail: user?.email ?? null,
       serverExists: false,
       serverUpdatedAt: null,
+      serverRevision: null,
       serverSizeKb: null,
       serverWarning700Kb: false,
       localJogosFinalizados,
       serverJogosFinalizados: null,
+      localJogosCount,
+      serverJogosCount: null,
+      localSumulasCount,
+      serverSumulasCount: null,
+      localEventosCount,
+      serverEventosCount: null,
       localPrimeiroNome,
       localPrimeiroPontos,
       serverPrimeiroNome: null,
@@ -1984,10 +2530,17 @@ export async function runTestarSincronizacaoTabela(
         direcaoEmail: user?.email ?? null,
         serverExists: false,
         serverUpdatedAt: null,
+        serverRevision: null,
         serverSizeKb: 0,
         serverWarning700Kb: false,
         localJogosFinalizados,
         serverJogosFinalizados: null,
+        localJogosCount,
+        serverJogosCount: null,
+        localSumulasCount,
+        serverSumulasCount: null,
+        localEventosCount,
+        serverEventosCount: null,
         localPrimeiroNome,
         localPrimeiroPontos,
         serverPrimeiroNome: null,
@@ -2000,10 +2553,15 @@ export async function runTestarSincronizacaoTabela(
       };
     }
 
-    const raw = snap.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
+    const raw = snap.data() as {
+      payload?: Partial<ClubStoreState>;
+      updatedAt?: string;
+      revision?: number;
+    };
     const sizeKb = estimateJsonSizeKb(raw);
     const serverWarning700Kb = sizeKb > 700;
     const serverUpdatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : null;
+    const serverRevision = typeof raw.revision === 'number' ? raw.revision : 0;
     const payload = raw.payload || {};
     const serverTimes = Array.isArray(payload.times) ? payload.times : localState.times;
     const serverJogos = Array.isArray(payload.jogos) ? payload.jogos : [];
@@ -2011,6 +2569,9 @@ export async function runTestarSincronizacaoTabela(
     const serverSumulas = Array.isArray(payload.sumulas) ? payload.sumulas : [];
     const serverClassImportada = payload.classificacaoImportada ?? null;
 
+    const serverJogosCount = serverJogos.length;
+    const serverSumulasCount = serverSumulas.length;
+    const serverEventosCount = serverEventos.length;
     const serverJogosFinalizados = serverJogos.filter((j) => j.status === 'finalizado').length;
     const serverClass = calcularClassificacaoComImportada(
       serverTimes,
@@ -2024,12 +2585,15 @@ export async function runTestarSincronizacaoTabela(
 
     const matches =
       localJogosFinalizados === serverJogosFinalizados &&
+      localJogosCount === serverJogosCount &&
+      localSumulasCount === serverSumulasCount &&
+      localEventosCount === serverEventosCount &&
       localPrimeiroPontos === serverPrimeiroPontos &&
       localPrimeiroNome === serverPrimeiroNome;
 
     let summaryPtBr = matches
-      ? `Sincronizado! Este aparelho e o servidor batem (${serverJogosFinalizados} jogo(s) finalizado(s), 1º colocado ${serverPrimeiroNome} com ${serverPrimeiroPontos} pts).`
-      : `Divergência detectada: neste aparelho há ${localJogosFinalizados} jogo(s) finalizado(s) (${localPrimeiroNome}: ${localPrimeiroPontos} pts), mas no servidor há ${serverJogosFinalizados} (${serverPrimeiroNome}: ${serverPrimeiroPontos} pts).`;
+      ? `Sincronizado! Este aparelho e o servidor batem (${serverJogosCount} jogos / ${serverSumulasCount} súmulas / ${serverEventosCount} eventos, 1º colocado ${serverPrimeiroNome} com ${serverPrimeiroPontos} pts).`
+      : `Divergência detectada: local tem ${localJogosCount} jogos (${localJogosFinalizados} fin.), ${localSumulasCount} súmulas e ${localEventosCount} eventos (${localPrimeiroNome}: ${localPrimeiroPontos} pts); servidor tem ${serverJogosCount} jogos (${serverJogosFinalizados} fin.), ${serverSumulasCount} súmulas e ${serverEventosCount} eventos (${serverPrimeiroNome}: ${serverPrimeiroPontos} pts).`;
 
     if (serverWarning700Kb) {
       summaryPtBr += ` Atenção: documento público com ${sizeKb} KB (próximo do limite de 1 MB).`;
@@ -2041,7 +2605,7 @@ export async function runTestarSincronizacaoTabela(
         'Entre no Acesso Diretoria para poder publicar futuras alterações para todos os aparelhos.';
     } else if (!matches) {
       suggestedAction =
-        'Se este aparelho tem a tabela mais recente, clique em "Publicar Agora". Caso contrário, use "Atualizar tabela".';
+        'Se este aparelho tem os dados mais recentes, clique em "Publicar Agora". Caso contrário, use "Atualizar agora".';
     }
 
     return {
@@ -2052,10 +2616,17 @@ export async function runTestarSincronizacaoTabela(
       direcaoEmail: user?.email ?? null,
       serverExists: true,
       serverUpdatedAt,
+      serverRevision,
       serverSizeKb: sizeKb,
       serverWarning700Kb,
       localJogosFinalizados,
       serverJogosFinalizados,
+      localJogosCount,
+      serverJogosCount,
+      localSumulasCount,
+      serverSumulasCount,
+      localEventosCount,
+      serverEventosCount,
       localPrimeiroNome,
       localPrimeiroPontos,
       serverPrimeiroNome,
@@ -2073,10 +2644,17 @@ export async function runTestarSincronizacaoTabela(
       direcaoEmail: user?.email ?? null,
       serverExists: false,
       serverUpdatedAt: null,
+      serverRevision: null,
       serverSizeKb: null,
       serverWarning700Kb: false,
       localJogosFinalizados,
       serverJogosFinalizados: null,
+      localJogosCount,
+      serverJogosCount: null,
+      localSumulasCount,
+      serverSumulasCount: null,
+      localEventosCount,
+      serverEventosCount: null,
       localPrimeiroNome,
       localPrimeiroPontos,
       serverPrimeiroNome: null,
@@ -2223,7 +2801,7 @@ export interface RealtimeSubscriptionsCallbacks {
   onPublicPayload: (
     payload: Partial<ClubStoreState>,
     updatedAt: string,
-    meta?: { fromCache: boolean }
+    meta?: { fromCache: boolean; revision?: number }
   ) => void;
   onPrivateFinance: (data: {
     pagamentos?: Pagamento[];
@@ -2242,6 +2820,8 @@ export interface RealtimeSubscriptionsCallbacks {
   onFinanceiroMovimentos?: (movs: FinanceiroMovimento[]) => void;
   onMemorial?: (memorial: MemorialData) => void;
   onMemorialHomenagens?: (homenagens: MemorialHomenagem[]) => void;
+  onEleicaoCapitaesVotos?: (votos: VotoEleicaoCapitao[]) => void;
+  onInscricoes2027?: (inscs: InscricaoCampeonatoRegistro[]) => void;
   onError?: (err: unknown) => void;
 }
 
@@ -2257,10 +2837,15 @@ export function subscribeRealtimeClubData(
     void getDocFromServer(doc(db, 'clube_publico', 'main'))
       .then((snap) => {
         if (!active || !snap.exists()) return;
-        const raw = snap.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
+        const raw = snap.data() as {
+          payload?: Partial<ClubStoreState>;
+          updatedAt?: string;
+          revision?: number;
+        };
         if (raw?.payload) {
           callbacks.onPublicPayload(raw.payload, raw.updatedAt || new Date().toISOString(), {
             fromCache: false,
+            revision: typeof raw.revision === 'number' ? raw.revision : undefined,
           });
         }
       })
@@ -2275,10 +2860,15 @@ export function subscribeRealtimeClubData(
       { includeMetadataChanges: true },
       (snapshot) => {
         if (snapshot.exists()) {
-          const raw = snapshot.data() as { payload?: Partial<ClubStoreState>; updatedAt?: string };
+          const raw = snapshot.data() as {
+            payload?: Partial<ClubStoreState>;
+            updatedAt?: string;
+            revision?: number;
+          };
           if (raw?.payload) {
             callbacks.onPublicPayload(raw.payload, raw.updatedAt || new Date().toISOString(), {
               fromCache: snapshot.metadata.fromCache,
+              revision: typeof raw.revision === 'number' ? raw.revision : undefined,
             });
           }
         }
@@ -2382,7 +2972,7 @@ export function subscribeRealtimeClubData(
     )
   );
 
-  if (isDirecaoAuth) {
+  if (isDirecaoAuth && auth.currentUser) {
     unsubs.push(
       onSnapshot(
         doc(db, 'clube_privado', 'finance'),
@@ -2509,10 +3099,131 @@ export function subscribeRealtimeClubData(
     )
   );
 
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'eleicao_capitaes_votos'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as VotoEleicaoCapitao);
+        callbacks.onEleicaoCapitaesVotos?.(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'eleicao_capitaes_votos')
+    )
+  );
+
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'inscricoes_campeonato_2027'),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as InscricaoCampeonatoRegistro);
+        callbacks.onInscricoes2027?.(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'inscricoes_campeonato_2027')
+    )
+  );
+
   return () => {
     active = false;
     unsubs.forEach((fn) => fn());
   };
+}
+
+export async function submitVotoEleicaoCapitaoToFirestore(
+  voto: VotoEleicaoCapitao
+): Promise<{ ok: boolean; error?: string }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, error: 'Sem conexão para registrar o voto no servidor.' };
+  }
+  const safeId = voto.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `eleicao_capitaes_votos/${safeId}`;
+  try {
+    const nowIso = new Date().toISOString();
+    const cleanVoto: VotoEleicaoCapitao = {
+      id: safeId,
+      edicaoKey: voto.edicaoKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80),
+      eleitorAssociadoId: voto.eleitorAssociadoId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80),
+      eleitorNome: voto.eleitorNome.trim().slice(0, 120),
+      candidatoIds: Array.from(
+        new Set(voto.candidatoIds.map((c) => c.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)))
+      ).slice(0, 10),
+      criadoEm: voto.criadoEm || nowIso,
+      atualizadoEm: voto.atualizadoEm || voto.criadoEm || nowIso,
+    };
+    const docRef = doc(db, 'eleicao_capitaes_votos', safeId);
+    const snap = await getDocFromServer(docRef).catch(() => null);
+    if (snap && snap.exists()) {
+      return { ok: false, error: 'Este associado já votou nesta eleição de capitães.' };
+    }
+    await setDoc(docRef, cleanVoto);
+    await waitForPendingWrites(db);
+    return { ok: true };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Falha ao gravar voto de capitães.',
+    };
+  }
+}
+
+export async function deleteVotoEleicaoCapitaoFromFirestore(
+  votoId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const safeId = votoId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  try {
+    await deleteDoc(doc(db, 'eleicao_capitaes_votos', safeId));
+    await waitForPendingWrites(db);
+    return { ok: true };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `eleicao_capitaes_votos/${safeId}`);
+    return { ok: false, error: err instanceof Error ? err.message : 'Falha ao excluir voto.' };
+  }
+}
+
+export async function upsertInscricao2027ToFirestore(
+  reg: InscricaoCampeonatoRegistro
+): Promise<{ ok: boolean; error?: string }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, error: 'Sem conexão para salvar inscrição no servidor.' };
+  }
+  const safeId = reg.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const path = `inscricoes_campeonato_2027/${safeId}`;
+  try {
+    const body = stripUndefinedDeep({
+      id: safeId,
+      edicaoKey: reg.edicaoKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80),
+      associadoId: reg.associadoId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80),
+      associadoNome: reg.associadoNome.trim().slice(0, 120),
+      posicaoPrincipal: reg.posicaoPrincipal,
+      previsaoMes: reg.previsaoMes,
+      status: reg.status,
+      ...(reg.observacao ? { observacao: reg.observacao.trim().slice(0, 200) } : {}),
+      criadoEm: reg.criadoEm || new Date().toISOString(),
+      atualizadoEm: reg.atualizadoEm || new Date().toISOString(),
+    });
+    await setDoc(doc(db, 'inscricoes_campeonato_2027', safeId), body);
+    await waitForPendingWrites(db);
+    return { ok: true };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Falha ao salvar inscrição 2027.',
+    };
+  }
+}
+
+export async function deleteInscricao2027FromFirestore(
+  inscId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const safeId = inscId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  try {
+    await deleteDoc(doc(db, 'inscricoes_campeonato_2027', safeId));
+    await waitForPendingWrites(db);
+    return { ok: true };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `inscricoes_campeonato_2027/${safeId}`);
+    return { ok: false, error: err instanceof Error ? err.message : 'Falha ao remover inscrição.' };
+  }
 }
 
 export function mergeAssociadosContacts(

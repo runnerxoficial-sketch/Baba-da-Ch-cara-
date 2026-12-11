@@ -338,6 +338,80 @@ export function HubInicio({
         </div>
       )}
 
+      {/* Seleção rápida entre os 2 Ambientes Independentes */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div className="rounded-2xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 p-4 flex flex-col justify-between gap-3">
+          <div className="space-y-1">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#A3E635]/15 text-[#65A30D] dark:text-[#A3E635] text-[10px] font-extrabold uppercase tracking-wider">
+              Ambiente 1 · Anual
+            </span>
+            <h2 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+              Baba da Chácara (Sábados &amp; Quadrangulares)
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Calendário, Capas do Ano, Associados, Financeiro e Disciplina Anual exclusiva do Baba.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {onNavigateClubeCapas && (
+              <button
+                type="button"
+                onClick={onNavigateClubeCapas}
+                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold cursor-pointer"
+              >
+                Capas do Ano
+              </button>
+            )}
+            {onOpenDisciplinaAnual && (
+              <button
+                type="button"
+                onClick={onOpenDisciplinaAnual}
+                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold cursor-pointer"
+              >
+                Disciplina &amp; Regras do Baba
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 p-4 flex flex-col justify-between gap-3">
+          <div className="space-y-1">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#C9A227]/15 text-[#9A740C] dark:text-[#D4AF37] text-[10px] font-extrabold uppercase tracking-wider">
+              Ambiente 2 · Torneios
+            </span>
+            <h2 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+              Campeonatos &amp; Copa Vinícius Moreira
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              12º Campeonato ao vivo, Votação por Dia, Capitães 2027 (Associados) e Inscrição Jun/Jul 2027.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('campeonato', 'votacao')}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-extrabold cursor-pointer"
+            >
+              Votação por Dia
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('campeonato', 'capitaes')}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold cursor-pointer"
+            >
+              Capitães
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('campeonato', 'inscricao2027')}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold cursor-pointer"
+            >
+              Inscrição 2027
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Alerta exclusivo para Yuri Nogueira: novos cadastros aguardando liberação */}
       {nivelAcesso === 'direcao' && pendentesAprovacao.length > 0 && (
         <section className="rounded-2xl bg-amber-500/15 border-2 border-amber-400/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -456,18 +530,18 @@ export function HubInicio({
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-[#071716]/70 border border-emerald-900/60 rounded-2xl px-4 py-4 mb-4">
             <div className="text-right">
               <p className="font-display text-sm sm:text-xl font-bold truncate">
-                {teamMap.get(liveMatchData.jogo.timeMandanteId)?.nomeTime || 'Mandante'}
+                {teamMap.get(liveMatchData.jogo.timeMandanteId)?.nomeTime || 'Time A'}
               </p>
-              <span className="text-[11px] text-slate-400">Mandante</span>
+              <span className="text-[11px] text-slate-400">Time A</span>
             </div>
             <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#A3E635] tabular-nums px-2">
               {liveMatchData.placar.mandante} × {liveMatchData.placar.visitante}
             </div>
             <div className="text-left">
               <p className="font-display text-sm sm:text-xl font-bold truncate">
-                {teamMap.get(liveMatchData.jogo.timeVisitanteId)?.nomeTime || 'Visitante'}
+                {teamMap.get(liveMatchData.jogo.timeVisitanteId)?.nomeTime || 'Time B'}
               </p>
-              <span className="text-[11px] text-slate-400">Visitante</span>
+              <span className="text-[11px] text-slate-400">Time B</span>
             </div>
           </div>
 

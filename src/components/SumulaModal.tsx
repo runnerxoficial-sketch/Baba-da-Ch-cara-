@@ -89,6 +89,12 @@ interface SumulaModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | void;
   onSelectAssociado?: (associado: Associado) => void;
   onOpenLogin?: () => void;
+  syncStatus?: {
+    status: 'idle' | 'saving' | 'saved' | 'error';
+    timeLabel?: string;
+    errorMessage?: string;
+  };
+  onRetrySync?: () => Promise<unknown> | void;
 }
 
 const EVENTO_META: Record<
@@ -168,6 +174,8 @@ export function SumulaModal({
   onRegistrarVotoCraque,
   onSelectAssociado,
   onOpenLogin,
+  syncStatus,
+  onRetrySync,
 }: SumulaModalProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeSheet, setActiveSheet] = useState<
@@ -189,6 +197,7 @@ export function SumulaModal({
   const [jogadorSaiId, setJogadorSaiId] = useState<string>('');
   const [minutoCustom, setMinutoCustom] = useState<string>('1');
   const [alertaRegra, setAlertaRegra] = useState<string>('');
+  const [planBSearch, setPlanBSearch] = useState<string>('');
   const [craqueOpen, setCraqueOpen] = useState(false);
   const [shareMsg, setShareMsg] = useState<string>('');
 
@@ -287,10 +296,16 @@ export function SumulaModal({
 
   const currentMinute = Math.max(1, Math.ceil(elapsedSeconds / 60) || 1);
 
-  const placar = useMemo(
-    () => calcularPlacarPorEventos(jogo, eventosJogo),
-    [jogo, eventosJogo]
-  );
+  const placar = useMemo(() => {
+    if (
+      (jogo.status === 'finalizado' || sumula.encerrada) &&
+      jogo.placarMandante !== null &&
+      jogo.placarVisitante !== null
+    ) {
+      return { mandante: jogo.placarMandante, visitante: jogo.placarVisitante };
+    }
+    return calcularPlacarPorEventos(jogo, eventosJogo);
+  }, [jogo, eventosJogo, sumula.encerrada]);
 
   const assocMap = useMemo(() => new Map(associados.map((a) => [a.id, a])), [associados]);
 
@@ -726,9 +741,34 @@ export function SumulaModal({
     }
   };
 
-  const teamPlayersForSheet = (selectedTeamId === mandante.id ? mandanteRoster : visitanteRoster)
+  const baseTeamPlayersForSheet = (
+    selectedTeamId === mandante.id ? mandanteRoster : visitanteRoster
+  )
     .slice()
     .sort((a, b) => (a.numeroCamisa ?? 99) - (b.numeroCamisa ?? 99));
+
+  const isSelectedTeamRosterEmpty = baseTeamPlayersForSheet.length === 0;
+
+  const fallbackActivePlayers = useMemo(() => {
+    const q = planBSearch.trim().toLowerCase();
+    return associados
+      .filter((a) => a.status === 'ativo')
+      .filter((a) => {
+        if (!q) return true;
+        return (
+          a.nome.toLowerCase().includes(q) ||
+          (a.apelido || '').toLowerCase().includes(q)
+        );
+      })
+      .slice()
+      .sort((a, b) =>
+        (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR')
+      );
+  }, [associados, planBSearch]);
+
+  const teamPlayersForSheet = isSelectedTeamRosterEmpty
+    ? fallbackActivePlayers
+    : baseTeamPlayersForSheet;
 
   const toggleLineupPlayer = (side: 'mandante' | 'visitante', playerId: string) => {
     if (isReadOnly) return;
@@ -815,6 +855,35 @@ export function SumulaModal({
             </div>
           </div>
 
+          {syncStatus && syncStatus.status !== 'idle' && (
+            <div
+              className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 ${
+                syncStatus.status === 'saving'
+                  ? 'bg-amber-400/15 border-amber-400/40 text-amber-200'
+                  : syncStatus.status === 'saved'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                  : 'bg-red-600/25 border-red-500/60 text-red-200'
+              }`}
+            >
+              <span className="truncate">
+                {syncStatus.status === 'saving'
+                  ? 'Salvando…'
+                  : syncStatus.status === 'saved'
+                  ? `✅ Salvo às ${syncStatus.timeLabel || '--:--'}`
+                  : `❌ Falhou: ${syncStatus.errorMessage || 'erro ao publicar no servidor'}`}
+              </span>
+              {syncStatus.status === 'error' && onRetrySync && (
+                <button
+                  type="button"
+                  onClick={() => void onRetrySync()}
+                  className="px-2.5 py-1 rounded-lg bg-white text-red-700 text-[11px] font-extrabold shrink-0 cursor-pointer"
+                >
+                  Tentar de novo
+                </button>
+              )}
+            </div>
+          )}
+
           {shareMsg && (
             <p className="text-center text-xs font-semibold text-[#A3E635]">{shareMsg}</p>
           )}
@@ -829,7 +898,6 @@ export function SumulaModal({
               <span className="font-display text-sm sm:text-lg font-bold text-white leading-tight truncate max-w-full">
                 {mandante.nomeTime}
               </span>
-              <span className="text-[10px] text-slate-400">Mandante</span>
             </div>
 
             <div className="flex flex-col items-center">
@@ -866,7 +934,6 @@ export function SumulaModal({
               <span className="font-display text-sm sm:text-lg font-bold text-white leading-tight truncate max-w-full">
                 {visitante.nomeTime}
               </span>
-              <span className="text-[10px] text-slate-400">Visitante</span>
             </div>
           </div>
 
@@ -1022,22 +1089,6 @@ export function SumulaModal({
               </div>
             </div>
           )}
-
-          {!sumula.encerrada &&
-            sumula.parada &&
-            (obsDraft || jogo.observacoes) &&
-            (obsDraft.toLowerCase().includes('pendente') ||
-              (jogo.observacoes || '').toLowerCase().includes('pendente')) && (
-              <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/50 flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
-                <div className="text-xs text-amber-100 space-y-1">
-                  <p className="font-bold text-amber-300">
-                    Súmula aberta — Placar final pendente de confirmação
-                  </p>
-                  <p className="leading-relaxed">{obsDraft || jogo.observacoes}</p>
-                </div>
-              </div>
-            )}
 
           {/* Alertas de jogadores suspensos escalados */}
           {(suspendedSelectedMandante.length > 0 || suspendedSelectedVisitante.length > 0) && (
@@ -1572,6 +1623,23 @@ export function SumulaModal({
 
             {/* Passo 2: Escolher Jogador */}
             <div>
+              {isSelectedTeamRosterEmpty && (
+                <div className="mb-2.5 p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/45 text-[11px] text-amber-200 space-y-2">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Elenco do time não encontrado — Plano B ativo com todos os associados ativos (sem alterar vínculos).
+                    </span>
+                  </p>
+                  <input
+                    type="search"
+                    value={planBSearch}
+                    onChange={(e) => setPlanBSearch(e.target.value)}
+                    placeholder="Buscar atleta pelo nome ou apelido..."
+                    className="w-full min-h-[36px] px-3 rounded-lg bg-[#071716] border border-amber-400/40 text-xs text-white placeholder:text-slate-400"
+                  />
+                </div>
+              )}
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 {eventoTipoPicker === 'substituicao'
                   ? 'Jogador que ENTRA'

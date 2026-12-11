@@ -9,6 +9,8 @@ interface SelecaoRodadaSvgProps {
   associados?: Associado[];
   times?: TimeCampeonato[];
   isYuri?: boolean;
+  tituloOverride?: string;
+  melhorLabelOverride?: string;
   subtitleOverride?: string;
   onSelectAssociado?: (associado: Associado) => void;
 }
@@ -96,6 +98,8 @@ export function SelecaoRodadaSvg({
   associados = [],
   times = [],
   isYuri = false,
+  tituloOverride,
+  melhorLabelOverride,
   subtitleOverride,
   onSelectAssociado,
 }: SelecaoRodadaSvgProps) {
@@ -186,7 +190,9 @@ export function SelecaoRodadaSvg({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              {isCampeonato
+              {tituloOverride
+                ? tituloOverride
+                : isCampeonato
                 ? 'Seleção do Campeonato'
                 : `Vencedores & Time Ideal — ${rodada}ª Rodada`}
             </h3>
@@ -240,7 +246,9 @@ export function SelecaoRodadaSvg({
               <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300 inline-flex items-center gap-1">
                 <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
                 <span>
-                  {isCampeonato
+                  {melhorLabelOverride
+                    ? melhorLabelOverride
+                    : isCampeonato
                     ? 'Melhor Jogador do Campeonato'
                     : `Melhor Jogador da ${rodada}ª Rodada`}
                 </span>

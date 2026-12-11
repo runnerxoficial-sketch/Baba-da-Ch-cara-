@@ -12,6 +12,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { ativarSessaoDiretoriaPinFirebase } from '../services/firestoreSync';
 import { Associado, NivelAcesso } from '../types/club';
 import {
   DIRETORIA_IDS,
@@ -57,6 +58,41 @@ export function AuthGate({
   const [loading, setLoading] = useState(false);
   const [erro, setErro] = useState('');
 
+  const authenticateDiretoriaWithPin = async (
+    rawPin: string,
+    membro: Associado
+  ): Promise<boolean> => {
+    const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (online) {
+      const serverRes = await ativarSessaoDiretoriaPinFirebase(rawPin);
+      if (serverRes.ok) {
+        return true;
+      }
+      if (serverRes.permissionDenied) {
+        setErro(
+          serverRes.message ||
+            'PIN da Diretoria incorreto. Confira o PIN em config_seguranca/diretoria no Firebase Console.'
+        );
+        return false;
+      }
+      if (serverRes.anonymousDisabled) {
+        setErro(
+          serverRes.message ||
+            'Ative o login Anônimo no Firebase Authentication para validar o PIN da Diretoria.'
+        );
+        return false;
+      }
+    }
+
+    // Fallback offline apenas quando realmente sem internet
+    const localOk = await verificarSenhaUnica(rawPin, membro.senhaHash);
+    if (!localOk) {
+      setErro(`Senha incorreta. A senha padrão única é ${SENHA_PADRAO_UNICA} (de 9 a 1).`);
+      return false;
+    }
+    return true;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErro('');
@@ -74,11 +110,8 @@ export function AuthGate({
           setErro('Selecione um integrante da Diretoria / Súmula.');
           return;
         }
-        const ok = await verificarSenhaUnica(senha, membro.senhaHash);
-        if (!ok) {
-          setErro(`Senha incorreta. A senha padrão única é ${SENHA_PADRAO_UNICA} (de 9 a 1).`);
-          return;
-        }
+        const ok = await authenticateDiretoriaWithPin(senha, membro);
+        if (!ok) return;
         onLoginSuccess({ tipo: 'direcao', associadoId: membro.id });
         return;
       }
@@ -104,16 +137,22 @@ export function AuthGate({
       const targetId = membroId || diretoriaId;
       const membro = diretoriaIntegrantes.find((m) => m.id === targetId);
       if (!membro) return;
-      // Se tiver senha customizada diferente da padrão, apenas preenche o perfil e pede digitação
-      if (membro.senhaHash) {
-        const padraoOk = await verificarSenhaUnica(SENHA_PADRAO_UNICA, membro.senhaHash);
-        if (!padraoOk) {
-          setSenha('');
-          setErro(`Informe a senha personalizada de ${membro.nome}.`);
-          return;
+      setLoading(true);
+      try {
+        if (membro.senhaHash) {
+          const padraoOk = await verificarSenhaUnica(SENHA_PADRAO_UNICA, membro.senhaHash);
+          if (!padraoOk) {
+            setSenha('');
+            setErro(`Informe a senha personalizada de ${membro.nome}.`);
+            return;
+          }
         }
+        const ok = await authenticateDiretoriaWithPin(SENHA_PADRAO_UNICA, membro);
+        if (!ok) return;
+        onLoginSuccess({ tipo: 'direcao', associadoId: membro.id });
+      } finally {
+        setLoading(false);
       }
-      onLoginSuccess({ tipo: 'direcao', associadoId: membro.id });
       return;
     }
 

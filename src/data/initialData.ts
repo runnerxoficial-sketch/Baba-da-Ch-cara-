@@ -15,6 +15,7 @@ import {
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
+import { chaveCanonicaJogo } from '../utils/tournamentEngine';
 
 const CAMP_ID = 'camp-12-libertadores-2026';
 const COMP_DEZ_2026_ID = 'comp-2026-12';
@@ -623,7 +624,15 @@ export function gerarTabelaTurnoReturno(times: TimeCampeonato[], campeonatoId: s
       count++;
     }
   }
-  return jogos;
+  const seenKeys = new Set<string>();
+  const deduped: Jogo[] = [];
+  for (const j of jogos) {
+    const key = chaveCanonicaJogo(j);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    deduped.push(j);
+  }
+  return deduped;
 }
 
 const INITIAL_PARTICIPACOES = INITIAL_ASSOCIADOS.filter((a) => a.ehAssociadoOficial).map((a) => ({
@@ -973,12 +982,44 @@ export const INITIAL_CAPAS_CONFIG: CapasConfig = {
 };
 
 export const INITIAL_DISCIPLINA_REGULAMENTO_ANUAL = [
-  '1. A Comissão Disciplinar analisa ocorrências de todo o ano civil — incluindo Babas de sábado, quadrangulares e campeonatos oficiais.',
-  '2. Cartão vermelho em súmula gera registro automático para avaliação da Comissão (mínimo de 1 Baba/jogo de suspensão, podendo ser ampliado conforme gravidade).',
-  '3. Faltas graves, desrespeito ao árbitro, agressões ou conduta antidesportiva podem resultar em suspensão de Babas e multa disciplinar.',
+  '1. Esta Comissão Disciplinar Anual rege exclusivamente os Babas de sábado e Quadrangulares realizados pelo Baba da Chácara durante o ano.',
+  '2. Cartões e ocorrências disciplinares de Campeonatos oficiais e da Copa Vinícius Moreira seguem regulamento próprio e exclusivo no ambiente Campeonatos — sem gerar suspensão automática nos Babas de sábado.',
+  '3. Faltas graves, agressões, desrespeito ao árbitro/direção ou conduta antidesportiva nos Babas de sábado podem gerar suspensão de Babas e multa disciplinar.',
   '4. Multas aplicadas pela Comissão passam a constar automaticamente no Financeiro do atleta e no controle "A receber" da Presidência.',
-  '5. Jogadores com suspensão pendente ficam sinalizados na lista de Associados, na aba Início e na Súmula até o cumprimento integral.',
+  '5. Jogadores com suspensão ativa no Baba de Sábado ficam sinalizados na lista de Associados e na aba Calendário até o cumprimento integral.',
 ].join('\n');
+
+export const INITIAL_REGULAMENTO_CAMPEONATOS_EXCLUSIVO = [
+  '1. Este regulamento aplica-se exclusivamente aos Campeonatos oficiais do Baba da Chácara e à Copa Vinícius Moreira (sem interferir nos Babas de sábado comuns).',
+  '2. Acúmulo de 3 cartões amarelos ou recebimento de cartão vermelho direto em jogo oficial gera suspensão automática para a partida/rodada seguinte do Campeonato.',
+  '3. Ocorrências disciplinares de Campeonato (como cartões vermelhos aplicados em súmula — inclusive o cartão vermelho da 1ª Rodada) são avaliadas e cumpridas exclusivamente dentro das regras do Campeonato.',
+  '4. Critérios oficiais de classificação: 1º Pontos ganhos; 2º Vitórias; 3º Confronto direto (quando empate entre 2 times); 4º Saldo de gols; 5º Gols pró; 6º Menos vermelhos; 7º Menos amarelos.',
+  '5. As votações de Time Ideal / Melhor do Dia são agrupadas por dia real de jogo e abertas a Capitães/Presidência (Time Ideal + Melhor) e Convidados (Melhor). Já a eleição de Capitães dos próximos campeonatos é restrita exclusivamente aos Associados oficiais.',
+].join('\n');
+
+export const INITIAL_ELEICAO_CAPITAES_CONFIG = {
+  edicaoKey: 'copa_2027',
+  titulo: 'Votação de Capitães — Somente Associados',
+  edicaoAlvo: 'Próximos Campeonatos & Copa Vinícius Moreira 2027',
+  aberta: true,
+  encerraEm: null,
+  vagasCapitaes: 5,
+  resultadoPublicado: false,
+  observacao:
+    'Apenas associados oficiais e ativos do Baba da Chácara podem votar e ser votados como capitães das equipes.',
+  atualizadoEm: '2026-12-01T00:00:00.000Z',
+};
+
+export const INITIAL_INSCRICOES_2027_CONFIG = {
+  edicaoKey: '2027_jj',
+  titulo: 'Inscrição Próximos Campeonatos (2027)',
+  previsaoPeriodo: 'Junho ou Julho de 2027',
+  aberta: true,
+  taxaPrevista: 'Valor e forma de pagamento a confirmar pela Presidência em 2027',
+  observacoes:
+    'Lista oficial de pré-inscrição para os próximos campeonatos (Copa Vinícius Moreira e Campeonato 2027 previstos para junho ou julho de 2027). Não altera nem interfere no 12º Campeonato em andamento.',
+  atualizadoEm: '2026-12-01T00:00:00.000Z',
+};
 
 export const INITIAL_MEMORIAL: MemorialData = {
   titulo: 'Vinícius Moreira de Souza · Bolt',
@@ -1184,6 +1225,12 @@ export const INITIAL_STATE: ClubStoreState = {
   capasConfig: INITIAL_CAPAS_CONFIG,
   disciplinaProcessos: [],
   disciplinaRegulamentoAnual: INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
+  disciplinaRegulamentoCampeonato: INITIAL_REGULAMENTO_CAMPEONATOS_EXCLUSIVO,
+  disciplinaScopeVersion: 2,
+  eleicaoCapitaesConfig: INITIAL_ELEICAO_CAPITAES_CONFIG,
+  votosEleicaoCapitaes: [],
+  inscricoes2027Config: INITIAL_INSCRICOES_2027_CONFIG,
+  inscricoes2027: [],
   rodada1SeedVersion: RODADA_1_SEED_VERSION,
 };
 
@@ -1540,29 +1587,11 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
   },
 ];
 
-export const INITIAL_DISCIPLINA_PROCESSOS_R1: ProcessoDisciplinarAnual[] = [
-  {
-    id: 'proc-ev-r1-j07-alex',
-    ano: 2026,
-    dataIso: '2026-12-05',
-    associadoId: 'assoc-of-09',
-    origem: 'campeonato',
-    jogoId: 'jogo-07',
-    eventoId: 'ev-r1-j07-06',
-    tipoOcorrencia: 'cartao_vermelho',
-    descricao:
-      'Cartão vermelho automático em súmula: River Plate × Independiente del Valle (1ª Rodada · 05/12/2026).',
-    status: 'aguardando_comissao',
-    suspensaoBabas: 1,
-    suspensaoStatus: 'pendente',
-    geraMulta: false,
-    criadoEm: '2026-12-05T18:10:00.000Z',
-  },
-];
+export const INITIAL_DISCIPLINA_PROCESSOS_R1: ProcessoDisciplinarAnual[] = [];
 
 INITIAL_STATE.sumulas = INITIAL_SUMULAS_12_EDICAO;
 INITIAL_STATE.eventos = INITIAL_EVENTOS_12_EDICAO;
-INITIAL_STATE.disciplinaProcessos = INITIAL_DISCIPLINA_PROCESSOS_R1;
+INITIAL_STATE.disciplinaProcessos = [];
 
 export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState {
   if ((state.rodada1SeedVersion ?? 0) >= RODADA_1_SEED_VERSION) {
@@ -1570,31 +1599,48 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
   }
 
   const seededGameIds = new Set(['jogo-01', 'jogo-02', 'jogo-03', 'jogo-04', 'jogo-05', 'jogo-06', 'jogo-07']);
-  const seededJogoMap = new Map(
-    JOGOS_OFICIAIS_12_EDICAO.filter((j) => seededGameIds.has(j.id)).map((j) => [j.id, j])
-  );
+  const seededJogoList = JOGOS_OFICIAIS_12_EDICAO.filter((j) => seededGameIds.has(j.id));
+  const seededJogoMap = new Map(seededJogoList.map((j) => [j.id, j]));
+  const seededByCanonicalKey = new Map(seededJogoList.map((j) => [chaveCanonicaJogo(j), j]));
   const existingSumulasByJogo = new Set(state.sumulas.map((s) => s.jogoId));
   const existingEventosByJogo = new Set(state.eventos.map((e) => e.jogoId));
 
   const jogosToBackfill = new Set<string>();
+  const matchedSeedIds = new Set<string>();
 
   const nextJogos = state.jogos.map((j) => {
-    if (!seededGameIds.has(j.id)) return j;
+    const seedJogo = seededJogoMap.get(j.id) || seededByCanonicalKey.get(chaveCanonicaJogo(j));
+    if (!seedJogo) return j;
+    matchedSeedIds.add(seedJogo.id);
     const hasExistingData =
       j.status !== 'agendado' ||
       existingSumulasByJogo.has(j.id) ||
       existingEventosByJogo.has(j.id);
     if (hasExistingData) return j;
-    const seedJogo = seededJogoMap.get(j.id);
-    if (!seedJogo) return j;
-    jogosToBackfill.add(j.id);
-    return { ...j, ...seedJogo };
+    jogosToBackfill.add(seedJogo.id);
+    const swapped =
+      j.timeMandanteId === seedJogo.timeVisitanteId &&
+      j.timeVisitanteId === seedJogo.timeMandanteId;
+    return {
+      ...j,
+      placarMandante: swapped ? seedJogo.placarVisitante : seedJogo.placarMandante,
+      placarVisitante: swapped ? seedJogo.placarMandante : seedJogo.placarVisitante,
+      horario: seedJogo.horario,
+      dataIso: seedJogo.dataIso,
+      local: seedJogo.local,
+      rotuloData: seedJogo.rotuloData,
+      status: seedJogo.status,
+      observacoes: seedJogo.observacoes,
+    };
   });
 
-  // Garante inclusão caso algum jogo-01..07 não existisse no array
+  // Garante inclusão caso algum jogo-01..07 não existisse no array (mesmo por chave canônica)
+  const existingCanonicalKeys = new Set(nextJogos.map((j) => chaveCanonicaJogo(j)));
   for (const [id, seedJogo] of seededJogoMap.entries()) {
-    if (!nextJogos.some((j) => j.id === id)) {
+    const canonical = chaveCanonicaJogo(seedJogo);
+    if (!matchedSeedIds.has(id) && !nextJogos.some((j) => j.id === id) && !existingCanonicalKeys.has(canonical)) {
       nextJogos.push({ ...seedJogo });
+      existingCanonicalKeys.add(canonical);
       jogosToBackfill.add(id);
     }
   }
@@ -1616,15 +1662,6 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     (e) => jogosToBackfill.has(e.jogoId) && !existingEventIds.has(e.id)
   );
 
-  const nextProcessos = [...(state.disciplinaProcessos || [])];
-  if (jogosToBackfill.has('jogo-07')) {
-    for (const proc of INITIAL_DISCIPLINA_PROCESSOS_R1) {
-      if (!nextProcessos.some((p) => p.id === proc.id || (proc.eventoId && p.eventoId === proc.eventoId))) {
-        nextProcessos.push({ ...proc });
-      }
-    }
-  }
-
   const hasOnlyEmptyClassImportada =
     Array.isArray(state.classificacaoImportada) &&
     state.classificacaoImportada.every((r) => r.jogos === 0 && r.pontos === 0 && r.golsPro === 0 && r.golsContra === 0);
@@ -1634,7 +1671,6 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     jogos: nextJogos,
     sumulas: [...state.sumulas, ...addedSumulas],
     eventos: [...state.eventos, ...addedEventos],
-    disciplinaProcessos: nextProcessos,
     classificacaoImportada: hasOnlyEmptyClassImportada ? null : state.classificacaoImportada,
     rodada1SeedVersion: RODADA_1_SEED_VERSION,
   };

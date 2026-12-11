@@ -182,6 +182,7 @@ export function CraqueVotacaoModal({
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {mandante.nomeTime} × {visitante.nomeTime}
+                {jogo.rotuloData ? ` · ${jogo.rotuloData}` : ''}
                 {isDirecao ? ` · ${effectiveVotosJogo.length} voto(s)` : ''}
               </p>
             </div>

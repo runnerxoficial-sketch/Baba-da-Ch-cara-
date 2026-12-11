@@ -58,6 +58,9 @@ import {
   gerarTabelaTurnoReturno,
   INITIAL_CAPAS_CONFIG,
   INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
+  INITIAL_ELEICAO_CAPITAES_CONFIG,
+  INITIAL_INSCRICOES_2027_CONFIG,
+  INITIAL_REGULAMENTO_CAMPEONATOS_EXCLUSIVO,
   INITIAL_STATE,
   RODADA_1_SEED_VERSION,
 } from './data/initialData';
@@ -67,16 +70,19 @@ import {
 } from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { usePWAInstall } from './hooks/usePWAInstall';
+import { useRegisterSW } from 'virtual:pwa-register/react';
 import {
   annulVotoSelecaoByDirector,
   buildDirectVoteDocId,
+  deleteInscricao2027FromFirestore,
+  deleteVotoEleicaoCapitaoFromFirestore,
+  fetchPublicServerMetadata,
   flushOfflineQueue,
   forceFetchPublicStateFromServer,
   forceFetchVotosSelecaoFromServer,
   getAllVotacaoRounds,
   getOfflineQueueCount,
   mergeAssociadosContacts,
-  migrateLegacyVotesToUnifiedCollection,
   PublicPublishResult,
   PublicSyncFeedback,
   pushFinanceiroConfigToFirestore,
@@ -90,9 +96,13 @@ import {
   pushPublicStateToFirestore,
   pushVotoCraqueToFirestore,
   resetFinanceiroInFirestore,
+  submitVotoEleicaoCapitaoToFirestore,
   submitVotoSelecaoToFirestore,
   SubmitVoteFirestoreResult,
   subscribeRealtimeClubData,
+  upsertInscricao2027ToFirestore,
+  verificarSessaoDiretoriaNoServidor,
+  migrateLegacyVotesToUnifiedCollection,
 } from './services/firestoreSync';
 import {
   ADMIN_CELULAR,
@@ -104,6 +114,12 @@ import {
   normalizarCelular,
 } from './utils/phoneAuth';
 import {
+  APP_BUILD_VERSION_LABEL,
+  formatTimeHHMM,
+  normalizeRosterName,
+} from './utils/rosterRepair';
+import {
+  AmbienteApp,
   Associado,
   CalendarioEvento,
   CalendarioPresencaRegistro,
@@ -117,11 +133,14 @@ import {
   CompetenciaMensal,
   ConfiguracoesAssociacao,
   DisciplinaConfig,
+  EleicaoCapitaesConfig,
   EventoPontuacao,
   FinanceiroConfig,
   FinanceiroFormaPagamento,
   FinanceiroMovimento,
   GuestVoteInviteContext,
+  InscricaoCampeonatoConfig,
+  InscricaoCampeonatoRegistro,
   Jogo,
   JogoEvento,
   MemorialData,
@@ -140,6 +159,7 @@ import {
   VotacaoPrazoConfig,
   VotoCapitaoRodada,
   VotoCraque,
+  VotoEleicaoCapitao,
 } from './types/club';
 import { getTodayIsoLocal, isFutureDateIso } from './utils/financeiroHelpers';
 import {
@@ -150,6 +170,8 @@ import {
   calcularResultadoSelecaoLivre,
   getJogadoresQueAtuaramNaRodada,
   getRodadasCampeonato,
+  limparJogosDuplicadosState,
+  resolveCanonicalJogoId,
 } from './utils/tournamentEngine';
 
 const STORAGE_KEY_V2 = 'baba_chacara_store_v2';
@@ -160,6 +182,7 @@ const BROADCAST_CHANNEL_NAME = 'baba_chacara_sync_v1';
 const PRESIDENT_SEEN_VOTES_KEY = 'baba_president_seen_votes_v1';
 const PRESIDENT_NOTIFS_KEY = 'baba_president_vote_notifs_v1';
 const PENDING_PUBLIC_PUBLISH_KEY = 'baba_pending_public_publish_v1';
+const DEDUP_BACKUP_KEY = 'baba_chacara_dedup_backup_v1';
 
 interface VoteNotificationItem {
   id: string;
@@ -171,7 +194,7 @@ interface VoteNotificationItem {
 
 const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: 'inicio', label: 'Início' },
-  { id: 'campeonato', label: 'Campeonato' },
+  { id: 'campeonato', label: 'Campeonatos' },
   { id: 'calendario', label: 'Calendário' },
   { id: 'pagamentos', label: 'Financeiro' },
   { id: 'clube', label: 'Clube' },
@@ -181,13 +204,15 @@ const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
 function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
   if (!parsed || typeof parsed !== 'object') return INITIAL_STATE;
 
-  // Garante os 6 integrantes oficiais da Diretoria / Súmula (Yuri, Quequeu, Matheus Araújo, Lismar, Marcos, Lucas Matos)
+  // Garante os 6 integrantes oficiais da Diretoria / Súmula e preserva elencos/cadastros existentes (sem descartar quando < 45)
   let baseAssociados: Associado[] =
-    Array.isArray(parsed.associados) && parsed.associados.length >= 45
+    Array.isArray(parsed.associados) && parsed.associados.length > 0
       ? parsed.associados.map((a) => {
           const isDir = isDiretoriaId(a.id);
           const seedMatch = INITIAL_STATE.associados.find(
-            (seed) => seed.id === a.id || seed.nome.toLowerCase() === a.nome.toLowerCase()
+            (seed) =>
+              seed.id === a.id ||
+              normalizeRosterName(seed.nome) === normalizeRosterName(a.nome)
           );
           return {
             ...a,
@@ -225,10 +250,23 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
         })
       : INITIAL_STATE.associados;
 
-  // Garante Lucas Matos (assoc-of-29) em stores migrados anteriores
-  const lucasSeed = INITIAL_STATE.associados.find((a) => a.id === 'assoc-of-29');
-  if (lucasSeed && !baseAssociados.some((a) => a.id === 'assoc-of-29')) {
-    baseAssociados = [...baseAssociados, lucasSeed];
+  // Anexa eventuais associados do seed inicial que estejam faltando, sem sobrescrever vínculos existentes
+  if (Array.isArray(parsed.associados) && parsed.associados.length > 0) {
+    const existingIds = new Set(baseAssociados.map((a) => a.id));
+    const existingNormNames = new Set(
+      baseAssociados
+        .flatMap((a) => [normalizeRosterName(a.nome), normalizeRosterName(a.apelido)])
+        .filter(Boolean)
+    );
+    const missingFromSeed = INITIAL_STATE.associados.filter(
+      (seed) =>
+        !existingIds.has(seed.id) &&
+        !existingNormNames.has(normalizeRosterName(seed.nome)) &&
+        !existingNormNames.has(normalizeRosterName(seed.apelido))
+    );
+    if (missingFromSeed.length > 0) {
+      baseAssociados = [...baseAssociados, ...missingFromSeed];
+    }
   }
 
   const hydratedTimes: TimeCampeonato[] =
@@ -419,22 +457,71 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
       parsed.capasConfig && typeof parsed.capasConfig === 'object'
         ? { ...INITIAL_CAPAS_CONFIG, ...parsed.capasConfig }
         : INITIAL_CAPAS_CONFIG,
-    disciplinaProcessos: Array.isArray(parsed.disciplinaProcessos)
-      ? parsed.disciplinaProcessos
-      : [],
+    disciplinaProcessos: (() => {
+      const rawList = Array.isArray(parsed.disciplinaProcessos) ? parsed.disciplinaProcessos : [];
+      const currentScopeVersion =
+        typeof parsed.disciplinaScopeVersion === 'number' ? parsed.disciplinaScopeVersion : 0;
+      return rawList.filter((p) => {
+        if (p.id === 'proc-ev-r1-j07-alex') return false;
+        if (
+          currentScopeVersion < 2 &&
+          p.origem === 'campeonato' &&
+          p.status === 'aguardando_comissao' &&
+          Boolean(p.eventoId)
+        ) {
+          return false;
+        }
+        return true;
+      });
+    })(),
     disciplinaRegulamentoAnual:
       typeof parsed.disciplinaRegulamentoAnual === 'string' &&
       parsed.disciplinaRegulamentoAnual.trim()
         ? parsed.disciplinaRegulamentoAnual
         : INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
+    disciplinaRegulamentoCampeonato:
+      typeof parsed.disciplinaRegulamentoCampeonato === 'string' &&
+      parsed.disciplinaRegulamentoCampeonato.trim()
+        ? parsed.disciplinaRegulamentoCampeonato
+        : INITIAL_REGULAMENTO_CAMPEONATOS_EXCLUSIVO,
+    disciplinaScopeVersion: Math.max(
+      2,
+      typeof parsed.disciplinaScopeVersion === 'number' ? parsed.disciplinaScopeVersion : 0
+    ),
+    eleicaoCapitaesConfig:
+      parsed.eleicaoCapitaesConfig && typeof parsed.eleicaoCapitaesConfig === 'object'
+        ? { ...INITIAL_ELEICAO_CAPITAES_CONFIG, ...parsed.eleicaoCapitaesConfig }
+        : INITIAL_ELEICAO_CAPITAES_CONFIG,
+    votosEleicaoCapitaes: Array.isArray(parsed.votosEleicaoCapitaes)
+      ? parsed.votosEleicaoCapitaes
+      : [],
+    inscricoes2027Config:
+      parsed.inscricoes2027Config && typeof parsed.inscricoes2027Config === 'object'
+        ? { ...INITIAL_INSCRICOES_2027_CONFIG, ...parsed.inscricoes2027Config }
+        : INITIAL_INSCRICOES_2027_CONFIG,
+    inscricoes2027: Array.isArray(parsed.inscricoes2027) ? parsed.inscricoes2027 : [],
     rodada1SeedVersion:
       typeof parsed.rodada1SeedVersion === 'number' ? parsed.rodada1SeedVersion : 0,
   };
 
-  const withRound1 = applyRodada1SeedIfMissing(hydratedResult);
+  const withRound1 = applyRodada1SeedIfMissing({
+    ...hydratedResult,
+    jogos: ordenarJogos(hydratedResult.jogos),
+  });
+  const deduped = limparJogosDuplicadosState(withRound1);
+  if (deduped.removedCount > 0 && typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(
+        DEDUP_BACKUP_KEY,
+        JSON.stringify({ savedAt: new Date().toISOString(), state: withRound1 })
+      );
+    } catch {
+      // Ignora cota
+    }
+  }
   return {
-    ...withRound1,
-    jogos: ordenarJogos(withRound1.jogos),
+    ...deduped.nextState,
+    jogos: ordenarJogos(deduped.nextState.jogos),
   };
 }
 
@@ -513,6 +600,8 @@ export default function App() {
   });
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [hasFirestoreDiretoriaAuth, setHasFirestoreDiretoriaAuth] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('live');
   const [lastUpdatedLabel, setLastUpdatedLabel] = useState('agora');
   const [pendingQueueCount, setPendingQueueCount] = useState(() => getOfflineQueueCount());
@@ -542,6 +631,7 @@ export default function App() {
   const [maisModalOpen, setMaisModalOpen] = useState(false);
   const [diagModalOpen, setDiagModalOpen] = useState(false);
   const [copaFacilOpen, setCopaFacilOpen] = useState(false);
+  const [copaFacilInitialTarget, setCopaFacilInitialTarget] = useState<string>('atual');
   const [copaBackupStore, setCopaBackupStore] = useState<ClubStoreState | null>(null);
   const [babaRapidoOpen, setBabaRapidoOpen] = useState(false);
   const [babaRapidoEditingEvent, setBabaRapidoEditingEvent] = useState<EventoPontuacao | null>(null);
@@ -563,12 +653,37 @@ export default function App() {
   const [activeVoteToasts, setActiveVoteToasts] = useState<VoteNotificationItem[]>([]);
   const [notifDropdownOpen, setNotifDropdownOpen] = useState(false);
 
+  const [hasNewerServerData, setHasNewerServerData] = useState(false);
+  const [refreshingServer, setRefreshingServer] = useState(false);
+  const [mergeNoticeMsg, setMergeNoticeMsg] = useState<string | null>(null);
+  const [sumulaSyncStatus, setSumulaSyncStatus] = useState<{
+    status: 'idle' | 'saving' | 'saved' | 'error';
+    timeLabel?: string;
+    errorMessage?: string;
+  }>({ status: 'idle' });
+
   const isOnline = useOnlineStatus();
   const { isInstalled: pwaInstalled, triggerInstall } = usePWAInstall();
+  const {
+    needRefresh: [pwaNeedRefresh, setPwaNeedRefresh],
+    updateServiceWorker,
+  } = useRegisterSW({
+    onRegistered(r) {
+      if (r && typeof window !== 'undefined') {
+        window.setInterval(() => {
+          void r.update();
+        }, 60 * 60 * 1000);
+      }
+    },
+  });
+
   const applyingRemoteRef = useRef(false);
   const storeRef = useRef(store);
   storeRef.current = store;
   const lastVisibilityRefreshRef = useRef(0);
+  const lastKnownServerRevisionRef = useRef(0);
+  const lastAppliedServerUpdatedAtRef = useRef<string | null>(null);
+  const lastLocalEditedAtRef = useRef<string | null>(null);
   const publishedGreenTimerRef = useRef<number | null>(null);
   const seenVoteKeysRef = useRef<Set<string>>(
     (() => {
@@ -595,6 +710,11 @@ export default function App() {
   const isDiretoriaAtiva = useMemo(
     () => session?.tipo === 'direcao' && isYuriDirecao(loggedAssociado),
     [session, loggedAssociado]
+  );
+
+  const isDiretoriaFirestoreAuthed = useMemo(
+    () => isDiretoriaAtiva && authReady && hasFirestoreDiretoriaAuth,
+    [isDiretoriaAtiva, authReady, hasFirestoreDiretoriaAuth]
   );
 
   const isYuri = useMemo(
@@ -755,11 +875,30 @@ export default function App() {
     (
       payload: Partial<ClubStoreState>,
       updatedAt: string,
-      meta?: { fromCache: boolean },
+      meta?: { fromCache: boolean; revision?: number },
       forceOverwrite = false
     ) => {
-      // Protege alterações locais feitas pela Direção enquanto houver publicação pendente (offline)
+      if (
+        typeof meta?.revision === 'number' &&
+        meta.revision > lastKnownServerRevisionRef.current
+      ) {
+        lastKnownServerRevisionRef.current = meta.revision;
+      }
+
+      // Protege alterações locais feitas pela Direção enquanto houver publicação pendente (offline/erro)
       if (!forceOverwrite && hasPendingPublicPublishRef.current && isDiretoriaAtivaRef.current) {
+        if (!meta?.fromCache) {
+          const revAhead =
+            typeof meta?.revision === 'number' &&
+            meta.revision > lastKnownServerRevisionRef.current;
+          const timeAhead =
+            Boolean(updatedAt) &&
+            Boolean(lastAppliedServerUpdatedAtRef.current) &&
+            Date.parse(updatedAt) > Date.parse(lastAppliedServerUpdatedAtRef.current!);
+          if (revAhead || timeAhead || !lastAppliedServerUpdatedAtRef.current) {
+            setHasNewerServerData(true);
+          }
+        }
         return;
       }
 
@@ -773,6 +912,10 @@ export default function App() {
             const local = prevMap.get(ra.id);
             return {
               ...ra,
+              timeId: ra.timeId || local?.timeId,
+              numeroCamisa: ra.numeroCamisa ?? local?.numeroCamisa,
+              ehGoleiro: ra.ehGoleiro ?? local?.ehGoleiro,
+              ehCapitao: ra.ehCapitao ?? local?.ehCapitao,
               telefone: ra.telefone || local?.telefone || '',
               email: ra.email || local?.email || '',
               senhaHash: ra.senhaHash || local?.senhaHash,
@@ -800,6 +943,10 @@ export default function App() {
             typeof safePayload.rodada1SeedVersion === 'number'
               ? safePayload.rodada1SeedVersion
               : 0,
+          disciplinaScopeVersion:
+            typeof safePayload.disciplinaScopeVersion === 'number'
+              ? safePayload.disciplinaScopeVersion
+              : 0,
           classificacaoImportada: payload.classificacaoImportada ?? null,
           associados: mergedAssocs,
           financeiroResumoPublico: payload.financeiroResumoPublico,
@@ -825,7 +972,11 @@ export default function App() {
         setNeedsRemoteRodada1Publish(true);
       }
       if (updatedAt) {
+        lastAppliedServerUpdatedAtRef.current = updatedAt;
         setLastServerUpdatedIso(updatedAt);
+      }
+      if (!meta?.fromCache) {
+        setHasNewerServerData(false);
       }
       setLastUpdatedLabel(
         new Date(updatedAt).toLocaleTimeString('pt-BR', {
@@ -845,12 +996,10 @@ export default function App() {
     []
   );
 
-  const triggerPublishedGreenBanner = useCallback((iso?: string) => {
-    const hora = new Date(iso || Date.now()).toLocaleTimeString('pt-BR', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    setPublishedGreenMsg(`✅ Publicado para todos às ${hora}`);
+  const triggerPublishedGreenBanner = useCallback((iso?: string, sizeKb?: number) => {
+    const hora = formatTimeHHMM(iso || new Date().toISOString());
+    const sizeLabel = typeof sizeKb === 'number' ? ` (${Math.round(sizeKb)} KB)` : '';
+    setPublishedGreenMsg(`✅ Publicado para todos às ${hora}${sizeLabel}`);
     if (publishedGreenTimerRef.current !== null) {
       window.clearTimeout(publishedGreenTimerRef.current);
     }
@@ -860,8 +1009,15 @@ export default function App() {
     }, 6500);
   }, []);
 
+  const refreshFirestoreDiretoriaAuth = useCallback(async (user: User | null) => {
+    const ok = await verificarSessaoDiretoriaNoServidor(user);
+    setHasFirestoreDiretoriaAuth(ok);
+    return ok;
+  }, []);
+
   // Startup testConnection + Firebase Auth listener (sem exigir login Google)
   useEffect(() => {
+    let active = true;
     testFirestoreConnection().then((res) => {
       if (!res.ok && res.offline) {
         setSyncStatus('offline');
@@ -870,26 +1026,62 @@ export default function App() {
 
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
+      if (!user) {
+        setHasFirestoreDiretoriaAuth(false);
+        setAuthReady(true);
+        return;
+      }
+      void verificarSessaoDiretoriaNoServidor(user).then((verified) => {
+        if (!active) return;
+        setHasFirestoreDiretoriaAuth(verified);
+        setAuthReady(true);
+      });
     });
-    return () => unsubAuth();
+    return () => {
+      active = false;
+      unsubAuth();
+    };
   }, []);
 
-  // Reenvia automaticamente alterações pendentes quando a Diretoria estiver online
+  // Reenvia automaticamente alterações pendentes quando a Diretoria estiver online e autenticada no Firestore
   useEffect(() => {
-    if (!isDiretoriaAtiva || !isOnline) return;
+    if (!isDiretoriaFirestoreAuthed || !isOnline) return;
     let cancelled = false;
     const flushDirecaoPending = async () => {
       if (hasPendingPublicPublishRef.current) {
-        const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current);
+        const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current, {
+          baseRevision: lastKnownServerRevisionRef.current,
+          localEditedAtIso: lastLocalEditedAtRef.current || undefined,
+        });
         if (!cancelled && pubRes.ok) {
           markPendingPublicPublish(false);
+          if (typeof pubRes.newRevision === 'number') {
+            lastKnownServerRevisionRef.current = pubRes.newRevision;
+          }
+          const ts = pubRes.updatedAt || new Date().toISOString();
+          lastAppliedServerUpdatedAtRef.current = ts;
+          setLastServerUpdatedIso(ts);
+          setHasNewerServerData(false);
           setSyncStatus('live');
           setLastUpdatedLabel('agora');
-          setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
-          triggerPublishedGreenBanner(pubRes.updatedAt);
+          triggerPublishedGreenBanner(pubRes.updatedAt, pubRes.sizeKb);
+          setPublicSyncFeedback({
+            status: 'saved',
+            message: `✅ Publicado às ${formatTimeHHMM(ts)}${typeof pubRes.sizeKb === 'number' ? ` (${Math.round(pubRes.sizeKb)} KB)` : ''}`,
+            timestampIso: ts,
+          });
+          if (pubRes.mergedFromServer && pubRes.mergedPayload) {
+            applyRemotePublicPayload(
+              pubRes.mergedPayload,
+              ts,
+              { fromCache: false, revision: pubRes.newRevision },
+              true
+            );
+            setMergeNoticeMsg('Atualizamos com mudanças feitas por outra pessoa');
+          }
         }
       }
-      await flushOfflineQueue();
+      await flushOfflineQueue(true);
       if (!cancelled) {
         setPendingQueueCount(getOfflineQueueCount());
       }
@@ -898,14 +1090,25 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isDiretoriaAtiva, isOnline, markPendingPublicPublish, triggerPublishedGreenBanner]);
+  }, [
+    isDiretoriaFirestoreAuthed,
+    isOnline,
+    markPendingPublicPublish,
+    triggerPublishedGreenBanner,
+    applyRemotePublicPayload,
+  ]);
 
   const [needsRemoteRodada1Publish, setNeedsRemoteRodada1Publish] = useState(false);
   const rodada1AutoSyncedRef = useRef(false);
 
   // Quando o documento remoto ainda não tiver as súmulas da 1ª rodada e a Diretoria estiver ativa online, publica uma única vez fora do onSnapshot
   useEffect(() => {
-    if (!isDiretoriaAtiva || !isOnline || !needsRemoteRodada1Publish || rodada1AutoSyncedRef.current) {
+    if (
+      !isDiretoriaFirestoreAuthed ||
+      !isOnline ||
+      !needsRemoteRodada1Publish ||
+      rodada1AutoSyncedRef.current
+    ) {
       return;
     }
     rodada1AutoSyncedRef.current = true;
@@ -922,7 +1125,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isDiretoriaAtiva, isOnline, needsRemoteRodada1Publish]);
+  }, [isDiretoriaFirestoreAuthed, isOnline, needsRemoteRodada1Publish]);
 
   // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
   const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {
@@ -1026,7 +1229,7 @@ export default function App() {
 
   // Subscrições em tempo real do Firestore
   useEffect(() => {
-    const unsub = subscribeRealtimeClubData(isDiretoriaAtiva, {
+    const unsub = subscribeRealtimeClubData(isDiretoriaFirestoreAuthed, {
       onPublicPayload: (payload, updatedAt, meta) => {
         applyRemotePublicPayload(payload, updatedAt, meta);
       },
@@ -1124,12 +1327,18 @@ export default function App() {
           return { ...prev, memorialHomenagens: merged };
         });
       },
+      onEleicaoCapitaesVotos: (votosEleicaoCapitaes) => {
+        setStore((prev) => ({ ...prev, votosEleicaoCapitaes }));
+      },
+      onInscricoes2027: (inscricoes2027) => {
+        setStore((prev) => ({ ...prev, inscricoes2027 }));
+      },
       onError: () => {
         if (!navigator.onLine) setSyncStatus('offline');
       },
     });
     return () => unsub();
-  }, [isDiretoriaAtiva, processPresidentVoteNotifications, applyRemotePublicPayload]);
+  }, [isDiretoriaFirestoreAuthed, processPresidentVoteNotifications, applyRemotePublicPayload]);
 
   const handleRefreshVotosSelecao = useCallback(async () => {
     const rounds = getAllVotacaoRounds(storeRef.current);
@@ -1152,9 +1361,9 @@ export default function App() {
     }
   }, [processPresidentVoteNotifications]);
 
-  // Migração automática única de votos legados (apenas no Modo Diretoria)
+  // Migração automática única de votos legados (apenas no Modo Diretoria autenticado no Firestore)
   useEffect(() => {
-    if (!isOnline || !isDiretoriaAtiva) return;
+    if (!isOnline || !isDiretoriaFirestoreAuthed) return;
     let cancelled = false;
     void migrateLegacyVotesToUnifiedCollection().then(({ migratedCount }) => {
       if (!cancelled && migratedCount > 0) {
@@ -1164,7 +1373,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isOnline, isDiretoriaAtiva, handleRefreshVotosSelecao]);
+  }, [isOnline, isDiretoriaFirestoreAuthed, handleRefreshVotosSelecao]);
 
   // Flush automático da fila offline ao voltar a conexão
   useEffect(() => {
@@ -1173,11 +1382,11 @@ export default function App() {
       return;
     }
     setSyncStatus('syncing');
-    flushOfflineQueue().then(({ remaining }) => {
+    flushOfflineQueue(isDiretoriaFirestoreAuthed).then(({ remaining }) => {
       setPendingQueueCount(remaining);
       setSyncStatus(remaining > 0 ? 'syncing' : 'live');
     });
-  }, [isOnline]);
+  }, [isOnline, isDiretoriaFirestoreAuthed]);
 
   // Push automático para Firestore quando o Modo Diretoria altera o store (sem exigir login Google)
   const syncStoreToCloud = useCallback(
@@ -1204,7 +1413,10 @@ export default function App() {
         });
       }
 
-      const pubRes = await pushPublicStateConfirmedToFirestore(nextStore);
+      const pubRes = await pushPublicStateConfirmedToFirestore(nextStore, {
+        baseRevision: lastKnownServerRevisionRef.current,
+        localEditedAtIso: lastLocalEditedAtRef.current || undefined,
+      });
       let okPriv = true;
       if (includeFinance) {
         okPriv = await pushPrivateFinanceToFirestore(nextStore);
@@ -1215,30 +1427,55 @@ export default function App() {
         markPendingPublicPublish(false);
         setSyncStatus(okPriv ? 'live' : 'syncing');
         setLastUpdatedLabel('agora');
-        setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
+        const ts = pubRes.updatedAt || new Date().toISOString();
+        lastAppliedServerUpdatedAtRef.current = ts;
+        setLastServerUpdatedIso(ts);
+        if (typeof pubRes.newRevision === 'number') {
+          lastKnownServerRevisionRef.current = pubRes.newRevision;
+        }
+        setHasNewerServerData(false);
+
+        if (pubRes.mergedFromServer && pubRes.mergedPayload) {
+          applyRemotePublicPayload(
+            pubRes.mergedPayload,
+            ts,
+            { fromCache: false, revision: pubRes.newRevision },
+            true
+          );
+          setMergeNoticeMsg('Atualizamos com mudanças feitas por outra pessoa');
+        }
+
+        const hora = formatTimeHHMM(ts);
+        const sizePart = typeof pubRes.sizeKb === 'number' ? ` (${Math.round(pubRes.sizeKb)} KB)` : '';
+        const successText = `✅ Publicado às ${hora}${sizePart}`;
+
         if (showFeedback) {
-          triggerPublishedGreenBanner(pubRes.updatedAt);
+          triggerPublishedGreenBanner(ts, pubRes.sizeKb);
           setPublicSyncFeedback({
             status: 'saved',
-            message: pubRes.message,
-            timestampIso: pubRes.updatedAt,
+            message: successText,
+            timestampIso: ts,
           });
+        } else {
+          setPublicSyncFeedback((prev) =>
+            prev.status === 'error'
+              ? { status: 'saved', message: successText, timestampIso: ts }
+              : prev
+          );
         }
       } else {
         if (pubRes.queued) {
           markPendingPublicPublish(true);
         }
-        setSyncStatus('offline');
-        if (showFeedback || pubRes.permissionDenied || pubRes.sizeExceeded) {
-          setPublicSyncFeedback({
-            status: 'error',
-            message: pubRes.message,
-          });
-        }
+        setSyncStatus(pubRes.offline ? 'offline' : 'syncing');
+        setPublicSyncFeedback({
+          status: 'error',
+          message: `❌ Falhou: ${pubRes.message}`,
+        });
       }
       return pubRes;
     },
-    [markPendingPublicPublish, triggerPublishedGreenBanner]
+    [markPendingPublicPublish, triggerPublishedGreenBanner, applyRemotePublicPayload]
   );
 
   const commitStore = useCallback(
@@ -1250,6 +1487,7 @@ export default function App() {
       const next = updater(storeRef.current);
       storeRef.current = next;
       setStore(next);
+      lastLocalEditedAtRef.current = new Date().toISOString();
       void syncStoreToCloud(next, includeFinance, showPublicFeedback);
     },
     [syncStoreToCloud]
@@ -1263,9 +1501,38 @@ export default function App() {
       const next = updater(storeRef.current);
       storeRef.current = next;
       setStore(next);
+      lastLocalEditedAtRef.current = new Date().toISOString();
       return syncStoreToCloud(next, includeFinance, true);
     },
     [syncStoreToCloud]
+  );
+
+  const commitSumulaStore = useCallback(
+    async (
+      updater: (prev: ClubStoreState) => ClubStoreState,
+      showFeedback = false
+    ): Promise<PublicPublishResult> => {
+      setSumulaSyncStatus({ status: 'saving' });
+      const next = updater(storeRef.current);
+      storeRef.current = next;
+      setStore(next);
+      lastLocalEditedAtRef.current = new Date().toISOString();
+      const pubRes = await syncStoreToCloud(next, false, showFeedback);
+      if (pubRes.ok) {
+        setSumulaSyncStatus({
+          status: 'saved',
+          timeLabel: formatTimeHHMM(pubRes.updatedAt || new Date().toISOString()),
+        });
+      } else {
+        markPendingPublicPublish(true);
+        setSumulaSyncStatus({
+          status: 'error',
+          errorMessage: pubRes.message,
+        });
+      }
+      return pubRes;
+    },
+    [syncStoreToCloud, markPendingPublicPublish]
   );
 
   const handlePublishClassificacaoOficial = useCallback(async () => {
@@ -1275,7 +1542,24 @@ export default function App() {
         message: 'Somente a Diretoria pode publicar a Classificação Oficial.',
       };
     }
-    return syncStoreToCloud(storeRef.current, false, true);
+    const pubRes = await syncStoreToCloud(storeRef.current, false, true);
+    if (pubRes.ok) {
+      setSumulaSyncStatus((prev) =>
+        prev.status === 'idle'
+          ? prev
+          : {
+              status: 'saved',
+              timeLabel: formatTimeHHMM(pubRes.updatedAt || new Date().toISOString()),
+            }
+      );
+    } else {
+      setSumulaSyncStatus((prev) =>
+        prev.status === 'idle'
+          ? prev
+          : { status: 'error', errorMessage: pubRes.message }
+      );
+    }
+    return pubRes;
   }, [syncStoreToCloud]);
 
   const handleSaveTabelaOficial = useCallback(
@@ -1312,26 +1596,54 @@ export default function App() {
   }, []);
 
   const handleRefreshPublicState = useCallback(async () => {
-    const res = await forceFetchPublicStateFromServer();
-    if (res.ok && res.payload) {
-      const serverTs = res.updatedAt || new Date().toISOString();
-      setLastServerUpdatedIso(serverTs);
-      applyRemotePublicPayload(
-        res.payload,
-        serverTs,
-        { fromCache: false },
-        !isDiretoriaAtivaRef.current || !hasPendingPublicPublishRef.current
-      );
+    setRefreshingServer(true);
+    try {
+      const res = await forceFetchPublicStateFromServer();
+      if (res.ok && res.payload) {
+        const serverTs = res.updatedAt || new Date().toISOString();
+        setLastServerUpdatedIso(serverTs);
+        applyRemotePublicPayload(
+          res.payload,
+          serverTs,
+          { fromCache: false, revision: res.revision },
+          !isDiretoriaAtivaRef.current || !hasPendingPublicPublishRef.current
+        );
+        setHasNewerServerData(false);
+        return {
+          ok: true,
+          message: 'Classificação oficial atualizada direto do servidor.',
+        };
+      }
       return {
-        ok: true,
-        message: 'Classificação oficial atualizada direto do servidor.',
+        ok: false,
+        message: res.message || 'Não foi possível atualizar do servidor.',
       };
+    } finally {
+      setRefreshingServer(false);
     }
-    return {
-      ok: false,
-      message: res.message || 'Não foi possível atualizar do servidor.',
-    };
   }, [applyRemotePublicPayload]);
+
+  // Verifica periodicamente se há dados mais novos no servidor (revision / updatedAt)
+  useEffect(() => {
+    const checkServerFreshness = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!navigator.onLine) return;
+      const meta = await fetchPublicServerMetadata();
+      if (!meta.ok) return;
+      const revAhead =
+        typeof meta.revision === 'number' &&
+        meta.revision > lastKnownServerRevisionRef.current;
+      const timeAhead =
+        Boolean(meta.updatedAt) &&
+        Boolean(lastAppliedServerUpdatedAtRef.current) &&
+        Date.parse(meta.updatedAt!) > Date.parse(lastAppliedServerUpdatedAtRef.current!);
+      if (revAhead || timeAhead) {
+        setHasNewerServerData(true);
+      }
+    };
+    const intervalId = window.setInterval(checkServerFreshness, 45000);
+    return () => window.clearInterval(intervalId);
+  }, []);
 
   // Auto-refresh debounced quando o aparelho retorna ao app ou recupera conexão
   useEffect(() => {
@@ -1407,10 +1719,11 @@ export default function App() {
     [isYuri]
   );
 
-  // Sincroniza URL ?aoVivo=<jogoId> ao abrir/fechar súmula
+  // Sincroniza URL ?aoVivo=<jogoId> ao abrir/fechar súmula (sempre resolve o jogoId canônico)
   const openSumula = (jogoId: string) => {
-    const jogo = store.jogos.find((j) => j.id === jogoId);
-    if (isDiretoriaAtiva && jogo && !store.sumulas.some((s) => s.jogoId === jogoId)) {
+    const canonicalId = resolveCanonicalJogoId(jogoId, store.jogos);
+    const jogo = store.jogos.find((j) => j.id === canonicalId);
+    if (isDiretoriaAtiva && jogo && !store.sumulas.some((s) => s.jogoId === canonicalId)) {
       const presVouM = store.presencas
         .filter((p) => p.rodada === jogo.rodada && p.timeId === jogo.timeMandanteId && p.resposta === 'vou')
         .map((p) => p.associadoId);
@@ -1426,7 +1739,7 @@ export default function App() {
         .map((a) => a.id);
 
       const novaSumula: SumulaJogo = {
-        jogoId,
+        jogoId: canonicalId,
         arbitro: store.configuracoes.presidente,
         local: jogo.local || store.campeonatoAtual.localPadrao,
         dataHora: jogo.rotuloData,
@@ -1440,16 +1753,17 @@ export default function App() {
         encerrada: jogo.status === 'finalizado',
         penaltis: [],
       };
-      commitStore((prev) => ({
+      void commitSumulaStore((prev) => ({
         ...prev,
         sumulas: [...prev.sumulas, novaSumula],
       }));
     }
 
-    setActiveSumulaJogoId(jogoId);
+    setSumulaSyncStatus({ status: 'idle' });
+    setActiveSumulaJogoId(canonicalId);
     try {
       const url = new URL(window.location.href);
-      url.searchParams.set('aoVivo', jogoId);
+      url.searchParams.set('aoVivo', canonicalId);
       window.history.replaceState({}, '', url.toString());
     } catch {
       // ignore
@@ -1458,6 +1772,7 @@ export default function App() {
 
   const closeSumula = () => {
     setActiveSumulaJogoId(null);
+    setSumulaSyncStatus({ status: 'idle' });
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete('aoVivo');
@@ -1644,6 +1959,7 @@ export default function App() {
     >();
     for (const proc of store.disciplinaProcessos || []) {
       if (
+        proc.origem !== 'baba' ||
         proc.suspensaoStatus !== 'pendente' ||
         proc.suspensaoBabas <= 0 ||
         proc.status === 'absolvido'
@@ -1671,13 +1987,10 @@ export default function App() {
     [annualSuspendedPlayers]
   );
 
+  // Suspensões da Súmula do Campeonato dependem EXCLUSIVAMENTE das regras e cartões do Campeonato
   const suspensosIds = useMemo(
-    () =>
-      new Set([
-        ...disciplina.suspensos.map((s) => s.associado.id),
-        ...annualSuspendedIds,
-      ]),
-    [disciplina.suspensos, annualSuspendedIds]
+    () => new Set(disciplina.suspensos.map((s) => s.associado.id)),
+    [disciplina.suspensos]
   );
 
   // Contagem de títulos "Melhor da Rodada" acumulados (rodadas reveladas ou encerradas com votos)
@@ -1749,7 +2062,7 @@ export default function App() {
 
   const handleSaveSumula = (sumulaAtualizada: SumulaJogo) => {
     if (!isDiretoriaAtiva) return;
-    commitStore((prev) => {
+    void commitSumulaStore((prev) => {
       const exists = prev.sumulas.some((s) => s.jogoId === sumulaAtualizada.jogoId);
       const nextSumulas = exists
         ? prev.sumulas.map((s) => (s.jogoId === sumulaAtualizada.jogoId ? sumulaAtualizada : s))
@@ -1775,26 +2088,29 @@ export default function App() {
 
   const handleGravarESairSumula = (sumulaParaSalvar: SumulaJogo) => {
     if (!isDiretoriaAtiva) return;
-    commitStore((prev) => {
-      const exists = prev.sumulas.some((s) => s.jogoId === sumulaParaSalvar.jogoId);
-      const nextSumulas = exists
-        ? prev.sumulas.map((s) => (s.jogoId === sumulaParaSalvar.jogoId ? sumulaParaSalvar : s))
-        : [...prev.sumulas, sumulaParaSalvar];
+    void commitSumulaStore(
+      (prev) => {
+        const exists = prev.sumulas.some((s) => s.jogoId === sumulaParaSalvar.jogoId);
+        const nextSumulas = exists
+          ? prev.sumulas.map((s) => (s.jogoId === sumulaParaSalvar.jogoId ? sumulaParaSalvar : s))
+          : [...prev.sumulas, sumulaParaSalvar];
 
-      const nextJogos = prev.jogos.map((j) =>
-        j.id === sumulaParaSalvar.jogoId && !sumulaParaSalvar.encerrada
-          ? { ...j, status: 'em_andamento' as const }
-          : j
-      );
+        const nextJogos = prev.jogos.map((j) =>
+          j.id === sumulaParaSalvar.jogoId && !sumulaParaSalvar.encerrada
+            ? { ...j, status: 'em_andamento' as const }
+            : j
+        );
 
-      return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
-    });
+        return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
+      },
+      true
+    );
     closeSumula();
   };
 
   const handleDesfazerInicioSumula = (jogoId: string, sumulaResetada: SumulaJogo) => {
     if (!isDiretoriaAtiva) return;
-    commitStore((prev) => ({
+    void commitSumulaStore((prev) => ({
       ...prev,
       jogos: prev.jogos.map((j) =>
         j.id === jogoId
@@ -1814,7 +2130,7 @@ export default function App() {
 
   const handleCancelarPartidaZero = (jogoId: string, sumulaZerada: SumulaJogo) => {
     if (!isDiretoriaAtiva) return;
-    commitStore(
+    void commitSumulaStore(
       (prev) => ({
         ...prev,
         classificacaoImportada: null,
@@ -1836,7 +2152,6 @@ export default function App() {
           ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaZerada : s))
           : [...prev.sumulas, sumulaZerada],
       }),
-      false,
       true
     );
     closeSumula();
@@ -1849,7 +2164,7 @@ export default function App() {
     sumulaAtualizada: SumulaJogo
   ) => {
     if (!isDiretoriaAtiva) return;
-    commitStore(
+    void commitSumulaStore(
       (prev) => ({
         ...prev,
         classificacaoImportada: null,
@@ -1869,7 +2184,6 @@ export default function App() {
           ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaAtualizada : s))
           : [...prev.sumulas, sumulaAtualizada],
       }),
-      false,
       true
     );
     closeSumula();
@@ -1882,7 +2196,7 @@ export default function App() {
     jogoStatusSnapshot: Jogo['status']
   ) => {
     if (!isDiretoriaAtiva) return;
-    commitStore((prev) => ({
+    void commitSumulaStore((prev) => ({
       ...prev,
       jogos: prev.jogos.map((j) =>
         j.id === jogoId ? { ...j, status: jogoStatusSnapshot } : j
@@ -1906,47 +2220,16 @@ export default function App() {
       id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       criadoEm: nowIso,
     };
-    commitStore((prev) => {
-      let nextProcessos = prev.disciplinaProcessos || [];
-      if (evento.tipo === 'vermelho') {
-        const jogo = prev.jogos.find((j) => j.id === evento.jogoId);
-        const dataIso =
-          jogo?.dataIso && /^\d{4}-\d{2}-\d{2}/.test(jogo.dataIso)
-            ? jogo.dataIso.slice(0, 10)
-            : getTodayIsoLocal();
-        const ano = Number(dataIso.slice(0, 4)) || new Date().getFullYear();
-        const suspPadrao = prev.disciplinaConfig?.jogosSuspensaoVermelho || 1;
-        const autoProc: ProcessoDisciplinarAnual = {
-          id: `proc-${evento.id}`,
-          ano,
-          dataIso,
-          associadoId: evento.associadoId,
-          origem: 'campeonato',
-          jogoId: evento.jogoId,
-          eventoId: evento.id,
-          tipoOcorrencia: 'cartao_vermelho',
-          descricao:
-            evento.observacao ||
-            `Cartão vermelho registrado na súmula (${jogo ? `${jogo.rodada}ª Rodada` : 'Campeonato'}).`,
-          status: 'aguardando_comissao',
-          suspensaoBabas: suspPadrao,
-          suspensaoStatus: 'pendente',
-          geraMulta: false,
-          criadoEm: nowIso,
-        };
-        nextProcessos = [autoProc, ...nextProcessos];
-      }
-      return {
-        ...prev,
-        eventos: [...prev.eventos, evento],
-        disciplinaProcessos: nextProcessos,
-      };
-    });
+    // Cartões vermelhos de Campeonato seguem exclusivamente as regras do ambiente Campeonatos
+    void commitSumulaStore((prev) => ({
+      ...prev,
+      eventos: [...prev.eventos, evento],
+    }));
   };
 
   const handleDeleteEvento = (eventoId: string) => {
     if (!isDiretoriaAtiva) return;
-    commitStore((prev) => ({
+    void commitSumulaStore((prev) => ({
       ...prev,
       eventos: prev.eventos.filter((e) => e.id !== eventoId),
       disciplinaProcessos: (prev.disciplinaProcessos || []).filter(
@@ -1957,7 +2240,7 @@ export default function App() {
 
   const handleUndoLastEvento = (jogoId: string) => {
     if (!isDiretoriaAtiva) return;
-    commitStore((prev) => {
+    void commitSumulaStore((prev) => {
       const idx = [...prev.eventos].reverse().findIndex((e) => e.jogoId === jogoId);
       if (idx === -1) return prev;
       const realIdx = prev.eventos.length - 1 - idx;
@@ -1981,7 +2264,7 @@ export default function App() {
     sumulaFinal: SumulaJogo
   ) => {
     if (!isDiretoriaAtiva) return;
-    commitStore(
+    void commitSumulaStore(
       (prev) => ({
         ...prev,
         classificacaoImportada: null,
@@ -1999,7 +2282,6 @@ export default function App() {
           ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaFinal : s))
           : [...prev.sumulas, sumulaFinal],
       }),
-      false,
       true
     );
   };
@@ -2008,7 +2290,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     const autorNome =
       loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente;
-    commitStore(
+    void commitSumulaStore(
       (prev) => ({
         ...prev,
         classificacaoImportada: null,
@@ -2038,7 +2320,6 @@ export default function App() {
             : s
         ),
       }),
-      false,
       true
     );
   };
@@ -2623,6 +2904,71 @@ export default function App() {
     );
   };
 
+  const handleSubmitVotoEleicaoCapitao = async (
+    voto: VotoEleicaoCapitao
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await submitVotoEleicaoCapitaoToFirestore(voto);
+    if (res.ok) {
+      setStore((prev) => {
+        const list = prev.votosEleicaoCapitaes || [];
+        if (list.some((item) => item.id === voto.id)) return prev;
+        return { ...prev, votosEleicaoCapitaes: [voto, ...list] };
+      });
+    }
+    return res;
+  };
+
+  const handleDeleteVotoEleicaoCapitao = async (
+    votoId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isDiretoriaAtiva) {
+      return { ok: false, error: 'Somente a Diretoria pode remover votos.' };
+    }
+    const res = await deleteVotoEleicaoCapitaoFromFirestore(votoId);
+    if (res.ok) {
+      setStore((prev) => ({
+        ...prev,
+        votosEleicaoCapitaes: (prev.votosEleicaoCapitaes || []).filter((v) => v.id !== votoId),
+      }));
+    }
+    return res;
+  };
+
+  const handleSaveInscricao2027 = async (
+    reg: InscricaoCampeonatoRegistro
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await upsertInscricao2027ToFirestore(reg);
+    if (res.ok) {
+      setStore((prev) => {
+        const current = prev.inscricoes2027 || [];
+        const exists = current.some((i) => i.id === reg.id);
+        return {
+          ...prev,
+          inscricoes2027: exists
+            ? current.map((i) => (i.id === reg.id ? reg : i))
+            : [reg, ...current],
+        };
+      });
+    }
+    return res;
+  };
+
+  const handleDeleteInscricao2027 = async (
+    inscId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!isDiretoriaAtiva) {
+      return { ok: false, error: 'Somente a Diretoria pode excluir inscrições.' };
+    }
+    const res = await deleteInscricao2027FromFirestore(inscId);
+    if (res.ok) {
+      setStore((prev) => ({
+        ...prev,
+        inscricoes2027: (prev.inscricoes2027 || []).filter((i) => i.id !== inscId),
+      }));
+    }
+    return res;
+  };
+
   const handleResetFinanceiro = async (): Promise<{ ok: boolean; error?: string }> => {
     if (!isGestorFinanceiro) {
       return { ok: false, error: 'Somente a Diretoria pode zerar o financeiro.' };
@@ -2809,10 +3155,11 @@ export default function App() {
     }
   };
 
-  const activeSumulaJogo = useMemo(
-    () => (activeSumulaJogoId ? store.jogos.find((j) => j.id === activeSumulaJogoId) : null),
-    [activeSumulaJogoId, store.jogos]
-  );
+  const activeSumulaJogo = useMemo(() => {
+    if (!activeSumulaJogoId) return null;
+    const canonicalId = resolveCanonicalJogoId(activeSumulaJogoId, store.jogos);
+    return store.jogos.find((j) => j.id === canonicalId) || null;
+  }, [activeSumulaJogoId, store.jogos]);
 
   const renderNavIcon = (id: TabId, active: boolean) => {
     const cls = `w-5 h-5 ${
@@ -2844,25 +3191,66 @@ export default function App() {
           </div>
         </div>
 
-        <nav aria-label="Navegação lateral" className="flex-1 px-3 py-4 space-y-1">
-          {visibleNavItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#A3E635]/15 text-[#65A30D] dark:text-[#A3E635] border border-[#A3E635]/40'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#112E2B]'
-                }`}
-              >
-                {renderNavIcon(item.id, active)}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        <nav aria-label="Navegação lateral" className="flex-1 px-3 py-4 space-y-2.5 overflow-y-auto">
+          {nivelAcesso !== 'convidado' && (
+            <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 grid grid-cols-2 gap-1">
+              {(
+                [
+                  { id: 'baba', label: 'Baba da Chácara' },
+                  { id: 'campeonatos', label: 'Campeonatos' },
+                ] as Array<{ id: AmbienteApp; label: string }>
+              ).map((amb) => {
+                const isAmbActive =
+                  amb.id === 'campeonatos'
+                    ? activeTab === 'campeonato'
+                    : activeTab !== 'campeonato';
+                return (
+                  <button
+                    key={amb.id}
+                    type="button"
+                    onClick={() => {
+                      if (amb.id === 'campeonatos') {
+                        setActiveTab('campeonato');
+                      } else if (activeTab === 'campeonato') {
+                        setActiveTab('inicio');
+                      }
+                    }}
+                    className={`min-h-[34px] px-2 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                      isAmbActive
+                        ? 'bg-[#A3E635] text-[#071716]'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {amb.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="space-y-1">
+            {(nivelAcesso !== 'convidado'
+              ? visibleNavItems.filter((item) => item.id !== 'campeonato')
+              : visibleNavItems
+            ).map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#A3E635]/15 text-[#65A30D] dark:text-[#A3E635] border border-[#A3E635]/40'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#112E2B]'
+                  }`}
+                >
+                  {renderNavIcon(item.id, active)}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
         <div className="p-4 border-t border-slate-200 dark:border-emerald-900/60 space-y-2">
@@ -3125,14 +3513,80 @@ export default function App() {
           </div>
         </header>
 
+        {/* Banner PWA de Nova Versão Disponível */}
+        {pwaNeedRefresh && (
+          <div className="bg-[#A3E635] text-[#071716] border-b border-lime-500 shadow">
+            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2 text-xs font-extrabold">
+              <button
+                type="button"
+                onClick={() => void updateServiceWorker(true)}
+                className="flex-1 text-left inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>Nova versão disponível, toque para atualizar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPwaNeedRefresh(false)}
+                aria-label="Fechar aviso de nova versão"
+                className="p-1 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Banner de mesclagem automática */}
+        {mergeNoticeMsg && (
+          <div className="bg-sky-600 text-white border-b border-sky-700 shadow">
+            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2 text-xs font-extrabold">
+              <span className="inline-flex items-center gap-2">
+                <Cloud className="w-4 h-4 shrink-0" />
+                <span>{mergeNoticeMsg}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setMergeNoticeMsg(null)}
+                aria-label="Fechar aviso de mesclagem"
+                className="opacity-80 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isDiretoriaAtiva && authReady && isOnline && !hasFirestoreDiretoriaAuth && (
+          <div className="bg-amber-400 text-slate-950 border-b border-amber-500 shadow">
+            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  Sessão local da Diretoria ativa — valide o PIN para sincronizar dados privados e publicar no servidor.
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(true)}
+                className="min-h-[30px] px-3 py-1 rounded-lg bg-slate-950 text-amber-300 font-extrabold cursor-pointer shrink-0"
+              >
+                Validar PIN
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Banner Global Vermelho/Verde de Sincronização da Direção em TODAS as abas */}
-        {isDiretoriaAtiva && hasPendingPublicPublish ? (
+        {isDiretoriaAtiva && (hasPendingPublicPublish || publicSyncFeedback.status === 'error') ? (
           <div className="bg-red-600 text-white border-b border-red-700 shadow-lg">
             <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-start sm:items-center gap-2.5 text-xs">
                 <AlertTriangle className="w-4 h-4 text-amber-200 shrink-0 mt-0.5 sm:mt-0" />
                 <span className="font-extrabold leading-snug">
-                  ⚠️ Suas alterações AINDA NÃO estão publicadas para os outros aparelhos
+                  {publicSyncFeedback.status === 'error' && publicSyncFeedback.message
+                    ? publicSyncFeedback.message
+                    : '⚠️ Suas alterações AINDA NÃO estão publicadas para os outros aparelhos'}
                 </span>
               </div>
               <button
@@ -3153,7 +3607,11 @@ export default function App() {
                 ) : (
                   <Cloud className="w-4 h-4" />
                 )}
-                <span>Publicar agora para todos</span>
+                <span>
+                  {publicSyncFeedback.status === 'error'
+                    ? 'Tentar de novo'
+                    : 'Publicar agora para todos'}
+                </span>
               </button>
             </div>
           </div>
@@ -3324,6 +3782,10 @@ export default function App() {
                   }
                   onPublishClassificacaoOficial={handlePublishClassificacaoOficial}
                   onRefreshPublicState={handleRefreshPublicState}
+                  hasNewerServerData={hasNewerServerData}
+                  refreshingServer={refreshingServer}
+                  fullStore={store}
+                  onApplyCleanedStore={(next) => commitStoreConfirmed(() => next, true)}
                   votosSelecaoSyncStatus={votosSelecaoSyncStatus}
                   anulacoesVoto={store.anulacoesVoto || []}
                   campeonato={store.campeonatoAtual}
@@ -3365,11 +3827,34 @@ export default function App() {
                   onUpdateJogo={(jogoId: string, patch: Partial<Jogo>) => {
                     if (!isDiretoriaAtiva) return;
                     commitStore(
-                      (prev) => ({
-                        ...prev,
-                        classificacaoImportada: null,
-                        jogos: prev.jogos.map((j) => (j.id === jogoId ? { ...j, ...patch } : j)),
-                      }),
+                      (prev) => {
+                        const nextJogos = prev.jogos.map((j) =>
+                          j.id === jogoId ? { ...j, ...patch } : j
+                        );
+                        const updated = nextJogos.find((j) => j.id === jogoId);
+                        const shouldCloseSumula =
+                          updated?.status === 'finalizado' &&
+                          updated.placarMandante !== null &&
+                          updated.placarVisitante !== null;
+                        return {
+                          ...prev,
+                          classificacaoImportada: null,
+                          jogos: nextJogos,
+                          sumulas: shouldCloseSumula
+                            ? prev.sumulas.map((s) =>
+                                s.jogoId === jogoId
+                                  ? {
+                                      ...s,
+                                      encerrada: true,
+                                      parada: false,
+                                      periodoAtual: 'encerrado',
+                                      cronometroIniciadoEm: null,
+                                    }
+                                  : s
+                              )
+                            : prev.sumulas,
+                        };
+                      },
                       false,
                       true
                     );
@@ -3383,17 +3868,43 @@ export default function App() {
                     }
                     return commitStoreConfirmed((prev) => {
                       const patchMap = new Map(updates.map((u) => [u.jogoId, u.patch]));
+                      const nextJogos =
+                        updates.length > 0
+                          ? prev.jogos.map((j) => {
+                              const p = patchMap.get(j.id);
+                              return p ? { ...j, ...p } : j;
+                            })
+                          : prev.jogos;
+                      const finalizedIds = new Set(
+                        nextJogos
+                          .filter(
+                            (j) =>
+                              patchMap.has(j.id) &&
+                              j.status === 'finalizado' &&
+                              j.placarMandante !== null &&
+                              j.placarVisitante !== null
+                          )
+                          .map((j) => j.id)
+                      );
                       return {
                         ...prev,
                         classificacaoImportada:
                           updates.length > 0 ? null : prev.classificacaoImportada,
-                        jogos:
-                          updates.length > 0
-                            ? prev.jogos.map((j) => {
-                                const p = patchMap.get(j.id);
-                                return p ? { ...j, ...p } : j;
-                              })
-                            : prev.jogos,
+                        jogos: nextJogos,
+                        sumulas:
+                          finalizedIds.size > 0
+                            ? prev.sumulas.map((s) =>
+                                finalizedIds.has(s.jogoId)
+                                  ? {
+                                      ...s,
+                                      encerrada: true,
+                                      parada: false,
+                                      periodoAtual: 'encerrado',
+                                      cronometroIniciadoEm: null,
+                                    }
+                                  : s
+                              )
+                            : prev.sumulas,
                         campeonatoAtual: campPatch
                           ? { ...prev.campeonatoAtual, ...campPatch }
                           : prev.campeonatoAtual,
@@ -3433,7 +3944,14 @@ export default function App() {
                   onRevealRodada={handleRevealRodada}
                   onHideRevealRodada={handleHideRevealRodada}
                   onSelectAssociado={setSelectedAssociado}
-                  onOpenCopaFacil={isDiretoriaAtiva ? () => setCopaFacilOpen(true) : undefined}
+                  onOpenCopaFacil={
+                    isDiretoriaAtiva
+                      ? () => {
+                          setCopaFacilInitialTarget('atual');
+                          setCopaFacilOpen(true);
+                        }
+                      : undefined
+                  }
                   onOpenCapasDoAno={() => {
                     setClubeSubTab('capas');
                     setActiveTab('clube');
@@ -3448,6 +3966,117 @@ export default function App() {
                   simuladorTriggerKey={simuladorTriggerKey}
                   isPublicVisitor={!hasExplicitSession}
                   onOpenLogin={() => setLoginModalOpen(true)}
+                  regulamentoCampeonato={
+                    store.disciplinaRegulamentoCampeonato || INITIAL_REGULAMENTO_CAMPEONATOS_EXCLUSIVO
+                  }
+                  onUpdateRegulamentoCampeonato={(texto: string) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        disciplinaRegulamentoCampeonato: texto,
+                      }),
+                      false,
+                      true
+                    );
+                  }}
+                  eleicaoCapitaesConfig={
+                    store.eleicaoCapitaesConfig || INITIAL_ELEICAO_CAPITAES_CONFIG
+                  }
+                  votosEleicaoCapitaes={store.votosEleicaoCapitaes || []}
+                  onUpdateEleicaoCapitaesConfig={(patch: Partial<EleicaoCapitaesConfig>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        eleicaoCapitaesConfig: {
+                          ...(prev.eleicaoCapitaesConfig || INITIAL_ELEICAO_CAPITAES_CONFIG),
+                          ...patch,
+                        },
+                      }),
+                      false,
+                      true
+                    );
+                  }}
+                  onSubmitVotoEleicaoCapitao={handleSubmitVotoEleicaoCapitao}
+                  onDeleteVotoEleicaoCapitao={handleDeleteVotoEleicaoCapitao}
+                  inscricoes2027Config={
+                    store.inscricoes2027Config || INITIAL_INSCRICOES_2027_CONFIG
+                  }
+                  inscricoes2027={store.inscricoes2027 || []}
+                  onUpdateInscricoes2027Config={(patch: Partial<InscricaoCampeonatoConfig>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore(
+                      (prev) => ({
+                        ...prev,
+                        inscricoes2027Config: {
+                          ...(prev.inscricoes2027Config || INITIAL_INSCRICOES_2027_CONFIG),
+                          ...patch,
+                        },
+                      }),
+                      false,
+                      true
+                    );
+                  }}
+                  onSaveInscricao2027={handleSaveInscricao2027}
+                  onDeleteInscricao2027={handleDeleteInscricao2027}
+                  recopas={store.recopas}
+                  configuracoes={store.configuracoes}
+                  onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      configuracoes: { ...prev.configuracoes, ...patch },
+                    }));
+                  }}
+                  onAddCampeaoHistorico={(novo: Omit<CampeaoHistorico, 'id'>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      campeoesHistoricos: [
+                        { ...novo, id: `hist-${Date.now()}` },
+                        ...prev.campeoesHistoricos,
+                      ],
+                    }));
+                  }}
+                  onUpdateCampeaoHistorico={(id: string, patch: Partial<CampeaoHistorico>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      campeoesHistoricos: prev.campeoesHistoricos.map((c) =>
+                        c.id === id ? { ...c, ...patch } : c
+                      ),
+                    }));
+                  }}
+                  onDeleteCampeaoHistorico={(id: string) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      campeoesHistoricos: prev.campeoesHistoricos.filter((c) => c.id !== id),
+                    }));
+                  }}
+                  onAddRecopa={(nova: Omit<RecopaEdicao, 'id'>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      recopas: [{ ...nova, id: `recopa-${Date.now()}` }, ...prev.recopas],
+                    }));
+                  }}
+                  onUpdateRecopa={(id: string, patch: Partial<RecopaEdicao>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      recopas: prev.recopas.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+                    }));
+                  }}
+                  onOpenImportarCopaFacilHistorico={
+                    isDiretoriaAtiva
+                      ? (targetHistId) => {
+                          setCopaFacilInitialTarget(targetHistId || '__new_hist__');
+                          setCopaFacilOpen(true);
+                        }
+                      : undefined
+                  }
                 />
               )}
 
@@ -3781,6 +4410,14 @@ export default function App() {
                           recopas: prev.recopas.map((r) => (r.id === id ? { ...r, ...patch } : r)),
                         }));
                       }}
+                      onOpenImportarCopaFacil={
+                        isDiretoriaAtiva
+                          ? (targetHistId) => {
+                              setCopaFacilInitialTarget(targetHistId || '__new_hist__');
+                              setCopaFacilOpen(true);
+                            }
+                          : undefined
+                      }
                     />
                   )}
 
@@ -3807,6 +4444,45 @@ export default function App() {
             </motion.div>
           </AnimatePresence>
         </main>
+
+        {/* Barra de frescor do servidor & versão do app visível para todos */}
+        <footer className="max-w-6xl w-full mx-auto px-3 sm:px-6 pb-20 md:pb-6 pt-2">
+          <div className="rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300">
+              <span>
+                Dados do servidor de{' '}
+                <strong className="font-mono text-slate-900 dark:text-white">
+                  {formatTimeHHMM(lastServerUpdatedIso)}
+                </strong>
+              </span>
+              <span className="opacity-60">·</span>
+              <span>
+                Versão do app:{' '}
+                <strong className="font-mono text-slate-900 dark:text-white">
+                  {APP_BUILD_VERSION_LABEL}
+                </strong>
+              </span>
+              {hasNewerServerData && (
+                <span className="px-2 py-0.5 rounded-lg bg-amber-400/20 border border-amber-400/50 text-amber-800 dark:text-amber-200 font-bold">
+                  Há dados mais novos no servidor
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={refreshingServer}
+              onClick={() => void handleRefreshPublicState()}
+              className="min-h-[30px] px-3 py-1 rounded-lg bg-slate-100 dark:bg-[#112E2B] hover:bg-[#A3E635]/20 border border-slate-200 dark:border-emerald-800/60 text-slate-800 dark:text-[#A3E635] font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+            >
+              {refreshingServer ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5" />
+              )}
+              <span>{refreshingServer ? 'Atualizando…' : 'Atualizar agora'}</span>
+            </button>
+          </div>
+        </footer>
       </div>
 
       {/* Mobile Fixed Bottom Bar */}
@@ -3904,6 +4580,8 @@ export default function App() {
           onRegistrarVotoCraque={handleRegistrarVotoCraque}
           onSelectAssociado={setSelectedAssociado}
           onOpenLogin={!hasExplicitSession ? () => setLoginModalOpen(true) : undefined}
+          syncStatus={sumulaSyncStatus}
+          onRetrySync={handlePublishClassificacaoOficial}
         />
       )}
 
@@ -3954,6 +4632,7 @@ export default function App() {
         firebaseUser={firebaseUser}
         isFirebaseAdmin={isDiretoriaAtiva}
         onLogoutAccount={() => {
+          setHasFirestoreDiretoriaAuth(false);
           setSession(null);
           setActiveTab('inicio');
         }}
@@ -3982,6 +4661,11 @@ export default function App() {
           onLoginSuccess={(nextSession) => {
             setSession(nextSession);
             setLoginModalOpen(false);
+            if (nextSession.tipo === 'direcao') {
+              void refreshFirestoreDiretoriaAuth(auth.currentUser);
+            } else {
+              setHasFirestoreDiretoriaAuth(false);
+            }
             if (nextSession.tipo === 'convidado') {
               setActiveTab('campeonato');
             }
@@ -4019,10 +4703,19 @@ export default function App() {
               }
             : undefined
         }
-        onOpenCopaFacil={isDiretoriaAtiva ? () => setCopaFacilOpen(true) : undefined}
+        onOpenCopaFacil={
+          isDiretoriaAtiva
+            ? () => {
+                setCopaFacilInitialTarget('atual');
+                setCopaFacilOpen(true);
+              }
+            : undefined
+        }
         onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
         onTriggerPWAInstall={handleTriggerPWA}
         pwaInstalled={pwaInstalled}
+        lastServerUpdatedIso={lastServerUpdatedIso}
+        onRefreshPublicState={handleRefreshPublicState}
       />
 
       <BabaRapidoModal
@@ -4043,6 +4736,7 @@ export default function App() {
         onClose={() => setDiagModalOpen(false)}
         isDirecao={isDiretoriaAtiva}
         publicStoreForRepair={store}
+        onApplyRepairedStore={(next) => commitStoreConfirmed(() => next, true)}
       />
 
       <ImportarCopaFacilModal
@@ -4051,11 +4745,17 @@ export default function App() {
         nivelAcesso={nivelAcesso}
         store={store}
         hasBackup={Boolean(copaBackupStore)}
-        onApplyImport={(nextStore) => {
-          if (!isDiretoriaAtiva) return;
+        initialTargetId={copaFacilInitialTarget}
+        onApplyImport={async (nextStore) => {
+          if (!isDiretoriaAtiva) {
+            return {
+              ok: false,
+              message: 'Ative o Acesso Diretoria para salvar alterações.',
+            };
+          }
           setCopaBackupStore(store);
           const hydrated = hydrateStore(nextStore);
-          commitStore(() => hydrated, true, true);
+          return await commitStoreConfirmed(() => hydrated, true);
         }}
         onUndoImport={() => {
           if (!isDiretoriaAtiva || !copaBackupStore) return;

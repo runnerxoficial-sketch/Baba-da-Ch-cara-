@@ -129,26 +129,32 @@ export function DisciplinaAnualTab({
     [associados]
   );
 
+  // Ocorrências exclusivas do ambiente Baba da Chácara (Babas de sábado e quadrangulares)
+  const processosBaba = useMemo(
+    () => processos.filter((p) => p.origem === 'baba'),
+    [processos]
+  );
+
   const years = useMemo(() => {
     const set = new Set<number>([currentYear]);
-    processos.forEach((p) => {
+    processosBaba.forEach((p) => {
       if (p.ano) set.add(p.ano);
     });
     return Array.from(set).sort((a, b) => b - a);
-  }, [processos, currentYear]);
+  }, [processosBaba, currentYear]);
 
   const processosFiltrados = useMemo(() => {
-    return processos
+    return processosBaba
       .filter((p) => {
         if (selectedYear !== 'todos' && String(p.ano) !== selectedYear) return false;
         if (statusFilter !== 'todos' && p.status !== statusFilter) return false;
         return true;
       })
       .sort((a, b) => (b.dataIso || '').localeCompare(a.dataIso || '') || b.criadoEm.localeCompare(a.criadoEm));
-  }, [processos, selectedYear, statusFilter]);
+  }, [processosBaba, selectedYear, statusFilter]);
 
   const suspensosAtivos = useMemo(() => {
-    return processos
+    return processosBaba
       .filter(
         (p) =>
           p.suspensaoStatus === 'pendente' &&
@@ -162,22 +168,22 @@ export function DisciplinaAnualTab({
       .filter((item): item is { processo: ProcessoDisciplinarAnual; associado: Associado } =>
         Boolean(item.associado)
       );
-  }, [processos, assocMap]);
+  }, [processosBaba, assocMap]);
 
   const aguardaComissaoCount = useMemo(
     () =>
-      processos.filter(
+      processosBaba.filter(
         (p) => p.status === 'aguardando_comissao' || p.status === 'em_analise'
       ).length,
-    [processos]
+    [processosBaba]
   );
 
   const totalMultasPendentes = useMemo(
     () =>
-      processos
+      processosBaba
         .filter((p) => p.geraMulta && p.statusMulta === 'pendente' && (p.valorMulta || 0) > 0)
         .reduce((acc, p) => acc + (p.valorMulta || 0), 0),
-    [processos]
+    [processosBaba]
   );
 
   // Datas do Calendário (eventos cadastrados + sábados recentes/próximos do ano)
@@ -227,7 +233,7 @@ export function DisciplinaAnualTab({
       ano,
       dataIso,
       associadoId: newAssocId,
-      origem: newOrigem,
+      origem: 'baba',
       tipoOcorrencia: newTipo,
       descricao: newDescricao.trim(),
       status: decidindoAgora ? 'decidido' : 'aguardando_comissao',
@@ -313,12 +319,15 @@ export function DisciplinaAnualTab({
       <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[#A3E635]/15 border border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635] text-[10px] font-extrabold uppercase tracking-wider mb-1">
+              Ambiente 1 · Baba da Chácara
+            </span>
             <h1 className="font-display text-xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Scale className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635]" />
-              <span>Disciplina Anual &amp; Comissão Disciplinar</span>
+              <span>Disciplina Anual do Baba &amp; Comissão</span>
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Controle completo do ano inteiro (Babas de sábado e Campeonato), julgamentos da Comissão, suspensões e multas enviadas ao Financeiro.
+              Controle exclusivo dos Babas de Sábado e Quadrangulares: julgamentos da Comissão, suspensões de sábado e multas enviadas ao Financeiro. Cartões de Campeonato e Copa Vinícius Moreira seguem regras próprias na aba Campeonatos.
             </p>
           </div>
           {isDirecao && (
@@ -412,16 +421,14 @@ export function DisciplinaAnualTab({
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                Onde ocorreu
+                Ambiente / Competição
               </label>
-              <select
-                value={newOrigem}
-                onChange={(e) => setNewOrigem(e.target.value as 'baba' | 'campeonato')}
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
-              >
-                <option value="baba">Baba de Sábado</option>
-                <option value="campeonato">Campeonato</option>
-              </select>
+              <input
+                type="text"
+                readOnly
+                value={`Baba de Sábado (${newOrigem === 'campeonato' ? 'Baba da Chácara' : 'Baba da Chácara'})`}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-100 dark:bg-[#071716]/60 text-xs font-bold text-slate-700 dark:text-slate-300"
+              />
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
@@ -596,7 +603,7 @@ export function DisciplinaAnualTab({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <ScrollText className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-            <span>Regras da Comissão (Regulamento Disciplinar Anual)</span>
+            <span>Regulamento Exclusivo — Baba da Chácara (Anual)</span>
           </h2>
           {isDirecao && (
             <button
