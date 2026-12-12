@@ -1040,8 +1040,14 @@ export function VotacaoCapitaesTab({
                 Jogos deste dia ({activeDia.dataFormatada}):{' '}
                 {activeDia.jogosDoDia
                   .map((j) => {
-                    const m = teamMap.get(j.timeMandanteId)?.sigla || teamMap.get(j.timeMandanteId)?.nomeTime || 'Time A';
-                    const v = teamMap.get(j.timeVisitanteId)?.sigla || teamMap.get(j.timeVisitanteId)?.nomeTime || 'Time B';
+                    const m =
+                      teamMap.get(j.timeMandanteId)?.sigla ||
+                      teamMap.get(j.timeMandanteId)?.nomeTime ||
+                      `Time não encontrado (${j.timeMandanteId})`;
+                    const v =
+                      teamMap.get(j.timeVisitanteId)?.sigla ||
+                      teamMap.get(j.timeVisitanteId)?.nomeTime ||
+                      `Time não encontrado (${j.timeVisitanteId})`;
                     return `${m}×${v}`;
                   })
                   .join(' · ')}

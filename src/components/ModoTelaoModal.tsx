@@ -388,7 +388,8 @@ export function ModoTelaoModal({
                     style={{ backgroundColor: featuredMandante?.corPrimaria || '#A3E635' }}
                   />
                   <h2 className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold leading-tight truncate max-w-full">
-                    {featuredMandante?.nomeTime || 'Time A'}
+                    {featuredMandante?.nomeTime ||
+                      `Time não encontrado (${featuredJogo.timeMandanteId})`}
                   </h2>
                 </div>
 
@@ -425,7 +426,8 @@ export function ModoTelaoModal({
                     style={{ backgroundColor: featuredVisitante?.corPrimaria || '#38BDF8' }}
                   />
                   <h2 className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold leading-tight truncate max-w-full">
-                    {featuredVisitante?.nomeTime || 'Time B'}
+                    {featuredVisitante?.nomeTime ||
+                      `Time não encontrado (${featuredJogo.timeVisitanteId})`}
                   </h2>
                 </div>
               </div>
@@ -575,13 +577,13 @@ export function ModoTelaoModal({
                       </div>
                       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
                         <span className="font-display text-base sm:text-lg font-bold text-right truncate">
-                          {m?.nomeTime || 'Time A'}
+                          {m?.nomeTime || `Time não encontrado (${j.timeMandanteId})`}
                         </span>
                         <span className="px-3 py-1 rounded-xl bg-[#112E2B] text-[#A3E635] font-mono text-lg font-extrabold tabular-nums">
                           {pl ? `${pl.mandante} × ${pl.visitante}` : '×'}
                         </span>
                         <span className="font-display text-base sm:text-lg font-bold truncate">
-                          {v?.nomeTime || 'Time B'}
+                          {v?.nomeTime || `Time não encontrado (${j.timeVisitanteId})`}
                         </span>
                       </div>
                     </div>

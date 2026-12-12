@@ -55,6 +55,7 @@ export interface JogoEvento {
   id: string;
   jogoId: string;
   minuto: number;
+  segundo?: number;
   periodo: PeriodoEvento;
   tipo: TipoEventoJogo;
   timeId: string;
@@ -114,6 +115,10 @@ export interface SumulaJogo {
   historico?: SumulaHistoricoEntry[];
   escalacaoMandanteIds: string[];
   escalacaoVisitanteIds: string[];
+  titularesMandanteIds?: string[];
+  titularesVisitanteIds?: string[];
+  bancoMandanteIds?: string[];
+  bancoVisitanteIds?: string[];
   observacoesArbitro: string;
   encerrada: boolean;
   votacaoCraqueEncerrada?: boolean;
@@ -409,6 +414,8 @@ export interface Jogo {
   id: string;
   campeonatoId: string;
   numeroJogo?: number;
+  ordem?: number;
+  manualExtra?: boolean;
   fase: 'turno' | 'returno' | 'final';
   rodada: number;
   timeMandanteId: string;
@@ -785,6 +792,7 @@ export interface ClubStoreState {
   votosEleicaoCapitaes?: VotoEleicaoCapitao[];
   inscricoes2027Config?: InscricaoCampeonatoConfig;
   inscricoes2027?: InscricaoCampeonatoRegistro[];
+  ausenciasDia?: Record<string, string[]>;
   rodada1SeedVersion?: number;
 }
 

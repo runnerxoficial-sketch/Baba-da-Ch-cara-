@@ -33,6 +33,10 @@ import {
   TEAM_SLOT_KEYS,
   TeamSlotKey,
 } from '../utils/babaRapidoParser';
+import {
+  normalizeRosterName,
+  resolveOfficialTeamIdByName,
+} from '../utils/rosterRepair';
 
 interface BabaRapidoModalProps {
   open: boolean;
@@ -146,6 +150,8 @@ export function BabaRapidoModal({
 
   const [saving, setSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState('');
+  const [pendingConfirmReasons, setPendingConfirmReasons] = useState<string[]>([]);
+  const [confirmSaveOverride, setConfirmSaveOverride] = useState(false);
 
   const allAssociados = useMemo(
     () => [...draftNewAssociados, ...associados],
@@ -605,9 +611,34 @@ export function BabaRapidoModal({
       return;
     }
 
+    const activeSlotsPrecheck = TEAM_SLOT_KEYS.filter(
+      (slot) => slot === championSlot || entries.some((e) => e.teamSlot === slot)
+    );
+    const reasons: string[] = [];
+    for (const slot of activeSlotsPrecheck) {
+      const label = (teamNames[slot] || DEFAULT_SLOT_LABELS[slot]).trim();
+      if (resolveOfficialTeamIdByName(label)) {
+        reasons.push(
+          `"${label}" é um time do Campeonato — no Baba Rápido ele será salvo apenas no slot local (${slot}) sem alterar o campeonato.`
+        );
+      } else if (normalizeRosterName(label) !== normalizeRosterName(DEFAULT_SLOT_LABELS[slot])) {
+        reasons.push(`Nome personalizado no slot ${slot}: "${label}".`);
+      }
+    }
+    const pendingCount = entries.filter((e) => e.resolution.kind === 'pending').length;
+    if (pendingCount > 0) {
+      reasons.push(`${pendingCount} jogador(es) não identificado(s) serão salvos como Avulso do dia.`);
+    }
+
+    if (reasons.length > 0 && !confirmSaveOverride) {
+      setPendingConfirmReasons(reasons);
+      return;
+    }
+
     setSaving(true);
     setErrorMsg('');
     setSaveFeedback('');
+    setPendingConfirmReasons([]);
 
     try {
       // Qualquer pendente remanescente é convertido automaticamente para Avulso do dia para nunca travar o salvamento
@@ -1393,49 +1424,89 @@ export function BabaRapidoModal({
         </div>
 
         {/* Rodapé fixo de salvamento */}
-        <div className="sticky bottom-0 z-20 px-4 sm:px-6 py-3.5 bg-white/95 dark:bg-[#0C2422]/95 backdrop-blur border-t border-slate-200 dark:border-emerald-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-slate-600 dark:text-slate-300 space-y-0.5">
-            <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-              <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-              <span>
-                {entries.length} atleta(s) · Campeão: {teamNames[championSlot]} (+{parsedPtsDisplay}{' '}
-                pt{parsedPtsDisplay === 1 ? '' : 's'}) · {totalGoalsDay} gol(s)
-              </span>
-            </p>
-            {pendingEntries.length > 0 && (
-              <p className="text-[11px] text-amber-600 dark:text-amber-300">
-                {pendingEntries.length} nome(s) pendente(s) serão mantidos automaticamente como Avulso do dia se salvar agora.
+        <div className="sticky bottom-0 z-20 px-4 sm:px-6 py-3.5 bg-white/95 dark:bg-[#0C2422]/95 backdrop-blur border-t border-slate-200 dark:border-emerald-900/60 space-y-2.5">
+          {pendingConfirmReasons.length > 0 && (
+            <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/50 text-xs space-y-2">
+              <p className="font-extrabold text-amber-800 dark:text-amber-200">
+                Confirme os itens abaixo antes de salvar o Baba do dia:
               </p>
-            )}
-            {saveFeedback && (
-              <p className="text-[11px] font-extrabold text-[#65A30D] dark:text-[#A3E635] flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{saveFeedback}</span>
-              </p>
-            )}
-          </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900 dark:text-amber-100">
+                {pendingConfirmReasons.map((r, i) => (
+                  <li key={i}>{r}</li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmSaveOverride(true);
+                    setPendingConfirmReasons([]);
+                  }}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
+                >
+                  Confirmar e liberar salvamento
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirmReasons([])}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 font-semibold cursor-pointer"
+                >
+                  Revisar
+                </button>
+              </div>
+            </div>
+          )}
 
-          <div className="flex items-center justify-end gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              disabled={saving || entries.length === 0}
-              onClick={handleSave}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-45 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {saving ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Check className="w-4 h-4" />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-slate-600 dark:text-slate-300 space-y-0.5">
+              <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                <span>
+                  {entries.length} atleta(s) · Campeão: {teamNames[championSlot]} (+{parsedPtsDisplay}{' '}
+                  pt{parsedPtsDisplay === 1 ? '' : 's'}) · {totalGoalsDay} gol(s)
+                </span>
+              </p>
+              {pendingEntries.length > 0 && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                  {pendingEntries.length} nome(s) não identificado(s) pendentes de confirmação.
+                </p>
               )}
-              <span>{saving ? 'Salvando...' : 'Salvar Dia e Sincronizar'}</span>
-            </button>
+              {saveFeedback && (
+                <p className="text-[11px] font-extrabold text-[#65A30D] dark:text-[#A3E635] flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{saveFeedback}</span>
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={saving || entries.length === 0}
+                onClick={handleSave}
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-45 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {saving ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Check className="w-4 h-4" />
+                )}
+                <span>
+                  {saving
+                    ? 'Salvando...'
+                    : confirmSaveOverride
+                    ? 'Salvar Dia Confirmado'
+                    : 'Salvar Dia e Sincronizar'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

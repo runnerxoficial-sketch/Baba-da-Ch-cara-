@@ -68,6 +68,45 @@ service cloud.firestore {
         data.criadoEm is string && data.criadoEm.size() >= 1 && data.criadoEm.size() <= 64;
     }
 
+    function isValidConfigSegurancaDiretoria(data) {
+      return data.keys().hasAll(['chave']) &&
+        data.keys().hasOnly(['chave']) &&
+        data.chave is string &&
+        data.chave.size() >= 4 &&
+        data.chave.size() <= 64;
+    }
+
+    function isPinDiretoriaValido(pin) {
+      return (
+        !exists(/databases/$(database)/documents/config_seguranca/diretoria) &&
+        pin == '987654321'
+      ) || (
+        exists(/databases/$(database)/documents/config_seguranca/diretoria) &&
+        (
+          (
+            'chave' in get(/databases/$(database)/documents/config_seguranca/diretoria).data &&
+            (
+              pin == get(/databases/$(database)/documents/config_seguranca/diretoria).data.chave ||
+              (
+                get(/databases/$(database)/documents/config_seguranca/diretoria).data.chave is int &&
+                pin == string(get(/databases/$(database)/documents/config_seguranca/diretoria).data.chave)
+              )
+            )
+          ) || (
+            !('chave' in get(/databases/$(database)/documents/config_seguranca/diretoria).data) &&
+            'pin' in get(/databases/$(database)/documents/config_seguranca/diretoria).data &&
+            (
+              pin == get(/databases/$(database)/documents/config_seguranca/diretoria).data.pin ||
+              (
+                get(/databases/$(database)/documents/config_seguranca/diretoria).data.pin is int &&
+                pin == string(get(/databases/$(database)/documents/config_seguranca/diretoria).data.pin)
+              )
+            )
+          )
+        )
+      );
+    }
+
     function isValidAdminRecord(data) {
       return data.keys().hasAll(['uid', 'email', 'nome']) &&
         data.keys().hasOnly(['uid', 'email', 'nome', 'cargo', 'createdAt']) &&
@@ -376,12 +415,14 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Configuração secreta do PIN da Diretoria (nunca legível/gravável por clientes)
+    // Configuração secreta do PIN da Diretoria (leitura bloqueada para clientes)
     match /config_seguranca/{docId} {
-      allow read, write: if false;
+      allow read: if false;
+      allow create, update: if isValidId(docId) && docId == 'diretoria' && isDirecao() && isValidConfigSegurancaDiretoria(incoming());
+      allow delete: if false;
     }
 
-    // Sessões autenticadas por PIN da Diretoria (validação direta contra config_seguranca/diretoria)
+    // Sessões autenticadas por PIN da Diretoria (valida config_seguranca/diretoria ou PIN padrão inicial 987654321)
     match /diretoria_sessoes/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
       allow list: if false;
@@ -389,8 +430,7 @@ service cloud.firestore {
         isValidId(uid) &&
         request.auth.uid == uid &&
         isValidDiretoriaSessao(incoming()) &&
-        exists(/databases/$(database)/documents/config_seguranca/diretoria) &&
-        incoming().chave == get(/databases/$(database)/documents/config_seguranca/diretoria).data.chave;
+        isPinDiretoriaValido(incoming().chave);
       allow delete: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
     }
 

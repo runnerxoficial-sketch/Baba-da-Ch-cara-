@@ -31,6 +31,7 @@ import {
   Jogo,
   JogoEvento,
   SumulaJogo,
+  TimeCampeonato,
 } from '../types/club';
 import {
   calcularArtilhariaDoAno,
@@ -41,6 +42,10 @@ import {
   isHistoricoElegivelParaImportar,
   sortearTimesBalanceados,
 } from '../utils/capasArtilharia';
+import {
+  normalizeRosterName,
+  resolveOfficialTeamIdByName,
+} from '../utils/rosterRepair';
 
 interface CapasDoAnoTabProps {
   isYuri: boolean;
@@ -57,6 +62,7 @@ interface CapasDoAnoTabProps {
   onSaveCapasConfig: (next: CapasConfig) => void;
   onSaveEventosPontuacao: (next: EventoPontuacao[]) => void;
   onOpenBabaRapido?: (editEvento?: EventoPontuacao) => void;
+  championshipTimes?: TimeCampeonato[];
 }
 
 type InnerView = 'capas' | 'artilharia' | 'eventos' | 'config';
@@ -94,6 +100,7 @@ export function CapasDoAnoTab({
   onSaveCapasConfig,
   onSaveEventosPontuacao,
   onOpenBabaRapido,
+  championshipTimes = [],
 }: CapasDoAnoTabProps) {
   const currentYear = new Date().getFullYear();
 
@@ -140,6 +147,8 @@ export function CapasDoAnoTab({
   const [activeTeamSlotId, setActiveTeamSlotId] = useState('time-1');
   const [playerPickSearch, setPlayerPickSearch] = useState('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [capasUnmatchedTeams, setCapasUnmatchedTeams] = useState<string[]>([]);
+  const [capasAllowUnmatchedConfirm, setCapasAllowUnmatchedConfirm] = useState(false);
 
   // Sorteador de times
   const [drawModalOpen, setDrawModalOpen] = useState(false);
@@ -315,6 +324,8 @@ export function CapasDoAnoTab({
     setEvObs('');
     setActiveTeamSlotId('time-1');
     setPlayerPickSearch('');
+    setCapasUnmatchedTeams([]);
+    setCapasAllowUnmatchedConfirm(false);
     setEditorOpen(true);
   };
 
@@ -331,6 +342,8 @@ export function CapasDoAnoTab({
     setEvObs(ev.observacoes || '');
     setActiveTeamSlotId(ev.times[0]?.id || 'time-1');
     setPlayerPickSearch('');
+    setCapasUnmatchedTeams([]);
+    setCapasAllowUnmatchedConfirm(false);
     setEditorOpen(true);
   };
 
@@ -379,6 +392,44 @@ export function CapasDoAnoTab({
     if (!isYuri) return;
     if (!evTitulo.trim() || !evData || evTimes.length === 0) return;
 
+    let finalTimes = evTimes;
+    let finalCampeaoId = evCampeaoId || evTimes[0].id;
+    let finalViceId = evViceId;
+
+    if (evTipo === 'campeonato' && championshipTimes.length > 0) {
+      const unmatched: string[] = [];
+      const idRemap = new Map<string, string>();
+      finalTimes = evTimes.map((t) => {
+        const officialId = resolveOfficialTeamIdByName(t.nome);
+        const byOfficialId = officialId
+          ? championshipTimes.find((ct) => ct.id === officialId)
+          : undefined;
+        const byNormalizedName = championshipTimes.find(
+          (ct) => normalizeRosterName(ct.nomeTime) === normalizeRosterName(t.nome)
+        );
+        const matched = byOfficialId || byNormalizedName || championshipTimes.find((ct) => ct.id === t.id);
+        if (!matched) {
+          unmatched.push(t.nome || t.id);
+          return t;
+        }
+        idRemap.set(t.id, matched.id);
+        return {
+          ...t,
+          id: matched.id,
+          nome: matched.nomeTime,
+        };
+      });
+
+      if (unmatched.length > 0 && !capasAllowUnmatchedConfirm) {
+        setCapasUnmatchedTeams(unmatched);
+        return;
+      }
+      finalCampeaoId = idRemap.get(finalCampeaoId) || finalCampeaoId;
+      if (finalViceId) {
+        finalViceId = idRemap.get(finalViceId) || finalViceId;
+      }
+    }
+
     const cleanGols = evGols.filter((g) => g.quantidade > 0);
     const id = editingEventId || `ev-pt-${Date.now().toString(36)}`;
     const nextEvento: EventoPontuacao = {
@@ -386,9 +437,9 @@ export function CapasDoAnoTab({
       data: evData,
       tipo: evTipo,
       titulo: evTitulo.trim(),
-      times: evTimes,
-      campeaoTimeId: evCampeaoId || evTimes[0].id,
-      ...(evTipo === 'campeonato' && evViceId ? { viceTimeId: evViceId } : {}),
+      times: finalTimes,
+      campeaoTimeId: finalCampeaoId || finalTimes[0].id,
+      ...(evTipo === 'campeonato' && finalViceId ? { viceTimeId: finalViceId } : {}),
       gols: evTipo === 'campeonato' ? [] : cleanGols,
       ...(evObs.trim() ? { observacoes: evObs.trim() } : {}),
     };
@@ -399,6 +450,8 @@ export function CapasDoAnoTab({
 
     onSaveEventosPontuacao(nextList);
     setSelectedYear(Number(evData.slice(0, 4)) || currentYear);
+    setCapasUnmatchedTeams([]);
+    setCapasAllowUnmatchedConfirm(false);
     setEditorOpen(false);
     setInnerView('eventos');
   };
@@ -1312,22 +1365,61 @@ export function CapasDoAnoTab({
                 ))}
               </div>
 
-              {/* Renomear time ativo */}
+              {/* Selecionar time oficial no Campeonato ou editar nome em Baba/Quadrangular */}
               {evTimes.find((t) => t.id === activeTeamSlotId) && (
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={evTimes.find((t) => t.id === activeTeamSlotId)?.nome || ''}
-                    onChange={(e) =>
-                      setEvTimes((prev) =>
-                        prev.map((t) =>
-                          t.id === activeTeamSlotId ? { ...t, nome: e.target.value } : t
+                <div className="flex flex-wrap items-center gap-2">
+                  {evTipo === 'campeonato' && championshipTimes.length > 0 ? (
+                    <select
+                      value={
+                        championshipTimes.find(
+                          (ct) =>
+                            ct.id === activeTeamSlotId ||
+                            normalizeRosterName(ct.nomeTime) ===
+                              normalizeRosterName(
+                                evTimes.find((t) => t.id === activeTeamSlotId)?.nome || ''
+                              )
+                        )?.id || ''
+                      }
+                      onChange={(e) => {
+                        const chosen = championshipTimes.find((ct) => ct.id === e.target.value);
+                        if (!chosen) return;
+                        setCapasUnmatchedTeams([]);
+                        setCapasAllowUnmatchedConfirm(false);
+                        setEvTimes((prev) =>
+                          prev.map((t) =>
+                            t.id === activeTeamSlotId
+                              ? { ...t, id: chosen.id, nome: chosen.nomeTime }
+                              : t
+                          )
+                        );
+                        if (evCampeaoId === activeTeamSlotId) setEvCampeaoId(chosen.id);
+                        if (evViceId === activeTeamSlotId) setEvViceId(chosen.id);
+                        setActiveTeamSlotId(chosen.id);
+                      }}
+                      className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="">Selecionar time oficial do Campeonato...</option>
+                      {championshipTimes.map((ct) => (
+                        <option key={ct.id} value={ct.id}>
+                          {ct.nomeTime} ({ct.id})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={evTimes.find((t) => t.id === activeTeamSlotId)?.nome || ''}
+                      onChange={(e) =>
+                        setEvTimes((prev) =>
+                          prev.map((t) =>
+                            t.id === activeTeamSlotId ? { ...t, nome: e.target.value } : t
+                          )
                         )
-                      )
-                    }
-                    placeholder="Nome do time"
-                    className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-bold text-slate-900 dark:text-white"
-                  />
+                      }
+                      placeholder="Nome do time"
+                      className="flex-1 min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-bold text-slate-900 dark:text-white"
+                    />
+                  )}
                   {evTimes.length > 2 && (
                     <button
                       type="button"
@@ -1429,6 +1521,33 @@ export function CapasDoAnoTab({
               </div>
             )}
 
+            {capasUnmatchedTeams.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-400/50 text-xs space-y-2">
+                <p className="font-extrabold text-amber-800 dark:text-amber-200">
+                  Time(s) sem vínculo com os clubes oficiais do Campeonato: {capasUnmatchedTeams.join(', ')}. Nenhum time novo será criado no Campeonato.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCapasAllowUnmatchedConfirm(true);
+                      setCapasUnmatchedTeams([]);
+                    }}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
+                  >
+                    Confirmar mesmo assim
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCapasUnmatchedTeams([])}
+                    className="min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 font-semibold cursor-pointer"
+                  >
+                    Voltar e vincular
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1442,7 +1561,7 @@ export function CapasDoAnoTab({
                 onClick={handleSaveEvent}
                 className="min-h-[42px] px-5 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold cursor-pointer"
               >
-                Salvar evento
+                {capasAllowUnmatchedConfirm ? 'Salvar evento confirmado' : 'Salvar evento'}
               </button>
             </div>
           </div>

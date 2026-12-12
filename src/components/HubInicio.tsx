@@ -48,6 +48,8 @@ import {
   obterPlacarEfetivoJogo,
   ordenarJogos,
 } from '../utils/tournamentEngine';
+import { FullRepairExecutionResult } from '../utils/rosterRepair';
+import { PublicPublishResult } from '../services/firestoreSync';
 
 interface HubInicioProps {
   nivelAcesso: NivelAcesso;
@@ -85,6 +87,10 @@ interface HubInicioProps {
   onOpenDisciplinaAnual?: () => void;
   isPublicVisitor?: boolean;
   onOpenLogin?: () => void;
+  onRepararTudo?: () => Promise<{
+    repair: FullRepairExecutionResult;
+    publishRes: PublicPublishResult;
+  } | null>;
 }
 
 function isSafeHttpUrl(url: string): boolean {
@@ -138,6 +144,7 @@ export function HubInicio({
   onOpenDisciplinaAnual,
   isPublicVisitor = false,
   onOpenLogin,
+  onRepararTudo,
 }: HubInicioProps) {
   const [copiedPix, setCopiedPix] = useState(false);
   const [copiedLiveLink, setCopiedLiveLink] = useState(false);
@@ -151,6 +158,8 @@ export function HubInicio({
   const [showDesistenciaForm, setShowDesistenciaForm] = useState(false);
   const [desistenciaOk, setDesistenciaOk] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [repairingHub, setRepairingHub] = useState(false);
+  const [hubRepairFeedback, setHubRepairFeedback] = useState<string | null>(null);
 
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
   const assocMap = useMemo(() => new Map(associados.map((a) => [a.id, a])), [associados]);
@@ -527,68 +536,125 @@ export function HubInicio({
             </div>
           </div>
 
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-[#071716]/70 border border-emerald-900/60 rounded-2xl px-4 py-4 mb-4">
-            <div className="text-right">
-              <p className="font-display text-sm sm:text-xl font-bold truncate">
-                {teamMap.get(liveMatchData.jogo.timeMandanteId)?.nomeTime || 'Time A'}
-              </p>
-              <span className="text-[11px] text-slate-400">Time A</span>
-            </div>
-            <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#A3E635] tabular-nums px-2">
-              {liveMatchData.placar.mandante} × {liveMatchData.placar.visitante}
-            </div>
-            <div className="text-left">
-              <p className="font-display text-sm sm:text-xl font-bold truncate">
-                {teamMap.get(liveMatchData.jogo.timeVisitanteId)?.nomeTime || 'Time B'}
-              </p>
-              <span className="text-[11px] text-slate-400">Time B</span>
-            </div>
-          </div>
+          {(() => {
+            const liveMandante = teamMap.get(liveMatchData.jogo.timeMandanteId);
+            const liveVisitante = teamMap.get(liveMatchData.jogo.timeVisitanteId);
+            const liveInvalidTeams =
+              !liveMandante || !liveVisitante || liveMandante.id === liveVisitante.id;
+            return (
+              <>
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-[#071716]/70 border border-emerald-900/60 rounded-2xl px-4 py-4 mb-4">
+                  <div className="text-right min-w-0">
+                    <p className="font-display text-sm sm:text-xl font-bold truncate">
+                      {liveMandante?.nomeTime ||
+                        `Time não encontrado (${liveMatchData.jogo.timeMandanteId})`}
+                    </p>
+                  </div>
+                  <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#A3E635] tabular-nums px-2">
+                    {liveMatchData.placar.mandante} × {liveMatchData.placar.visitante}
+                  </div>
+                  <div className="text-left min-w-0">
+                    <p className="font-display text-sm sm:text-xl font-bold truncate">
+                      {liveVisitante?.nomeTime ||
+                        `Time não encontrado (${liveMatchData.jogo.timeVisitanteId})`}
+                    </p>
+                  </div>
+                </div>
 
-          {liveMatchData.eventos.length > 0 && (
-            <div className="flex flex-wrap gap-2 mb-4">
-              {liveMatchData.eventos.slice(0, 4).map((ev) => {
-                const p = assocMap.get(ev.associadoId);
-                return (
-                  <span
-                    key={ev.id}
-                    className="px-2.5 py-1 rounded-lg bg-[#112E2B] border border-emerald-800/70 text-[11px] text-slate-200"
+                {liveInvalidTeams && (
+                  <div className="mb-4 p-3 rounded-xl bg-red-600/20 border border-red-400/60 text-xs text-red-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">
+                      ⚠️ Times não encontrados ou duplicados neste confronto. Súmula bloqueada até reparar IDs.
+                    </span>
+                    {nivelAcesso === 'direcao' && onRepararTudo && (
+                      <button
+                        type="button"
+                        disabled={repairingHub}
+                        onClick={async () => {
+                          setRepairingHub(true);
+                          try {
+                            const res = await onRepararTudo();
+                            if (res) {
+                              setHubRepairFeedback(
+                                res.publishRes.ok
+                                  ? `✅ Tudo reparado (${res.repair.after.timesCount} times, ${res.repair.after.jogosCount} jogos, ${res.repair.after.jogadoresValidosCount} atletas).`
+                                  : `❌ Reparo local aplicado, falha ao publicar: ${res.publishRes.message}`
+                              );
+                            }
+                          } finally {
+                            setRepairingHub(false);
+                          }
+                        }}
+                        className="min-h-[34px] px-3 py-1 rounded-lg bg-white text-red-700 font-extrabold cursor-pointer disabled:opacity-60"
+                      >
+                        {repairingHub ? 'Reparando…' : 'Reparar tudo'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {hubRepairFeedback && (
+                  <p className="mb-3 text-xs font-bold text-[#A3E635]">{hubRepairFeedback}</p>
+                )}
+
+                {liveMatchData.eventos.length > 0 && (
+                  <div className="flex flex-wrap gap-2 mb-4">
+                    {liveMatchData.eventos.slice(0, 4).map((ev) => {
+                      const p = assocMap.get(ev.associadoId);
+                      return (
+                        <span
+                          key={ev.id}
+                          className="px-2.5 py-1 rounded-lg bg-[#112E2B] border border-emerald-800/70 text-[11px] text-slate-200"
+                        >
+                          <strong className="text-[#A3E635]">{ev.minuto}&apos;</strong>{' '}
+                          {ev.tipo === 'gol' || ev.tipo === 'penalti_marcado'
+                            ? '⚽'
+                            : ev.tipo === 'amarelo'
+                            ? '🟨'
+                            : ev.tipo === 'vermelho'
+                            ? '🟥'
+                            : '•'}{' '}
+                          {p?.apelido || p?.nome}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={liveInvalidTeams && nivelAcesso !== 'direcao'}
+                    onClick={() => onOpenSumula(liveMatchData.jogo.id)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
                   >
-                    <strong className="text-[#A3E635]">{ev.minuto}&apos;</strong>{' '}
-                    {ev.tipo === 'gol' || ev.tipo === 'penalti_marcado'
-                      ? '⚽'
-                      : ev.tipo === 'amarelo'
-                      ? '🟨'
-                      : ev.tipo === 'vermelho'
-                      ? '🟥'
-                      : '•'}{' '}
-                    {p?.apelido || p?.nome}
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => onOpenSumula(liveMatchData.jogo.id)}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
-            >
-              <Radio className="w-4 h-4" />
-              <span>{nivelAcesso === 'direcao' ? 'Operar Súmula Ao Vivo' : 'Acompanhar Súmula'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleShareLiveLink(liveMatchData.jogo.id)}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-700/60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-            >
-              {copiedLiveLink ? <Check className="w-4 h-4 text-[#A3E635]" /> : <Share2 className="w-4 h-4 text-[#A3E635]" />}
-              <span>
-                {copiedLiveLink ? 'Link ao vivo copiado!' : 'Compartilhar link do jogo ao vivo'}
-              </span>
-            </button>
-          </div>
+                    <Radio className="w-4 h-4" />
+                    <span>
+                      {liveInvalidTeams
+                        ? 'Times inválidos (ver diagnóstico)'
+                        : nivelAcesso === 'direcao'
+                        ? 'Operar Súmula Ao Vivo'
+                        : 'Acompanhar Súmula'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleShareLiveLink(liveMatchData.jogo.id)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-700/60 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    {copiedLiveLink ? (
+                      <Check className="w-4 h-4 text-[#A3E635]" />
+                    ) : (
+                      <Share2 className="w-4 h-4 text-[#A3E635]" />
+                    )}
+                    <span>
+                      {copiedLiveLink ? 'Link ao vivo copiado!' : 'Compartilhar link do jogo ao vivo'}
+                    </span>
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </section>
       )}
 
@@ -708,20 +774,22 @@ export function HubInicio({
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: teamMap.get(nextJogo.timeMandanteId)?.corPrimaria }}
+                    style={{ backgroundColor: teamMap.get(nextJogo.timeMandanteId)?.corPrimaria || '#64748B' }}
                   />
                   <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {teamMap.get(nextJogo.timeMandanteId)?.nomeTime}
+                    {teamMap.get(nextJogo.timeMandanteId)?.nomeTime ||
+                      `Time não encontrado (${nextJogo.timeMandanteId})`}
                   </span>
                 </div>
                 <span className="text-xs font-mono font-bold text-slate-400">VS</span>
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {teamMap.get(nextJogo.timeVisitanteId)?.nomeTime}
+                    {teamMap.get(nextJogo.timeVisitanteId)?.nomeTime ||
+                      `Time não encontrado (${nextJogo.timeVisitanteId})`}
                   </span>
                   <span
                     className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: teamMap.get(nextJogo.timeVisitanteId)?.corPrimaria }}
+                    style={{ backgroundColor: teamMap.get(nextJogo.timeVisitanteId)?.corPrimaria || '#64748B' }}
                   />
                 </div>
               </div>
@@ -762,17 +830,21 @@ export function HubInicio({
             (() => {
               const placar = obterPlacarEfetivoJogo(lastResult, eventos, sumulas);
               const sum = sumulas.find((s) => s.jogoId === lastResult.id);
+              const lastMandante = teamMap.get(lastResult.timeMandanteId);
+              const lastVisitante = teamMap.get(lastResult.timeVisitanteId);
               return (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50">
                     <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {teamMap.get(lastResult.timeMandanteId)?.nomeTime}
+                      {lastMandante?.nomeTime ||
+                        `Time não encontrado (${lastResult.timeMandanteId})`}
                     </span>
                     <span className="font-display text-xl font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums shrink-0">
                       {placar ? `${placar.mandante} × ${placar.visitante}` : '0 × 0'}
                     </span>
                     <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate text-right">
-                      {teamMap.get(lastResult.timeVisitanteId)?.nomeTime}
+                      {lastVisitante?.nomeTime ||
+                        `Time não encontrado (${lastResult.timeVisitanteId})`}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">

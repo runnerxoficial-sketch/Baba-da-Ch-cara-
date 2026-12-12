@@ -48,7 +48,10 @@ import {
   buildAutoEntradasEAreceber,
   calcularFluxoCaixaExtrato,
 } from '../utils/financeiroHelpers';
-import { hasMinimumRosterIntegrity } from '../utils/rosterRepair';
+import {
+  hasMinimumRosterIntegrity,
+  normalizarIdsDeTimes,
+} from '../utils/rosterRepair';
 import {
   calcularClassificacaoComImportada,
   chaveCanonicaJogo,
@@ -388,7 +391,8 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     disciplinaScopeVersion: state.disciplinaScopeVersion ?? 2,
     eleicaoCapitaesConfig: state.eleicaoCapitaesConfig,
     inscricoes2027Config: state.inscricoes2027Config,
-    rodada1SeedVersion: state.rodada1SeedVersion ?? 1,
+    ausenciasDia: state.ausenciasDia || {},
+    rodada1SeedVersion: state.rodada1SeedVersion ?? 2,
     })
   );
 }
@@ -607,8 +611,16 @@ function mergePublicPayloads(
   const localMs = localEditedAtIso ? Date.parse(localEditedAtIso) || Date.now() : Date.now();
   const localIsNewer = localMs >= serverMs;
 
-  const s = serverRaw as Partial<ClubStoreState>;
-  const l = localRaw as Partial<ClubStoreState>;
+  const rawS = serverRaw as Partial<ClubStoreState>;
+  const rawL = localRaw as Partial<ClubStoreState>;
+  const s: Partial<ClubStoreState> =
+    Array.isArray(rawS.times) && rawS.times.length > 0
+      ? normalizarIdsDeTimes(rawS as ClubStoreState).nextState
+      : rawS;
+  const l: Partial<ClubStoreState> =
+    Array.isArray(rawL.times) && rawL.times.length > 0
+      ? normalizarIdsDeTimes(rawL as ClubStoreState).nextState
+      : rawL;
 
   // 1. Jogos combinados por chaveCanonicaJogo
   const sJogos = Array.isArray(s.jogos) ? s.jogos : [];
@@ -650,7 +662,21 @@ function mergePublicPayloads(
         : existing.status;
     jogosByKey.set(key, {
       ...existing,
-      ...(localIsNewer ? { horario: lj.horario || existing.horario, dataIso: lj.dataIso || existing.dataIso, rotuloData: lj.rotuloData || existing.rotuloData } : {}),
+      ...(localIsNewer
+        ? {
+            horario: lj.horario || existing.horario,
+            dataIso: lj.dataIso || existing.dataIso,
+            rotuloData: lj.rotuloData || existing.rotuloData,
+            local: lj.local || existing.local,
+            fase: lj.fase || existing.fase,
+            rodada: lj.rodada ?? existing.rodada,
+            ordem: lj.ordem ?? existing.ordem,
+            numeroJogo: lj.numeroJogo ?? existing.numeroJogo,
+          }
+        : {
+            ordem: existing.ordem ?? lj.ordem,
+          }),
+      manualExtra: Boolean(existing.manualExtra || lj.manualExtra),
       placarMandante: preferLocalScore ? lPm : existing.placarMandante,
       placarVisitante: preferLocalScore ? lPv : existing.placarVisitante,
       status: finalStatus,
@@ -675,6 +701,18 @@ function mergePublicPayloads(
       escalacaoVisitanteIds: remap.swapped
         ? sum.escalacaoMandanteIds
         : sum.escalacaoVisitanteIds,
+      titularesMandanteIds: remap.swapped
+        ? sum.titularesVisitanteIds
+        : sum.titularesMandanteIds,
+      titularesVisitanteIds: remap.swapped
+        ? sum.titularesMandanteIds
+        : sum.titularesVisitanteIds,
+      bancoMandanteIds: remap.swapped
+        ? sum.bancoVisitanteIds
+        : sum.bancoMandanteIds,
+      bancoVisitanteIds: remap.swapped
+        ? sum.bancoMandanteIds
+        : sum.bancoVisitanteIds,
     };
   };
   const sumulaMap = new Map<string, SumulaJogo>();
@@ -800,6 +838,10 @@ function mergePublicPayloads(
       ),
       votacaoRodadasLiberadas: votacaoLiberadas,
       classificacaoImportada: classificacaoImportada ?? null,
+      ausenciasDia: {
+        ...(localIsNewer ? s.ausenciasDia || {} : l.ausenciasDia || {}),
+        ...(localIsNewer ? l.ausenciasDia || {} : s.ausenciasDia || {}),
+      },
     })
   );
 }
@@ -813,7 +855,8 @@ export async function pushPublicStateConfirmedToFirestore(
   }
 ): Promise<PublicPublishResult> {
   const user = auth.currentUser;
-  const cleanedState = limparJogosDuplicadosState(state).nextState;
+  const normalizedState = normalizarIdsDeTimes(state).nextState;
+  const cleanedState = limparJogosDuplicadosState(normalizedState).nextState;
 
   if (!options?.bypassRosterGuard) {
     const integrity = hasMinimumRosterIntegrity(cleanedState);
@@ -821,7 +864,7 @@ export async function pushPublicStateConfirmedToFirestore(
       return {
         ok: false,
         rosterIncomplete: true,
-        message: `Elencos incompletos (${integrity.validCount}/${integrity.expectedCount} atletas com time válido — ${integrity.pct}%). Abra "Verificar elencos" e use "Reparar elencos" antes de publicar.`,
+        message: `Elencos incompletos (${integrity.validCount}/${integrity.expectedCount} atletas com time válido — ${integrity.pct}%). Use "Reparar tudo" para normalizar os times e restaurar os elencos antes de publicar.`,
       };
     }
   }

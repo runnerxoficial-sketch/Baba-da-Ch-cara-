@@ -16,8 +16,8 @@ interface CraqueVotacaoModalProps {
   open: boolean;
   onClose: () => void;
   jogo: Jogo;
-  mandante: TimeCampeonato;
-  visitante: TimeCampeonato;
+  mandante?: TimeCampeonato;
+  visitante?: TimeCampeonato;
   sumula?: SumulaJogo;
   associados: Associado[];
   votosJogo: VotoCraque[];
@@ -86,9 +86,9 @@ export function CraqueVotacaoModal({
     ]);
     return associados.filter((a) => {
       if (escalados.size > 0) return escalados.has(a.id);
-      return a.timeId === mandante.id || a.timeId === visitante.id;
+      return (Boolean(mandante?.id) && a.timeId === mandante?.id) || (Boolean(visitante?.id) && a.timeId === visitante?.id);
     });
-  }, [associados, sumula, mandante.id, visitante.id]);
+  }, [associados, sumula, mandante?.id, visitante?.id]);
 
   const contagem = useMemo(() => {
     const map = new Map<string, number>();
@@ -181,7 +181,8 @@ export function CraqueVotacaoModal({
                 Craque do Jogo — Jogo {String(jogo.numeroJogo ?? '').padStart(2, '0')}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {mandante.nomeTime} × {visitante.nomeTime}
+                {mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`} ×{' '}
+                {visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`}
                 {jogo.rotuloData ? ` · ${jogo.rotuloData}` : ''}
                 {isDirecao ? ` · ${effectiveVotosJogo.length} voto(s)` : ''}
               </p>
@@ -302,7 +303,9 @@ export function CraqueVotacaoModal({
                             active ? 'text-[#071716]/80' : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          {c.timeId === mandante.id ? mandante.nomeTime : visitante.nomeTime}
+                          {c.timeId === mandante?.id
+                            ? mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`
+                            : visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`}
                         </div>
                       </button>
                     );

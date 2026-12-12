@@ -6,6 +6,7 @@ import {
   ClassificacaoLinha,
   ClubStoreState,
   DisciplinaConfig,
+  ElencoJogador,
   GolRegistro,
   Jogo,
   JogoEvento,
@@ -22,8 +23,14 @@ import {
 export const RODADA_SELECAO_CAMPEONATO = 50;
 
 export function chaveCanonicaJogo(
-  jogo: Pick<Jogo, 'fase' | 'rodada' | 'timeMandanteId' | 'timeVisitanteId'>
+  jogo: Pick<Jogo, 'fase' | 'rodada' | 'timeMandanteId' | 'timeVisitanteId'> & {
+    id?: string;
+    manualExtra?: boolean;
+  }
 ): string {
+  if (jogo.manualExtra && jogo.id) {
+    return `manual::${jogo.id}`;
+  }
   const fase = jogo.fase || 'turno';
   const rodada = Math.trunc(Number(jogo.rodada) || 1);
   const teams = [String(jogo.timeMandanteId || ''), String(jogo.timeVisitanteId || '')].sort();
@@ -113,9 +120,13 @@ export function limparJogosDuplicadosState(state: ClubStoreState): DuplicateMatc
       const bScore = b.placarMandante !== null && b.placarVisitante !== null ? 1 : 0;
       if (bScore !== aScore) return bScore - aScore;
 
-      const numA = a.numeroJogo ?? 9999;
-      const numB = b.numeroJogo ?? 9999;
+      const numA = a.numeroJogo && a.numeroJogo > 0 ? a.numeroJogo : 9999;
+      const numB = b.numeroJogo && b.numeroJogo > 0 ? b.numeroJogo : 9999;
       if (numA !== numB) return numA - numB;
+
+      const officialA = /^jogo-\d{2}$/.test(a.id) ? 1 : 0;
+      const officialB = /^jogo-\d{2}$/.test(b.id) ? 1 : 0;
+      if (officialB !== officialA) return officialB - officialA;
 
       return a.id.localeCompare(b.id);
     });
@@ -147,6 +158,9 @@ export function limparJogosDuplicadosState(state: ClubStoreState): DuplicateMatc
               ? dup.status
               : mergedWinner.status,
         };
+      }
+      if ((!mergedWinner.numeroJogo || mergedWinner.numeroJogo <= 0) && dup.numeroJogo && dup.numeroJogo > 0) {
+        mergedWinner = { ...mergedWinner, numeroJogo: dup.numeroJogo };
       }
       if (!mergedWinner.dataIso && dup.dataIso) {
         mergedWinner = { ...mergedWinner, dataIso: dup.dataIso };
@@ -193,6 +207,26 @@ export function limparJogosDuplicadosState(state: ClubStoreState): DuplicateMatc
           escalacaoVisitanteIds: remap.swapped
             ? s.escalacaoMandanteIds
             : s.escalacaoVisitanteIds,
+          ...(s.titularesMandanteIds || s.titularesVisitanteIds
+            ? {
+                titularesMandanteIds: remap.swapped
+                  ? s.titularesVisitanteIds
+                  : s.titularesMandanteIds,
+                titularesVisitanteIds: remap.swapped
+                  ? s.titularesMandanteIds
+                  : s.titularesVisitanteIds,
+              }
+            : {}),
+          ...(s.bancoMandanteIds || s.bancoVisitanteIds
+            ? {
+                bancoMandanteIds: remap.swapped
+                  ? s.bancoVisitanteIds
+                  : s.bancoMandanteIds,
+                bancoVisitanteIds: remap.swapped
+                  ? s.bancoMandanteIds
+                  : s.bancoVisitanteIds,
+              }
+            : {}),
         }
       : s;
 
@@ -259,6 +293,12 @@ export function ordenarJogos(jogos: Jogo[]): Jogo[] {
     const rA = Number(a.rodada) || 999;
     const rB = Number(b.rodada) || 999;
     if (rA !== rB) return rA - rB;
+
+    if (typeof a.ordem === 'number' || typeof b.ordem === 'number') {
+      const oA = typeof a.ordem === 'number' ? a.ordem : (a.numeroJogo ?? 999);
+      const oB = typeof b.ordem === 'number' ? b.ordem : (b.numeroJogo ?? 999);
+      if (oA !== oB) return oA - oB;
+    }
 
     const dA = a.dataIso || '';
     const dB = b.dataIso || '';
@@ -1438,8 +1478,8 @@ export function calcularResultadoSelecaoLivre(params: {
 export async function gerarImagemSumulaPNG(params: {
   campeonato: Campeonato;
   jogo: Jogo;
-  mandante: TimeCampeonato;
-  visitante: TimeCampeonato;
+  mandante?: TimeCampeonato;
+  visitante?: TimeCampeonato;
   placarMandante: number;
   placarVisitante: number;
   eventos: JogoEvento[];
@@ -1507,13 +1547,16 @@ export async function gerarImagemSumulaPNG(params: {
   const metaText = `${jogo.fase === 'final' ? 'GRANDE FINAL' : `${jogo.rodada}ª RODADA · JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')}`} · ${jogo.local || campeonato.localPadrao}`;
   ctx.fillText(metaText.toUpperCase(), 540, 255);
 
+  const mandanteNome = mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`;
+  const visitanteNome = visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`;
+
   // Team dots
-  ctx.fillStyle = mandante.corPrimaria;
+  ctx.fillStyle = mandante?.corPrimaria || '#64748B';
   ctx.beginPath();
   ctx.arc(240, 340, 24, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = visitante.corPrimaria;
+  ctx.fillStyle = visitante?.corPrimaria || '#64748B';
   ctx.beginPath();
   ctx.arc(840, 340, 24, 0, Math.PI * 2);
   ctx.fill();
@@ -1521,8 +1564,8 @@ export async function gerarImagemSumulaPNG(params: {
   // Team names
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '700 34px "Outfit", sans-serif';
-  ctx.fillText(mandante.nomeTime.slice(0, 18), 240, 415);
-  ctx.fillText(visitante.nomeTime.slice(0, 18), 840, 415);
+  ctx.fillText(mandanteNome.slice(0, 18), 240, 415);
+  ctx.fillText(visitanteNome.slice(0, 18), 840, 415);
 
   // Score
   ctx.fillStyle = '#A3E635';
@@ -1531,8 +1574,8 @@ export async function gerarImagemSumulaPNG(params: {
 
   // Penaltis summary if Final tied
   if (sumula?.penaltis && sumula.penaltis.length > 0) {
-    const pM = sumula.penaltis.filter((p) => p.timeId === mandante.id && p.convertido).length;
-    const pV = sumula.penaltis.filter((p) => p.timeId === visitante.id && p.convertido).length;
+    const pM = sumula.penaltis.filter((p) => p.timeId === jogo.timeMandanteId && p.convertido).length;
+    const pV = sumula.penaltis.filter((p) => p.timeId === jogo.timeVisitanteId && p.convertido).length;
     ctx.fillStyle = '#FACC15';
     ctx.font = '700 24px "JetBrains Mono", monospace';
     ctx.fillText(`PÊNALTIS: ${pM} × ${pV}`, 540, 468);
@@ -1560,7 +1603,12 @@ export async function gerarImagemSumulaPNG(params: {
   } else {
     golsEv.slice(0, 10).forEach((ev) => {
       const player = assocMap.get(ev.associadoId);
-      const time = ev.timeId === mandante.id ? mandante.nomeTime : visitante.nomeTime;
+      const time =
+        ev.timeId === jogo.timeMandanteId
+          ? mandanteNome
+          : ev.timeId === jogo.timeVisitanteId
+          ? visitanteNome
+          : `Time não encontrado (${ev.timeId})`;
       const assist = ev.assistenciaId ? assocMap.get(ev.assistenciaId)?.apelido : undefined;
       const tag =
         ev.tipo === 'gol_contra' ? ' (GC)' : ev.tipo === 'penalti_marcado' ? ' (P)' : '';
@@ -1643,7 +1691,7 @@ export async function gerarImagemSumulaPNG(params: {
   ) {
     try {
       await navigator.share({
-        title: `${mandante.nomeTime} ${placarMandante} × ${placarVisitante} ${visitante.nomeTime}`,
+        title: `${mandanteNome} ${placarMandante} × ${placarVisitante} ${visitanteNome}`,
         text: `Súmula Oficial — Baba da Chácara (${campeonato.rotuloEdicao})`,
         files: [file],
       });
@@ -1773,4 +1821,608 @@ export function calcularTitulosEParticipacoesJogador(
     edicoesDisputadas: Array.from(edicoesSet),
   };
 }
+
+// ============================================================================
+// PUXADA DE ELENCO E CONTROLE DE MINUTAGEM (META MÍNIMA DE 15 MIN NO DIA)
+// ============================================================================
+
+export const META_MINUTAGEM_DIA_SEGUNDOS = 15 * 60; // 900s = 15 minutos no dia
+
+export function formatDurationMMSS(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function getRosterPlayersForTeam(
+  timeId: string,
+  associados: Associado[],
+  elencoJogadores: ElencoJogador[] = []
+): Associado[] {
+  if (!timeId) return [];
+  const elencoByAssoc = new Map<string, ElencoJogador>();
+  for (const el of elencoJogadores) {
+    if (el.timeId === timeId && el.associadoId) {
+      elencoByAssoc.set(el.associadoId, el);
+    }
+  }
+  const assocById = new Map(associados.map((a) => [a.id, a]));
+  const resultMap = new Map<string, Associado>();
+
+  for (const a of associados) {
+    if (a.timeId === timeId) {
+      const el = elencoByAssoc.get(a.id);
+      resultMap.set(a.id, {
+        ...a,
+        numeroCamisa: a.numeroCamisa ?? el?.numeroCamisa,
+        ehGoleiro: a.ehGoleiro ?? el?.ehGoleiro,
+        ehCapitao: a.ehCapitao ?? el?.ehCapitao,
+      });
+    }
+  }
+
+  for (const [assocId, el] of elencoByAssoc.entries()) {
+    if (resultMap.has(assocId)) continue;
+    const assoc = assocById.get(assocId);
+    if (assoc) {
+      resultMap.set(assocId, {
+        ...assoc,
+        timeId: assoc.timeId || timeId,
+        numeroCamisa: assoc.numeroCamisa ?? el.numeroCamisa,
+        ehGoleiro: assoc.ehGoleiro ?? el.ehGoleiro,
+        ehCapitao: assoc.ehCapitao ?? el.ehCapitao,
+      });
+    }
+  }
+
+  return Array.from(resultMap.values()).sort((a, b) => {
+    const gkA = a.ehGoleiro || a.posicao === 'Goleiro' ? 0 : 1;
+    const gkB = b.ehGoleiro || b.posicao === 'Goleiro' ? 0 : 1;
+    if (gkA !== gkB) return gkA - gkB;
+    const numA = a.numeroCamisa ?? 999;
+    const numB = b.numeroCamisa ?? 999;
+    if (numA !== numB) return numA - numB;
+    return (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR');
+  });
+}
+
+export function buildInitialLineupForSumula(
+  roster: Associado[],
+  preferredPresentIds: string[] = [],
+  maxTitulares = 7
+): {
+  escalacaoIds: string[];
+  titularesIds: string[];
+  bancoIds: string[];
+} {
+  const escalacaoIds = roster.map((p) => p.id);
+  const available = roster.filter((p) => p.statusClinico !== 'afastado_machucado');
+  const preferredSet = new Set(preferredPresentIds);
+  const pool =
+    preferredSet.size > 0 && available.some((p) => preferredSet.has(p.id))
+      ? [
+          ...available.filter((p) => preferredSet.has(p.id)),
+          ...available.filter((p) => !preferredSet.has(p.id)),
+        ]
+      : available;
+
+  const titulares: Associado[] = [];
+  const gk = pool.find((p) => p.ehGoleiro || p.posicao === 'Goleiro');
+  if (gk) titulares.push(gk);
+  for (const p of pool) {
+    if (titulares.length >= maxTitulares) break;
+    if (!titulares.some((t) => t.id === p.id)) {
+      titulares.push(p);
+    }
+  }
+
+  const titularesSet = new Set(titulares.map((t) => t.id));
+  const titularesIds = escalacaoIds.filter((id) => titularesSet.has(id));
+  const bancoIds = escalacaoIds.filter((id) => !titularesSet.has(id));
+  return { escalacaoIds, titularesIds, bancoIds };
+}
+
+export function getDiaChaveJogo(
+  jogo: Pick<Jogo, 'dataIso' | 'rotuloData' | 'rodada'>
+): string {
+  if (jogo.dataIso && /^\d{4}-\d{2}-\d{2}/.test(jogo.dataIso)) {
+    return jogo.dataIso.slice(0, 10);
+  }
+  const rotulo = jogo.rotuloData || '';
+  const fullMatch = rotulo.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  if (fullMatch) {
+    return `${fullMatch[3]}-${fullMatch[2]}-${fullMatch[1]}`;
+  }
+  const shortMatch = rotulo.match(/(\d{2})\/(\d{2})/);
+  if (shortMatch) {
+    return `dia-${shortMatch[2]}-${shortMatch[1]}`;
+  }
+  return `rodada-${Math.trunc(Number(jogo.rodada) || 1)}`;
+}
+
+export function getEventoSegundos(ev: Pick<JogoEvento, 'minuto' | 'segundo'>): number {
+  if (typeof ev.segundo === 'number' && Number.isFinite(ev.segundo) && ev.segundo >= 0) {
+    return Math.floor(ev.segundo);
+  }
+  return Math.max(0, Math.floor((Number(ev.minuto) || 0) * 60));
+}
+
+export function getMatchElapsedSeconds(
+  jogo: Pick<Jogo, 'status'>,
+  sumula: SumulaJogo | undefined,
+  eventosJogo: JogoEvento[],
+  nowMs = Date.now()
+): number {
+  let maxEventSec = 0;
+  for (const ev of eventosJogo) {
+    const sec = getEventoSegundos(ev);
+    if (sec > maxEventSec) maxEventSec = sec;
+  }
+
+  if (!sumula) {
+    return maxEventSec;
+  }
+
+  const baseSec = Math.max(0, Math.floor(Number(sumula.segundosAcumulados) || 0));
+  if (
+    sumula.cronometroIniciadoEm !== null &&
+    !sumula.encerrada &&
+    jogo.status !== 'finalizado' &&
+    jogo.status !== 'cancelado' &&
+    jogo.status !== 'adiado'
+  ) {
+    const delta = Math.max(0, Math.floor((nowMs - sumula.cronometroIniciadoEm) / 1000));
+    return Math.max(baseSec + delta, maxEventSec);
+  }
+
+  return Math.max(baseSec, maxEventSec);
+}
+
+export interface MinutagemJogadorPartida {
+  associadoId: string;
+  segundosJogados: number;
+  foiTitular: boolean;
+  entrouNoJogo: boolean;
+  saiuDoJogo: boolean;
+  emCampoAgora: boolean;
+  expulso: boolean;
+}
+
+export function calcularMinutagemJogo(params: {
+  jogo: Jogo;
+  timeId: string;
+  sumula?: SumulaJogo;
+  eventosJogo: JogoEvento[];
+  nowMs?: number;
+}): Record<string, MinutagemJogadorPartida> {
+  const { jogo, timeId, sumula, eventosJogo, nowMs = Date.now() } = params;
+  const isMandante = jogo.timeMandanteId === timeId;
+  const isVisitante = jogo.timeVisitanteId === timeId;
+  if (!isMandante && !isVisitante) return {};
+
+  const teamEvents = eventosJogo
+    .filter((ev) => ev.jogoId === jogo.id && ev.timeId === timeId)
+    .slice()
+    .sort(
+      (a, b) =>
+        getEventoSegundos(a) - getEventoSegundos(b) || a.criadoEm.localeCompare(b.criadoEm)
+    );
+
+  const matchEndSec = getMatchElapsedSeconds(jogo, sumula, eventosJogo, nowMs);
+  const rawTitulares = isMandante
+    ? sumula?.titularesMandanteIds
+    : sumula?.titularesVisitanteIds;
+  const rawEscalacao = isMandante
+    ? sumula?.escalacaoMandanteIds || []
+    : sumula?.escalacaoVisitanteIds || [];
+
+  // Identifica jogadores que entraram pela primeira vez via substituição (para fallback legado)
+  const firstEnteredBySub = new Set<string>();
+  const exitedExplicitly = new Set<string>();
+  for (const ev of teamEvents) {
+    if (ev.tipo === 'substituicao') {
+      if (ev.jogadorSaiId) exitedExplicitly.add(ev.jogadorSaiId);
+      if (ev.associadoId && !exitedExplicitly.has(ev.associadoId)) {
+        firstEnteredBySub.add(ev.associadoId);
+      }
+    }
+  }
+
+  let starterIds: string[] = [];
+  if (Array.isArray(rawTitulares)) {
+    starterIds = rawTitulares;
+  } else if (
+    rawEscalacao.length > 0 &&
+    (matchEndSec > 0 || teamEvents.some((ev) => ev.tipo === 'substituicao'))
+  ) {
+    starterIds = rawEscalacao.filter((id) => !firstEnteredBySub.has(id));
+  }
+
+  const starterSet = new Set(starterIds);
+  const secondsByPlayer = new Map<string, number>();
+  const onFieldStart = new Map<string, number>();
+  const enteredSet = new Set<string>();
+  const exitedSet = new Set<string>();
+  const expelledSet = new Set<string>();
+
+  for (const id of starterSet) {
+    onFieldStart.set(id, 0);
+    enteredSet.add(id);
+    secondsByPlayer.set(id, 0);
+  }
+
+  const closeStint = (playerId: string, atSec: number) => {
+    const startSec = onFieldStart.get(playerId);
+    if (startSec === undefined) return;
+    const endClamped = Math.max(startSec, Math.min(atSec, Math.max(matchEndSec, atSec)));
+    secondsByPlayer.set(
+      playerId,
+      (secondsByPlayer.get(playerId) || 0) + Math.max(0, endClamped - startSec)
+    );
+    onFieldStart.delete(playerId);
+  };
+
+  for (const ev of teamEvents) {
+    const evSec = Math.max(0, getEventoSegundos(ev));
+    if (ev.tipo === 'substituicao') {
+      if (ev.jogadorSaiId) {
+        closeStint(ev.jogadorSaiId, evSec);
+        exitedSet.add(ev.jogadorSaiId);
+      }
+      if (ev.associadoId && !expelledSet.has(ev.associadoId)) {
+        if (!onFieldStart.has(ev.associadoId)) {
+          onFieldStart.set(ev.associadoId, evSec);
+        }
+        enteredSet.add(ev.associadoId);
+      }
+    } else if (ev.tipo === 'vermelho') {
+      closeStint(ev.associadoId, evSec);
+      expelledSet.add(ev.associadoId);
+      exitedSet.add(ev.associadoId);
+    }
+  }
+
+  const isMatchActiveNow =
+    !sumula?.encerrada &&
+    jogo.status !== 'finalizado' &&
+    jogo.status !== 'cancelado' &&
+    jogo.status !== 'adiado';
+
+  const currentlyOnFieldIds = new Set(onFieldStart.keys());
+
+  for (const playerId of Array.from(onFieldStart.keys())) {
+    closeStint(playerId, matchEndSec);
+  }
+
+  const allInvolved = new Set<string>([
+    ...rawEscalacao,
+    ...starterSet,
+    ...secondsByPlayer.keys(),
+    ...enteredSet,
+    ...exitedSet,
+    ...expelledSet,
+  ]);
+
+  const out: Record<string, MinutagemJogadorPartida> = {};
+  for (const id of allInvolved) {
+    out[id] = {
+      associadoId: id,
+      segundosJogados: secondsByPlayer.get(id) || 0,
+      foiTitular: starterSet.has(id),
+      entrouNoJogo: enteredSet.has(id),
+      saiuDoJogo: exitedSet.has(id),
+      emCampoAgora: isMatchActiveNow && currentlyOnFieldIds.has(id),
+      expulso: expelledSet.has(id),
+    };
+  }
+  return out;
+}
+
+export interface MinutagemDiaJogoDetalhe {
+  jogoId: string;
+  numeroJogo?: number;
+  adversarioId: string;
+  segundosJogados: number;
+  foiTitular: boolean;
+  entrouNoJogo: boolean;
+  emCampoAgora: boolean;
+}
+
+export interface MinutagemAcumuladaDiaItem {
+  associado: Associado;
+  segundosTotal: number;
+  minutosTotalDecimal: number;
+  faltaSegundosPara15: number;
+  meta15Cumprida: boolean;
+  ausenteNoDia: boolean;
+  jogosNoDiaCount: number;
+  jogosComMinutoCount: number;
+  atualmenteEmCampo: boolean;
+  ehTitularNoJogoAtual: boolean;
+  expulsoNoJogoAtual: boolean;
+  statusMeta: 'cumprida' | 'em_campo_pendente' | 'alerta_banco' | 'ausente';
+  detalhesPorJogo: MinutagemDiaJogoDetalhe[];
+}
+
+export function calcularMinutagemAcumuladaDia(params: {
+  diaChave: string;
+  timeId: string;
+  jogos: Jogo[];
+  sumulas: SumulaJogo[];
+  eventos: JogoEvento[];
+  associados: Associado[];
+  elencoJogadores?: ElencoJogador[];
+  ausentesDiaIds?: string[];
+  jogoAtualId?: string;
+  nowMs?: number;
+}): MinutagemAcumuladaDiaItem[] {
+  const {
+    diaChave,
+    timeId,
+    jogos,
+    sumulas,
+    eventos,
+    associados,
+    elencoJogadores = [],
+    ausentesDiaIds = [],
+    jogoAtualId,
+    nowMs = Date.now(),
+  } = params;
+
+  const ausentesSet = new Set(ausentesDiaIds);
+
+  const jogosDoTimeNoDia = ordenarJogos(
+    jogos.filter(
+      (j) =>
+        j.status !== 'cancelado' &&
+        j.status !== 'adiado' &&
+        (j.timeMandanteId === timeId || j.timeVisitanteId === timeId) &&
+        getDiaChaveJogo(j) === diaChave
+    )
+  );
+
+  const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const roster = getRosterPlayersForTeam(timeId, associados, elencoJogadores);
+  const assocById = new Map(associados.map((a) => [a.id, a]));
+  const playerMap = new Map<string, Associado>(roster.map((a) => [a.id, a]));
+
+  const perGameStats = jogosDoTimeNoDia.map((jogo) => ({
+    jogo,
+    stats: calcularMinutagemJogo({
+      jogo,
+      timeId,
+      sumula: sumulaMap.get(jogo.id),
+      eventosJogo: eventos.filter((e) => e.jogoId === jogo.id),
+      nowMs,
+    }),
+  }));
+
+  // Garante qualquer atleta que entrou em campo mesmo se não estiver no timeId atual
+  for (const { stats } of perGameStats) {
+    for (const playerId of Object.keys(stats)) {
+      if (!playerMap.has(playerId)) {
+        const assoc = assocById.get(playerId);
+        if (assoc) playerMap.set(playerId, assoc);
+      }
+    }
+  }
+
+  const items: MinutagemAcumuladaDiaItem[] = [];
+
+  for (const associado of playerMap.values()) {
+    let segundosTotal = 0;
+    let jogosComMinutoCount = 0;
+    let atualmenteEmCampo = false;
+    let ehTitularNoJogoAtual = false;
+    let expulsoNoJogoAtual = false;
+    const detalhesPorJogo: MinutagemDiaJogoDetalhe[] = [];
+
+    for (const { jogo, stats } of perGameStats) {
+      const st = stats[associado.id];
+      const seg = st?.segundosJogados ?? 0;
+      segundosTotal += seg;
+      if (seg > 0 || st?.entrouNoJogo) {
+        jogosComMinutoCount += 1;
+      }
+      if (jogoAtualId ? jogo.id === jogoAtualId : Boolean(st?.emCampoAgora)) {
+        if (st?.emCampoAgora) atualmenteEmCampo = true;
+        if (st?.foiTitular) ehTitularNoJogoAtual = true;
+        if (st?.expulso) expulsoNoJogoAtual = true;
+      }
+      detalhesPorJogo.push({
+        jogoId: jogo.id,
+        numeroJogo: jogo.numeroJogo,
+        adversarioId:
+          jogo.timeMandanteId === timeId ? jogo.timeVisitanteId : jogo.timeMandanteId,
+        segundosJogados: seg,
+        foiTitular: Boolean(st?.foiTitular),
+        entrouNoJogo: Boolean(st?.entrouNoJogo),
+        emCampoAgora: Boolean(st?.emCampoAgora),
+      });
+    }
+
+    const ausenteNoDia = ausentesSet.has(associado.id);
+    const faltaSegundosPara15 = ausenteNoDia
+      ? 0
+      : Math.max(0, META_MINUTAGEM_DIA_SEGUNDOS - segundosTotal);
+    const meta15Cumprida = !ausenteNoDia && segundosTotal >= META_MINUTAGEM_DIA_SEGUNDOS;
+    const statusMeta: MinutagemAcumuladaDiaItem['statusMeta'] = ausenteNoDia
+      ? 'ausente'
+      : meta15Cumprida
+      ? 'cumprida'
+      : atualmenteEmCampo
+      ? 'em_campo_pendente'
+      : 'alerta_banco';
+
+    items.push({
+      associado,
+      segundosTotal,
+      minutosTotalDecimal: Number((segundosTotal / 60).toFixed(1)),
+      faltaSegundosPara15,
+      meta15Cumprida,
+      ausenteNoDia,
+      jogosNoDiaCount: jogosDoTimeNoDia.length,
+      jogosComMinutoCount,
+      atualmenteEmCampo,
+      ehTitularNoJogoAtual,
+      expulsoNoJogoAtual,
+      statusMeta,
+      detalhesPorJogo,
+    });
+  }
+
+  // Prioriza alertas do banco (< 15m fora de campo) e em campo pendente, depois meta cumprida, e ausentes por último
+  const priority = (st: MinutagemAcumuladaDiaItem['statusMeta']) =>
+    st === 'alerta_banco' ? 0 : st === 'em_campo_pendente' ? 1 : st === 'cumprida' ? 2 : 3;
+
+  return items.sort(
+    (a, b) =>
+      priority(a.statusMeta) - priority(b.statusMeta) ||
+      a.segundosTotal - b.segundosTotal ||
+      (a.associado.apelido || a.associado.nome).localeCompare(
+        b.associado.apelido || b.associado.nome,
+        'pt-BR'
+      )
+  );
+}
+
+export interface AlertaFinalDia15MinItem {
+  time: TimeCampeonato;
+  associado: Associado;
+  segundosTotal: number;
+  faltaSegundosPara15: number;
+  detalhesPorJogo: MinutagemDiaJogoDetalhe[];
+}
+
+export interface AlertaFinalDia15MinResult {
+  diaChave: string;
+  jogosDoDiaCount: number;
+  jogosFinalizadosCount: number;
+  todosJogosEncerrados: boolean;
+  presentesTotal: number;
+  abaixoDe15: AlertaFinalDia15MinItem[];
+  ausentesNoDia: Array<{ time: TimeCampeonato; associado: Associado }>;
+  regraCumprida: boolean;
+}
+
+export function calcularAlertaFinalDia15Min(params: {
+  diaChave: string;
+  times: TimeCampeonato[];
+  jogos: Jogo[];
+  sumulas: SumulaJogo[];
+  eventos: JogoEvento[];
+  associados: Associado[];
+  elencoJogadores?: ElencoJogador[];
+  ausentesDiaIds?: string[];
+  nowMs?: number;
+}): AlertaFinalDia15MinResult {
+  const {
+    diaChave,
+    times,
+    jogos,
+    sumulas,
+    eventos,
+    associados,
+    elencoJogadores = [],
+    ausentesDiaIds = [],
+    nowMs = Date.now(),
+  } = params;
+
+  const jogosDoDia = ordenarJogos(
+    jogos.filter(
+      (j) =>
+        j.status !== 'cancelado' &&
+        j.status !== 'adiado' &&
+        getDiaChaveJogo(j) === diaChave
+    )
+  );
+  const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const jogosFinalizadosCount = jogosDoDia.filter(
+    (j) => j.status === 'finalizado' || Boolean(sumulaMap.get(j.id)?.encerrada)
+  ).length;
+  const todosJogosEncerrados =
+    jogosDoDia.length > 0 && jogosFinalizadosCount === jogosDoDia.length;
+
+  const teamMap = new Map(times.map((t) => [t.id, t]));
+  const teamIdsNoDia: string[] = [];
+  const seenTeamIds = new Set<string>();
+  for (const j of jogosDoDia) {
+    for (const tid of [j.timeMandanteId, j.timeVisitanteId]) {
+      if (tid && !seenTeamIds.has(tid) && teamMap.has(tid)) {
+        seenTeamIds.add(tid);
+        teamIdsNoDia.push(tid);
+      }
+    }
+  }
+
+  const abaixoDe15: AlertaFinalDia15MinItem[] = [];
+  const ausentesNoDia: Array<{ time: TimeCampeonato; associado: Associado }> = [];
+  let presentesTotal = 0;
+
+  for (const timeId of teamIdsNoDia) {
+    const time = teamMap.get(timeId);
+    if (!time) continue;
+    const minutagem = calcularMinutagemAcumuladaDia({
+      diaChave,
+      timeId,
+      jogos,
+      sumulas,
+      eventos,
+      associados,
+      elencoJogadores,
+      ausentesDiaIds,
+      nowMs,
+    });
+
+    for (const item of minutagem) {
+      if (item.ausenteNoDia) {
+        ausentesNoDia.push({ time, associado: item.associado });
+        continue;
+      }
+      presentesTotal += 1;
+      if (item.segundosTotal < META_MINUTAGEM_DIA_SEGUNDOS) {
+        abaixoDe15.push({
+          time,
+          associado: item.associado,
+          segundosTotal: item.segundosTotal,
+          faltaSegundosPara15: item.faltaSegundosPara15,
+          detalhesPorJogo: item.detalhesPorJogo,
+        });
+      }
+    }
+  }
+
+  abaixoDe15.sort(
+    (a, b) =>
+      a.segundosTotal - b.segundosTotal ||
+      a.time.nomeTime.localeCompare(b.time.nomeTime, 'pt-BR') ||
+      (a.associado.apelido || a.associado.nome).localeCompare(
+        b.associado.apelido || b.associado.nome,
+        'pt-BR'
+      )
+  );
+
+  ausentesNoDia.sort(
+    (a, b) =>
+      a.time.nomeTime.localeCompare(b.time.nomeTime, 'pt-BR') ||
+      (a.associado.apelido || a.associado.nome).localeCompare(
+        b.associado.apelido || b.associado.nome,
+        'pt-BR'
+      )
+  );
+
+  return {
+    diaChave,
+    jogosDoDiaCount: jogosDoDia.length,
+    jogosFinalizadosCount,
+    todosJogosEncerrados,
+    presentesTotal,
+    abaixoDe15,
+    ausentesNoDia,
+    regraCumprida: todosJogosEncerrados && abaixoDe15.length === 0,
+  };
+}
+
+
 

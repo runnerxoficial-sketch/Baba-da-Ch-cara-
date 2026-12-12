@@ -37,6 +37,7 @@ import {
   resolveTeamDisplayName,
 } from '../utils/copaFacilParser';
 import { chaveCanonicaJogo } from '../utils/tournamentEngine';
+import { resolveOfficialTeamIdByName } from '../utils/rosterRepair';
 
 interface ImportarCopaFacilModalProps {
   open: boolean;
@@ -218,16 +219,17 @@ function matchTimeId(rawName: string, times: TimeCampeonato[]): string {
   const resolved = resolveTeamDisplayName(rawName);
   const n = normStr(resolved);
   if (!n) return '';
+
+  // 1. Casa pelo nome oficial normalizado (sem criar/renomear time nem usar inclusão frouxa)
+  const officialId = resolveOfficialTeamIdByName(resolved) || resolveOfficialTeamIdByName(rawName);
+  if (officialId && times.some((t) => t.id === officialId)) {
+    return officialId;
+  }
+
   for (const t of times) {
     const tn = normStr(t.nomeTime);
     const ts = normStr(t.sigla || '');
     if (n === tn || (ts && n === ts)) return t.id;
-  }
-  for (const t of times) {
-    const tn = normStr(t.nomeTime);
-    if (tn.includes(n) || n.includes(tn)) return t.id;
-    const words = tn.split(' ').filter((w) => w.length >= 4);
-    if (words.some((w) => n.includes(w))) return t.id;
   }
   return '';
 }
@@ -352,6 +354,8 @@ export function ImportarCopaFacilModal({
   const [linkBlocked, setLinkBlocked] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [unmatchedWarnings, setUnmatchedWarnings] = useState<string[]>([]);
+  const [confirmUnmatchedSave, setConfirmUnmatchedSave] = useState(false);
 
   // Campos editáveis para edição histórica (quando targetId !== 'atual')
   const [histRotulo, setHistRotulo] = useState('');
@@ -412,6 +416,8 @@ export function ImportarCopaFacilModal({
     setErrorMsg('');
     setStatusMsg('');
     setLinkBlocked(false);
+    setUnmatchedWarnings([]);
+    setConfirmUnmatchedSave(false);
   }, [open, initialTargetId]);
 
   useEffect(() => {
@@ -868,18 +874,16 @@ export function ImportarCopaFacilModal({
   };
 
   const handleAddBlankJogo = () => {
-    const firstId = isHistoricalTarget ? '' : store.times[0]?.id || '';
-    const secondId = isHistoricalTarget ? '' : store.times[1]?.id || '';
     setDraftJogos((prev) => [
       ...prev,
       {
         uid: `dj-manual-${Date.now()}`,
         rodada: 1,
         fase: 'turno',
-        rawMandante: isHistoricalTarget ? 'Time A' : store.times[0]?.nomeTime || '',
-        rawVisitante: isHistoricalTarget ? 'Time B' : store.times[1]?.nomeTime || '',
-        timeMandanteId: firstId,
-        timeVisitanteId: secondId,
+        rawMandante: isHistoricalTarget ? 'Time 1' : '',
+        rawVisitante: isHistoricalTarget ? 'Time 2' : '',
+        timeMandanteId: '',
+        timeVisitanteId: '',
         placarMandante: '',
         placarVisitante: '',
         data: '',
@@ -889,6 +893,7 @@ export function ImportarCopaFacilModal({
     ]);
     setIncludeCat((prev) => ({ ...prev, jogos: true }));
     setHasPreview(true);
+    setConfirmUnmatchedSave(false);
   };
 
   const handleAddBlankClassificacao = () => {
@@ -1092,7 +1097,60 @@ export function ImportarCopaFacilModal({
       return;
     }
 
-    // FLUXO 2: CAMPEONATO ATUAL (12º Campeonato)
+    // FLUXO 2: CAMPEONATO ATUAL (12º Campeonato) — trava criação/renomeação de times e exige confirmação se algo não casar
+    const validTeamIds = new Set(store.times.map((t) => t.id));
+    const warnings: string[] = [];
+
+    if (includeCat.jogos) {
+      draftJogos.forEach((j, idx) => {
+        if (!j.timeMandanteId || !validTeamIds.has(j.timeMandanteId)) {
+          warnings.push(`Jogo #${idx + 1}: time mandante "${j.rawMandante || 'vazio'}" não casado.`);
+        }
+        if (!j.timeVisitanteId || !validTeamIds.has(j.timeVisitanteId)) {
+          warnings.push(`Jogo #${idx + 1}: time visitante "${j.rawVisitante || 'vazio'}" não casado.`);
+        }
+        if (j.timeMandanteId && j.timeVisitanteId && j.timeMandanteId === j.timeVisitanteId) {
+          warnings.push(`Jogo #${idx + 1}: mandante e visitante são o mesmo time.`);
+        }
+      });
+    }
+    if (includeCat.classificacao) {
+      draftClassificacao.forEach((c, idx) => {
+        if (!c.timeId || !validTeamIds.has(c.timeId)) {
+          warnings.push(`Classificação #${idx + 1}: time "${c.rawTime || 'vazio'}" não casado.`);
+        }
+      });
+    }
+    if (includeCat.artilharia) {
+      draftArtilharia.forEach((a, idx) => {
+        if (a.rawTime.trim() && (!a.timeId || !validTeamIds.has(a.timeId))) {
+          warnings.push(`Artilharia #${idx + 1} (${a.rawJogador}): time "${a.rawTime}" não casado.`);
+        }
+      });
+    }
+    if (includeCat.cartoes) {
+      draftCartoes.forEach((c, idx) => {
+        if (c.rawTime.trim() && (!c.timeId || !validTeamIds.has(c.timeId))) {
+          warnings.push(`Cartão #${idx + 1} (${c.rawJogador}): time "${c.rawTime}" não casado.`);
+        }
+      });
+    }
+    if (includeCat.penalidades) {
+      draftPenalidades.forEach((p, idx) => {
+        if (!p.timeId || !validTeamIds.has(p.timeId)) {
+          warnings.push(`Penalidade #${idx + 1}: time "${p.rawTime || 'vazio'}" não casado.`);
+        }
+      });
+    }
+
+    if (warnings.length > 0 && !confirmUnmatchedSave) {
+      setUnmatchedWarnings(warnings);
+      setErrorMsg(
+        'Há itens não casados com os 5 times oficiais. Revise ou confirme abaixo antes de publicar.'
+      );
+      return;
+    }
+
     const nextAssociados: Associado[] = [...store.associados];
     const createdByKey = new Map<string, string>();
 
@@ -1141,7 +1199,14 @@ export function ImportarCopaFacilModal({
     const finalizedGameIds = new Set<string>();
 
     if (includeCat.jogos && draftJogos.length > 0) {
-      const validDraftJogos = draftJogos.filter((j) => j.timeMandanteId && j.timeVisitanteId);
+      const validDraftJogos = draftJogos.filter(
+        (j) =>
+          j.timeMandanteId &&
+          j.timeVisitanteId &&
+          j.timeMandanteId !== j.timeVisitanteId &&
+          validTeamIds.has(j.timeMandanteId) &&
+          validTeamIds.has(j.timeVisitanteId)
+      );
 
       if (mergeMode.jogos === 'substituir') {
         const mappedByKey = new Map<string, Jogo>();
@@ -2770,11 +2835,51 @@ export function ImportarCopaFacilModal({
                 </div>
               )}
 
+              {!isHistoricalTarget && unmatchedWarnings.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-500/12 border border-amber-400/60 text-xs space-y-2">
+                  <p className="font-extrabold text-amber-800 dark:text-amber-200">
+                    Times não casados com os 5 clubes oficiais (nenhum clube novo será criado):
+                  </p>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-900 dark:text-amber-100 max-h-32 overflow-y-auto">
+                    {unmatchedWarnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmUnmatchedSave(true);
+                        setUnmatchedWarnings([]);
+                        setErrorMsg('');
+                      }}
+                      className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400 text-slate-950 font-extrabold cursor-pointer"
+                    >
+                      Confirmar mesmo assim (ignorar não casados)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnmatchedWarnings([]);
+                        setConfirmUnmatchedSave(false);
+                      }}
+                      className="min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 font-semibold cursor-pointer"
+                    >
+                      Voltar para corrigir
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-emerald-900/60">
                 <button
                   type="button"
                   disabled={savingImport}
-                  onClick={() => setHasPreview(false)}
+                  onClick={() => {
+                    setHasPreview(false);
+                    setUnmatchedWarnings([]);
+                    setConfirmUnmatchedSave(false);
+                  }}
                   className="min-h-[42px] px-4 py-2 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                 >
                   Descartar Prévia
@@ -2796,6 +2901,8 @@ export function ImportarCopaFacilModal({
                       <span>
                         {isHistoricalTarget
                           ? 'Salvar Edição Histórica no Firestore'
+                          : confirmUnmatchedSave
+                          ? 'Publicar Ignorando Não Casados'
                           : 'Confirmar e Publicar no Campeonato'}
                       </span>
                     </>

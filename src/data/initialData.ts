@@ -93,34 +93,34 @@ const OFFICIAL_ASSOCIATES_SEED: Array<{
   numeroCamisa?: number;
   observacoes?: string;
 }> = [
-  { id: 'assoc-of-01', nome: 'Yuri Nogueira', apelido: 'Yuri', telefone: '75991997866', perfil: 'direcao', cargoDirecao: 'Diretoria / Súmula · Presidente', ehCapitao: true, timeId: 'time-cruzeiro', numeroCamisa: 9 },
-  { id: 'assoc-of-02', nome: 'Bruno', apelido: 'Bruno', timeId: 'time-del-valle', numeroCamisa: 2 },
+  { id: 'assoc-of-01', nome: 'Yuri Nogueira', apelido: 'Yuri', telefone: '75991997866', perfil: 'direcao', cargoDirecao: 'Diretoria / Súmula · Presidente', ehCapitao: true, timeId: 'time-cruzeiro', numeroCamisa: 10 },
+  { id: 'assoc-of-02', nome: 'Bruno', apelido: 'Bruno', timeId: 'time-del-valle', numeroCamisa: 81 },
   { id: 'assoc-of-03', nome: 'Gleidson', apelido: 'Gleidson', observacoes: 'Associado oficial (baba semanal)' },
-  { id: 'assoc-of-04', nome: 'Tiago Gonçalves', apelido: 'Tiago Gonçalves', timeId: 'time-boca', numeroCamisa: 8 },
-  { id: 'assoc-of-05', nome: 'Marcos', apelido: 'Marcos', perfil: 'direcao', ehCapitao: true, cargoDirecao: 'Diretoria / Súmula · Capitão', timeId: 'time-boca', numeroCamisa: 6 },
-  { id: 'assoc-of-06', nome: 'Gabriel Alves', apelido: 'Gabriel Alves', timeId: 'time-penarol', numeroCamisa: 4 },
-  { id: 'assoc-of-07', nome: 'Tauan', apelido: 'Tauan', ehCapitao: true, cargoDirecao: 'Capitão de Equipe', timeId: 'time-del-valle', numeroCamisa: 8 },
-  { id: 'assoc-of-08', nome: 'Graumman', apelido: 'Graumman', timeId: 'time-boca', numeroCamisa: 4 },
-  { id: 'assoc-of-09', nome: 'Alex', apelido: 'Alex', timeId: 'time-del-valle', numeroCamisa: 1 },
-  { id: 'assoc-of-10', nome: 'Léo Macêdo', apelido: 'Léo Macêdo', timeId: 'time-river', numeroCamisa: 8 },
-  { id: 'assoc-of-11', nome: 'Pedro', apelido: 'Pedro', timeId: 'time-boca', numeroCamisa: 7 },
-  { id: 'assoc-of-12', nome: 'Ronny', apelido: 'Rony', timeId: 'time-penarol', numeroCamisa: 9, observacoes: 'Associado oficial (inscrito como Rony no Peñarol)' },
-  { id: 'assoc-of-13', nome: 'Denilson', apelido: 'Denilson', ehCapitao: true, cargoDirecao: 'Capitão de Equipe', timeId: 'time-penarol', numeroCamisa: 3 },
-  { id: 'assoc-of-14', nome: 'Alan', apelido: 'Alan', timeId: 'time-boca', numeroCamisa: 1 },
-  { id: 'assoc-of-15', nome: 'Gabriel Moraes', apelido: 'Gabriel Moraes', timeId: 'time-river', numeroCamisa: 2 },
-  { id: 'assoc-of-16', nome: 'David', apelido: 'David', timeId: 'time-del-valle', numeroCamisa: 3 },
+  { id: 'assoc-of-04', nome: 'Tiago Gonçalves', apelido: 'Tiago Gonçalves', timeId: 'time-boca', numeroCamisa: 7 },
+  { id: 'assoc-of-05', nome: 'Marcos', apelido: 'Marcos', perfil: 'direcao', ehCapitao: true, cargoDirecao: 'Diretoria / Súmula · Capitão', timeId: 'time-boca', numeroCamisa: 8 },
+  { id: 'assoc-of-06', nome: 'Gabriel Alves', apelido: 'Gabriel Alves', timeId: 'time-penarol', numeroCamisa: 8 },
+  { id: 'assoc-of-07', nome: 'Tauan Matos', apelido: 'Tauan Matos', ehCapitao: true, cargoDirecao: 'Capitão de Equipe', timeId: 'time-del-valle', numeroCamisa: 76 },
+  { id: 'assoc-of-08', nome: 'Graumman', apelido: 'Graumman', timeId: 'time-boca', numeroCamisa: 17 },
+  { id: 'assoc-of-09', nome: 'Alex', apelido: 'Alex', timeId: 'time-del-valle', numeroCamisa: 7 },
+  { id: 'assoc-of-10', nome: 'Léo Macedo', apelido: 'Léo Macedo', timeId: 'time-river', numeroCamisa: 3 },
+  { id: 'assoc-of-11', nome: 'Pedro', apelido: 'Pedro', timeId: 'time-boca', numeroCamisa: 77 },
+  { id: 'assoc-of-12', nome: 'Ronyelton', apelido: 'Ronyelton', timeId: 'time-penarol', numeroCamisa: 10, observacoes: 'Associado oficial (inscrito como Ronyelton no Peñarol)' },
+  { id: 'assoc-of-13', nome: 'Denilson', apelido: 'Denilson', ehCapitao: true, cargoDirecao: 'Capitão de Equipe', timeId: 'time-penarol', numeroCamisa: 4 },
+  { id: 'assoc-of-14', nome: 'Alan', apelido: 'Alan', timeId: 'time-boca', numeroCamisa: 5 },
+  { id: 'assoc-of-15', nome: 'Gabriel Moraes', apelido: 'Gabriel Moraes', timeId: 'time-river', numeroCamisa: 99 },
+  { id: 'assoc-of-16', nome: 'Boltinho', apelido: 'Boltinho', timeId: 'time-del-valle', numeroCamisa: 10 },
   { id: 'assoc-of-17', nome: 'André', apelido: 'André', observacoes: 'Associado oficial (baba semanal)' },
   { id: 'assoc-of-18', nome: 'Matheus Costa', apelido: 'Matheus Costa', observacoes: 'Associado oficial (baba semanal)' },
-  { id: 'assoc-of-19', nome: 'Roniere', apelido: 'Roniere', timeId: 'time-penarol', numeroCamisa: 8 },
+  { id: 'assoc-of-19', nome: 'Roniere', apelido: 'Roniere', timeId: 'time-penarol', numeroCamisa: 9 },
   { id: 'assoc-of-20', nome: 'Val', apelido: 'Val', observacoes: 'Associado oficial (baba semanal)' },
-  { id: 'assoc-of-21', nome: 'Taiuri', apelido: 'Taiuri', timeId: 'time-del-valle', numeroCamisa: 9 },
-  { id: 'assoc-of-22', nome: 'Mbappe', apelido: 'Mbappe', timeId: 'time-penarol', numeroCamisa: 7 },
+  { id: 'assoc-of-21', nome: 'Taiuri Reis', apelido: 'Taiuri Reis', timeId: 'time-del-valle', numeroCamisa: 9 },
+  { id: 'assoc-of-22', nome: 'Mbappe', apelido: 'Mbappe', timeId: 'time-penarol', numeroCamisa: 99 },
   { id: 'assoc-of-23', nome: 'Lismar', apelido: 'Lismar', perfil: 'direcao', cargoDirecao: 'Diretoria / Súmula', observacoes: 'Diretoria / Súmula (grafado também como Mismá / Linsmar)' },
-  { id: 'assoc-of-24', nome: 'Matheus Araújo', apelido: 'Matheus Araújo', perfil: 'direcao', cargoDirecao: 'Diretoria / Súmula', timeId: 'time-cruzeiro', numeroCamisa: 7 },
+  { id: 'assoc-of-24', nome: 'Matheus Araújo', apelido: 'Matheus Araújo', perfil: 'direcao', cargoDirecao: 'Diretoria / Súmula', timeId: 'time-cruzeiro', numeroCamisa: 8 },
   // Extras / Goleiros / Diretoria (25 a 29)
-  { id: 'assoc-of-25', nome: 'Feliphe', apelido: 'Feliphe', timeId: 'time-boca', numeroCamisa: 3 },
-  { id: 'assoc-of-26', nome: 'Álisson', apelido: 'Álisson', timeId: 'time-penarol', numeroCamisa: 1 },
-  { id: 'assoc-of-27', nome: 'Tairan', apelido: 'Tairan', timeId: 'time-cruzeiro', numeroCamisa: 8 },
+  { id: 'assoc-of-25', nome: 'Feliphe', apelido: 'Feliphe', timeId: 'time-boca', numeroCamisa: 10 },
+  { id: 'assoc-of-26', nome: 'Álisson', apelido: 'Álisson', timeId: 'time-penarol', numeroCamisa: 23 },
+  { id: 'assoc-of-27', nome: 'Tairan', apelido: 'Tairan', timeId: 'time-cruzeiro', numeroCamisa: 14 },
   { id: 'assoc-of-28', nome: 'Quequeu', apelido: 'Quequeu', perfil: 'direcao', cargoDirecao: 'Diretoria / Súmula · Goleiro', ehGoleiro: true, ehCapitao: true, timeId: 'time-river', numeroCamisa: 1 },
   { id: 'assoc-of-29', nome: 'Lucas Matos', apelido: 'Lucas Matos', perfil: 'direcao', cargoDirecao: 'Diretoria / Súmula', statusClinico: 'afastado_machucado', observacoes: 'Status: Afastado / Machucado — perfil ativo para atuar na diretoria/súmula' },
 ];
@@ -134,32 +134,32 @@ const GUEST_PLAYERS_SEED: Array<{
   ehGoleiro?: boolean;
 }> = [
   // Boca Juniors (3 convidados)
-  { id: 'assoc-conv-01', nome: 'Dinho', timeId: 'time-boca', numeroCamisa: 2, ehGoleiro: true },
-  { id: 'assoc-conv-02', nome: 'Junior Prof', timeId: 'time-boca', numeroCamisa: 5 },
-  { id: 'assoc-conv-03', nome: 'Tiago Ribeiro', timeId: 'time-boca', numeroCamisa: 9 },
+  { id: 'assoc-conv-01', nome: 'Dinho', timeId: 'time-boca', numeroCamisa: 18, ehGoleiro: true },
+  { id: 'assoc-conv-02', nome: 'Júnior Prof', timeId: 'time-boca', numeroCamisa: 2 },
+  { id: 'assoc-conv-03', nome: 'Tiago Ribeiro', timeId: 'time-boca', numeroCamisa: 11 },
   // Cruzeiro (6 convidados)
-  { id: 'assoc-conv-04', nome: 'Ayrk Ítalo', timeId: 'time-cruzeiro', numeroCamisa: 1 },
-  { id: 'assoc-conv-05', nome: 'Ederson Paz', timeId: 'time-cruzeiro', numeroCamisa: 2 },
-  { id: 'assoc-conv-06', nome: 'Erick', timeId: 'time-cruzeiro', numeroCamisa: 3 },
-  { id: 'assoc-conv-07', nome: 'Jonnes', timeId: 'time-cruzeiro', numeroCamisa: 4 },
-  { id: 'assoc-conv-08', nome: 'Léo Paredão', timeId: 'time-cruzeiro', numeroCamisa: 5, ehGoleiro: true },
-  { id: 'assoc-conv-09', nome: 'Léo Santos', timeId: 'time-cruzeiro', numeroCamisa: 6 },
+  { id: 'assoc-conv-04', nome: 'Ayrk', timeId: 'time-cruzeiro', numeroCamisa: 21 },
+  { id: 'assoc-conv-05', nome: 'Ederson Paz (Geromel)', timeId: 'time-cruzeiro', numeroCamisa: 5 },
+  { id: 'assoc-conv-06', nome: 'Erick', timeId: 'time-cruzeiro', numeroCamisa: 9 },
+  { id: 'assoc-conv-07', nome: 'Jonnes', timeId: 'time-cruzeiro', numeroCamisa: 7 },
+  { id: 'assoc-conv-08', nome: 'Léo Paredão', timeId: 'time-cruzeiro', numeroCamisa: 12, ehGoleiro: true },
+  { id: 'assoc-conv-09', nome: 'Léo Santos', timeId: 'time-cruzeiro', numeroCamisa: 18 },
   // Independiente del Valle (4 convidados)
-  { id: 'assoc-conv-10', nome: 'Kayo', timeId: 'time-del-valle', numeroCamisa: 4 },
-  { id: 'assoc-conv-11', nome: 'Lucas Carmo', timeId: 'time-del-valle', numeroCamisa: 5 },
-  { id: 'assoc-conv-12', nome: 'Railan', timeId: 'time-del-valle', numeroCamisa: 6, ehGoleiro: true },
-  { id: 'assoc-conv-13', nome: 'Rapha Freitas', timeId: 'time-del-valle', numeroCamisa: 7 },
+  { id: 'assoc-conv-10', nome: 'Kayo Santos (Jacaré)', timeId: 'time-del-valle', numeroCamisa: 8 },
+  { id: 'assoc-conv-11', nome: 'Lucas Couto', timeId: 'time-del-valle', numeroCamisa: 15 },
+  { id: 'assoc-conv-12', nome: 'Railan Santos', timeId: 'time-del-valle', numeroCamisa: 23, ehGoleiro: true },
+  { id: 'assoc-conv-13', nome: 'Rapha Freitas', timeId: 'time-del-valle', numeroCamisa: 14 },
   // Peñarol (3 convidados)
-  { id: 'assoc-conv-14', nome: 'Daniel', timeId: 'time-penarol', numeroCamisa: 2 },
-  { id: 'assoc-conv-15', nome: 'Liédson', timeId: 'time-penarol', numeroCamisa: 5, ehGoleiro: true },
-  { id: 'assoc-conv-16', nome: 'Maddson', timeId: 'time-penarol', numeroCamisa: 6 },
+  { id: 'assoc-conv-14', nome: 'Daniel', timeId: 'time-penarol', numeroCamisa: 11 },
+  { id: 'assoc-conv-15', nome: 'Liédson', timeId: 'time-penarol', numeroCamisa: 1, ehGoleiro: true },
+  { id: 'assoc-conv-16', nome: 'Maddsaum', timeId: 'time-penarol', numeroCamisa: 5 },
   // River Plate (6 convidados)
-  { id: 'assoc-conv-17', nome: 'José', timeId: 'time-river', numeroCamisa: 3 },
-  { id: 'assoc-conv-18', nome: 'Magrão', timeId: 'time-river', numeroCamisa: 4 },
-  { id: 'assoc-conv-19', nome: 'Igor', timeId: 'time-river', numeroCamisa: 5 },
-  { id: 'assoc-conv-20', nome: 'Rafael Portugal', timeId: 'time-river', numeroCamisa: 6 },
+  { id: 'assoc-conv-17', nome: 'José', timeId: 'time-river', numeroCamisa: 10 },
+  { id: 'assoc-conv-18', nome: 'Júnior (Magrão)', timeId: 'time-river', numeroCamisa: 11 },
+  { id: 'assoc-conv-19', nome: 'Igor', timeId: 'time-river', numeroCamisa: 9 },
+  { id: 'assoc-conv-20', nome: 'Rafael Portugal', timeId: 'time-river', numeroCamisa: 4 },
   { id: 'assoc-conv-21', nome: 'Junior Gonçalves', timeId: 'time-river', numeroCamisa: 7 },
-  { id: 'assoc-conv-22', nome: 'Ronieri Rios', timeId: 'time-river', numeroCamisa: 9 },
+  { id: 'assoc-conv-22', nome: 'Ronieri Rios', timeId: 'time-river', numeroCamisa: 8 },
 ];
 
 export const INITIAL_ASSOCIADOS: Associado[] = [
@@ -218,17 +218,18 @@ export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filt
     ehCapitao: Boolean(a.ehCapitao),
   }));
 
-export const RODADA_1_SEED_VERSION = 1;
+export const RODADA_1_SEED_VERSION = 2;
 
 const teamRosterIds = (teamId: string): string[] =>
   INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId).map((a) => a.id);
 
 export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
-  // 1ª Rodada — 05/12/2026 (Sábado) — Chácara Alegria
+  // 1ª Rodada — sáb., 05/12 • CHÁCARA ALEGRIA [ENCERRADOS]
   {
     id: 'jogo-01',
     campeonatoId: CAMP_ID,
     numeroJogo: 1,
+    ordem: 1,
     fase: 'turno',
     rodada: 1,
     timeMandanteId: 'time-penarol',
@@ -240,12 +241,14 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 15:50',
     status: 'finalizado',
-    observacoes: 'Gols: Daniel (Peñarol); Igor e Gabriel Moraes (River Plate). Amarelos: Roni e Álisson (Peñarol).',
+    observacoes:
+      'Gols: Daniel (Peñarol); Igor, Gabriel Moraes (River Plate). Amarelos: Roniere, Álisson (Peñarol). Reserva River Plate: 11 Júnior (Magrão).',
   },
   {
     id: 'jogo-02',
     campeonatoId: CAMP_ID,
     numeroJogo: 2,
+    ordem: 2,
     fase: 'turno',
     rodada: 1,
     timeMandanteId: 'time-boca',
@@ -257,29 +260,31 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 16:10',
     status: 'finalizado',
-    observacoes: 'Gol: Pedro (Boca Juniors). Amarelo: Tatyuri (Independiente del Valle).',
+    observacoes: 'Gol: Pedro (Boca Juniors). Amarelo: Taiuri Reis (Independiente del Valle).',
   },
   {
     id: 'jogo-03',
     campeonatoId: CAMP_ID,
     numeroJogo: 3,
+    ordem: 3,
     fase: 'turno',
     rodada: 1,
     timeMandanteId: 'time-penarol',
     timeVisitanteId: 'time-cruzeiro',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 0,
+    placarVisitante: 1,
     horario: '16:30',
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 16:30',
-    status: 'em_andamento',
-    observacoes: 'Placar final pendente de confirmação: gol registrado de Erick (Cruzeiro).',
+    status: 'finalizado',
+    observacoes: 'Gol: Erick (Cruzeiro).',
   },
   {
     id: 'jogo-04',
     campeonatoId: CAMP_ID,
     numeroJogo: 4,
+    ordem: 4,
     fase: 'turno',
     rodada: 1,
     timeMandanteId: 'time-river',
@@ -291,29 +296,31 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 16:50',
     status: 'finalizado',
-    observacoes: 'Gols: Felipe e Thiago Ribeiro (Boca Juniors).',
+    observacoes: 'Gols: Feliphe, Tiago Ribeiro (Boca Juniors).',
   },
   {
     id: 'jogo-05',
     campeonatoId: CAMP_ID,
     numeroJogo: 5,
+    ordem: 5,
     fase: 'turno',
     rodada: 1,
     timeMandanteId: 'time-del-valle',
     timeVisitanteId: 'time-cruzeiro',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 0,
+    placarVisitante: 1,
     horario: '17:10',
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 17:10',
-    status: 'em_andamento',
-    observacoes: 'Placar final pendente de confirmação: gol registrado de Tayran (Cruzeiro).',
+    status: 'finalizado',
+    observacoes: 'Gol: Tairan (Cruzeiro).',
   },
   {
     id: 'jogo-06',
     campeonatoId: CAMP_ID,
     numeroJogo: 6,
+    ordem: 6,
     fase: 'turno',
     rodada: 1,
     timeMandanteId: 'time-penarol',
@@ -325,24 +332,27 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 17:30',
     status: 'finalizado',
-    observacoes: 'Gols: Roni / Ronielto (Peñarol); Felipe (Boca Juniors). Amarelos: Ronieli e M. Mbappé (Peñarol); Thiago Gonçalves (Boca Juniors).',
+    observacoes:
+      'Gols: Ronyelton (Peñarol); Feliphe (Boca Juniors). Amarelos: Roniere, Mbappe (Peñarol); Tiago Gonçalves (Boca Juniors).',
   },
   {
     id: 'jogo-07',
     campeonatoId: CAMP_ID,
     numeroJogo: 7,
+    ordem: 7,
     fase: 'turno',
     rodada: 1,
     timeMandanteId: 'time-river',
     timeVisitanteId: 'time-del-valle',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 1,
+    placarVisitante: 0,
     horario: '17:50',
     dataIso: '2026-12-05',
     local: 'Chácara Alegria',
     rotuloData: '05/12 (Sáb) · 17:50',
-    status: 'em_andamento',
-    observacoes: 'Placar final pendente de confirmação: gol contra de Tatyuri (IDV) pró River Plate + cartões registrados.',
+    status: 'finalizado',
+    observacoes:
+      'Gol: Taiuri Reis (contra, a favor do River Plate). Amarelos: Junior Gonçalves (River Plate); Taiuri Reis, Boltinho, Lucas Couto (IDV). Vermelho: Alex (IDV).',
   },
 
   // 2ª Rodada — 12/12/2026 (Sábado) — Chácara Alegria
@@ -578,10 +588,42 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
   },
 ];
 
+function normalizeTableTeamName(s: string): string {
+  return (s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function gerarTabelaTurnoReturno(times: TimeCampeonato[], campeonatoId: string): Jogo[] {
   const lockedTimes = times.slice(0, 5);
-  if (campeonatoId === CAMP_ID && lockedTimes.length === 5) {
-    return JOGOS_OFICIAIS_12_EDICAO.map((j) => ({ ...j }));
+  if (campeonatoId === CAMP_ID) {
+    const matchedOfficialIdBySourceId = new Map<string, string>();
+    for (const official of INITIAL_TIMES) {
+      const targetNorm = normalizeTableTeamName(official.nomeTime);
+      const found = lockedTimes.find(
+        (t) =>
+          t.id === official.id || normalizeTableTeamName(t.nomeTime) === targetNorm
+      );
+      if (found) {
+        matchedOfficialIdBySourceId.set(official.id, found.id);
+      }
+    }
+    const resolvedJogos = JOGOS_OFICIAIS_12_EDICAO.filter(
+      (j) =>
+        matchedOfficialIdBySourceId.has(j.timeMandanteId) &&
+        matchedOfficialIdBySourceId.has(j.timeVisitanteId)
+    ).map((j) => ({
+      ...j,
+      timeMandanteId: matchedOfficialIdBySourceId.get(j.timeMandanteId) || j.timeMandanteId,
+      timeVisitanteId: matchedOfficialIdBySourceId.get(j.timeVisitanteId) || j.timeVisitanteId,
+    }));
+    if (resolvedJogos.length > 0) {
+      return resolvedJogos;
+    }
+    return [];
   }
 
   const ids = [...lockedTimes]
@@ -1231,6 +1273,7 @@ export const INITIAL_STATE: ClubStoreState = {
   votosEleicaoCapitaes: [],
   inscricoes2027Config: INITIAL_INSCRICOES_2027_CONFIG,
   inscricoes2027: [],
+  ausenciasDia: {},
   rodada1SeedVersion: RODADA_1_SEED_VERSION,
 };
 
@@ -1246,8 +1289,12 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-penarol'),
     escalacaoVisitanteIds: teamRosterIds('time-river'),
+    titularesMandanteIds: teamRosterIds('time-penarol'),
+    bancoMandanteIds: [],
+    titularesVisitanteIds: teamRosterIds('time-river').filter((id) => id !== 'assoc-conv-18'),
+    bancoVisitanteIds: ['assoc-conv-18'], // 11 Júnior (Magrão) - Reserva
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Daniel (Peñarol); Igor e Gabriel Moraes (River Plate). Amarelos: Roni e Álisson (Peñarol).',
+      'Partida encerrada oficialmente. Gols: Daniel (Peñarol); Igor, Gabriel Moraes (River Plate). Amarelos: Roniere, Álisson (Peñarol). Reserva River Plate: 11 Júnior (Magrão).',
     encerrada: true,
     parada: false,
   },
@@ -1262,8 +1309,12 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-boca'),
     escalacaoVisitanteIds: teamRosterIds('time-del-valle'),
+    titularesMandanteIds: teamRosterIds('time-boca'),
+    bancoMandanteIds: [],
+    titularesVisitanteIds: teamRosterIds('time-del-valle'),
+    bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gol: Pedro (Boca Juniors). Amarelo: Tatyuri (Independiente del Valle).',
+      'Partida encerrada oficialmente. Gol: Pedro (Boca Juniors). Amarelo: Taiuri Reis (Independiente del Valle).',
     encerrada: true,
     parada: false,
   },
@@ -1273,15 +1324,18 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 16:30',
     duracaoTempoMin: 20,
-    periodoAtual: '2T',
+    periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-penarol'),
-    escalacaoVisitanteIds: teamRosterIds('time-cruzeiro'),
-    observacoesArbitro:
-      'Placar final pendente de confirmação pela Direção: gol registrado de Erick (Cruzeiro). Complete os demais lances (se houver) e clique em Finalizar partida.',
-    encerrada: false,
-    parada: true,
+    escalacaoMandanteIds: teamRosterIds('time-penarol').filter((id) => id !== 'assoc-conv-14'),
+    escalacaoVisitanteIds: teamRosterIds('time-cruzeiro').filter((id) => id !== 'assoc-conv-04'),
+    titularesMandanteIds: teamRosterIds('time-penarol').filter((id) => id !== 'assoc-conv-14'),
+    bancoMandanteIds: [],
+    titularesVisitanteIds: teamRosterIds('time-cruzeiro').filter((id) => id !== 'assoc-conv-04'),
+    bancoVisitanteIds: [],
+    observacoesArbitro: 'Partida encerrada oficialmente. Gol: Erick (Cruzeiro).',
+    encerrada: true,
+    parada: false,
   },
   {
     jogoId: 'jogo-04',
@@ -1294,8 +1348,12 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-river'),
     escalacaoVisitanteIds: teamRosterIds('time-boca'),
+    titularesMandanteIds: teamRosterIds('time-river'),
+    bancoMandanteIds: [],
+    titularesVisitanteIds: teamRosterIds('time-boca'),
+    bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Felipe e Thiago Ribeiro (Boca Juniors).',
+      'Partida encerrada oficialmente. Gols: Feliphe, Tiago Ribeiro (Boca Juniors).',
     encerrada: true,
     parada: false,
   },
@@ -1305,15 +1363,18 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 17:10',
     duracaoTempoMin: 20,
-    periodoAtual: '2T',
+    periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-del-valle'),
     escalacaoVisitanteIds: teamRosterIds('time-cruzeiro'),
-    observacoesArbitro:
-      'Placar final pendente de confirmação pela Direção: gol registrado de Tayran (Cruzeiro). Complete os demais lances (se houver) e clique em Finalizar partida.',
-    encerrada: false,
-    parada: true,
+    titularesMandanteIds: teamRosterIds('time-del-valle'),
+    bancoMandanteIds: [],
+    titularesVisitanteIds: teamRosterIds('time-cruzeiro'),
+    bancoVisitanteIds: [],
+    observacoesArbitro: 'Partida encerrada oficialmente. Gol: Tairan (Cruzeiro).',
+    encerrada: true,
+    parada: false,
   },
   {
     jogoId: 'jogo-06',
@@ -1326,8 +1387,12 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-penarol'),
     escalacaoVisitanteIds: teamRosterIds('time-boca'),
+    titularesMandanteIds: teamRosterIds('time-penarol'),
+    bancoMandanteIds: [],
+    titularesVisitanteIds: teamRosterIds('time-boca'),
+    bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Roni / Ronielto (Peñarol); Felipe (Boca Juniors). Amarelos: Ronieli e M. Mbappé (Peñarol); Thiago Gonçalves (Boca Juniors).',
+      'Partida encerrada oficialmente. Gols: Ronyelton (Peñarol); Feliphe (Boca Juniors). Amarelos: Roniere, Mbappe (Peñarol); Tiago Gonçalves (Boca Juniors).',
     encerrada: true,
     parada: false,
   },
@@ -1337,15 +1402,19 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 17:50',
     duracaoTempoMin: 20,
-    periodoAtual: '2T',
+    periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-river'),
     escalacaoVisitanteIds: teamRosterIds('time-del-valle'),
+    titularesMandanteIds: teamRosterIds('time-river'),
+    bancoMandanteIds: [],
+    titularesVisitanteIds: teamRosterIds('time-del-valle'),
+    bancoVisitanteIds: [],
     observacoesArbitro:
-      'Placar final pendente de confirmação pela Direção: gol contra de Tatyuri (Independiente del Valle) a favor do River Plate + cartões registrados (amarelos: Júnior, Tatyuri Reis, Bolt/Davi, Lucas Carmo; vermelho: Alex). Complete os demais lances se houver e finalize a partida.',
-    encerrada: false,
-    parada: true,
+      'Partida encerrada oficialmente. Gol contra de Taiuri Reis (IDV) a favor do River Plate. Amarelos: Junior Gonçalves (River Plate); Taiuri Reis, Boltinho, Lucas Couto (IDV). Vermelho: Alex (IDV).',
+    encerrada: true,
+    parada: false,
   },
 ];
 
@@ -1355,7 +1424,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j01-01',
     jogoId: 'jogo-01',
     timeId: 'time-penarol',
-    associadoId: 'assoc-conv-14', // Daniel
+    associadoId: 'assoc-conv-14', // 11 Daniel
     tipo: 'gol',
     minuto: 6,
     periodo: '1T',
@@ -1365,7 +1434,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j01-02',
     jogoId: 'jogo-01',
     timeId: 'time-river',
-    associadoId: 'assoc-conv-19', // Igor
+    associadoId: 'assoc-conv-19', // 9 Igor
     tipo: 'gol',
     minuto: 11,
     periodo: '1T',
@@ -1375,7 +1444,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j01-03',
     jogoId: 'jogo-01',
     timeId: 'time-river',
-    associadoId: 'assoc-of-15', // Gabriel Moraes
+    associadoId: 'assoc-of-15', // 99 Gabriel Moraes
     tipo: 'gol',
     minuto: 17,
     periodo: '2T',
@@ -1385,7 +1454,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j01-04',
     jogoId: 'jogo-01',
     timeId: 'time-penarol',
-    associadoId: 'assoc-of-12', // Roni
+    associadoId: 'assoc-of-19', // 9 Roniere
     tipo: 'amarelo',
     minuto: 14,
     periodo: '2T',
@@ -1395,7 +1464,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j01-05',
     jogoId: 'jogo-01',
     timeId: 'time-penarol',
-    associadoId: 'assoc-of-26', // Álisson
+    associadoId: 'assoc-of-26', // 23 Álisson
     tipo: 'amarelo',
     minuto: 18,
     periodo: '2T',
@@ -1407,7 +1476,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j02-01',
     jogoId: 'jogo-02',
     timeId: 'time-boca',
-    associadoId: 'assoc-of-11', // Pedro
+    associadoId: 'assoc-of-11', // 77 Pedro
     tipo: 'gol',
     minuto: 12,
     periodo: '2T',
@@ -1417,19 +1486,19 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j02-02',
     jogoId: 'jogo-02',
     timeId: 'time-del-valle',
-    associadoId: 'assoc-of-21', // Tatyuri
+    associadoId: 'assoc-of-21', // 9 Taiuri Reis
     tipo: 'amarelo',
     minuto: 16,
     periodo: '2T',
     criadoEm: '2026-12-05T16:26:00.000Z',
   },
 
-  // Jogo 3: Peñarol x Cruzeiro (placar pendente · gol de Erick)
+  // Jogo 3: Peñarol 0 x 1 Cruzeiro
   {
     id: 'ev-r1-j03-01',
     jogoId: 'jogo-03',
     timeId: 'time-cruzeiro',
-    associadoId: 'assoc-conv-06', // Erick
+    associadoId: 'assoc-conv-06', // 9 Erick
     tipo: 'gol',
     minuto: 10,
     periodo: '1T',
@@ -1441,7 +1510,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j04-01',
     jogoId: 'jogo-04',
     timeId: 'time-boca',
-    associadoId: 'assoc-of-25', // Felipe (Feliphe)
+    associadoId: 'assoc-of-25', // 10 Feliphe
     tipo: 'gol',
     minuto: 7,
     periodo: '1T',
@@ -1451,19 +1520,19 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j04-02',
     jogoId: 'jogo-04',
     timeId: 'time-boca',
-    associadoId: 'assoc-conv-03', // Thiago Ribeiro
+    associadoId: 'assoc-conv-03', // 11 Tiago Ribeiro
     tipo: 'gol',
     minuto: 15,
     periodo: '2T',
     criadoEm: '2026-12-05T17:05:00.000Z',
   },
 
-  // Jogo 5: Independiente del Valle x Cruzeiro (placar pendente · gol de Tayran)
+  // Jogo 5: Independiente del Valle 0 x 1 Cruzeiro
   {
     id: 'ev-r1-j05-01',
     jogoId: 'jogo-05',
     timeId: 'time-cruzeiro',
-    associadoId: 'assoc-of-27', // Tayran (Tairan)
+    associadoId: 'assoc-of-27', // 14 Tairan
     tipo: 'gol',
     minuto: 13,
     periodo: '2T',
@@ -1475,7 +1544,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j06-01',
     jogoId: 'jogo-06',
     timeId: 'time-penarol',
-    associadoId: 'assoc-of-12', // Roni / Ronielto
+    associadoId: 'assoc-of-12', // 10 Ronyelton
     tipo: 'gol',
     minuto: 8,
     periodo: '1T',
@@ -1485,7 +1554,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j06-02',
     jogoId: 'jogo-06',
     timeId: 'time-boca',
-    associadoId: 'assoc-of-25', // Felipe (Feliphe)
+    associadoId: 'assoc-of-25', // 10 Feliphe
     tipo: 'gol',
     minuto: 16,
     periodo: '2T',
@@ -1495,7 +1564,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j06-03',
     jogoId: 'jogo-06',
     timeId: 'time-penarol',
-    associadoId: 'assoc-of-19', // Ronieli (Roniere)
+    associadoId: 'assoc-of-19', // 9 Roniere
     tipo: 'amarelo',
     minuto: 11,
     periodo: '1T',
@@ -1505,7 +1574,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j06-04',
     jogoId: 'jogo-06',
     timeId: 'time-penarol',
-    associadoId: 'assoc-of-22', // M. Mbappé
+    associadoId: 'assoc-of-22', // 99 Mbappe
     tipo: 'amarelo',
     minuto: 14,
     periodo: '2T',
@@ -1515,19 +1584,19 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j06-05',
     jogoId: 'jogo-06',
     timeId: 'time-boca',
-    associadoId: 'assoc-of-04', // Thiago Gonçalves
+    associadoId: 'assoc-of-04', // 7 Tiago Gonçalves
     tipo: 'amarelo',
     minuto: 18,
     periodo: '2T',
     criadoEm: '2026-12-05T17:48:00.000Z',
   },
 
-  // Jogo 7: River Plate x Independiente del Valle (placar pendente)
+  // Jogo 7: River Plate 1 x 0 Independiente del Valle
   {
     id: 'ev-r1-j07-01',
     jogoId: 'jogo-07',
     timeId: 'time-del-valle',
-    associadoId: 'assoc-of-21', // Tatyuri (gol contra pró River Plate)
+    associadoId: 'assoc-of-21', // 9 Taiuri Reis (gol contra pró River Plate)
     tipo: 'gol_contra',
     minuto: 9,
     periodo: '1T',
@@ -1538,7 +1607,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j07-02',
     jogoId: 'jogo-07',
     timeId: 'time-river',
-    associadoId: 'assoc-conv-21', // Júnior (Junior Gonçalves)
+    associadoId: 'assoc-conv-21', // 7 Junior Gonçalves
     tipo: 'amarelo',
     minuto: 12,
     periodo: '2T',
@@ -1548,7 +1617,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j07-03',
     jogoId: 'jogo-07',
     timeId: 'time-del-valle',
-    associadoId: 'assoc-of-21', // Tatyuri Reis
+    associadoId: 'assoc-of-21', // 9 Taiuri Reis
     tipo: 'amarelo',
     minuto: 13,
     periodo: '2T',
@@ -1558,7 +1627,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j07-04',
     jogoId: 'jogo-07',
     timeId: 'time-del-valle',
-    associadoId: 'assoc-of-16', // Bolt / Davi (David)
+    associadoId: 'assoc-of-16', // 10 Boltinho
     tipo: 'amarelo',
     minuto: 15,
     periodo: '2T',
@@ -1568,7 +1637,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j07-05',
     jogoId: 'jogo-07',
     timeId: 'time-del-valle',
-    associadoId: 'assoc-conv-11', // Lucas Carmo
+    associadoId: 'assoc-conv-11', // 15 Lucas Couto
     tipo: 'amarelo',
     minuto: 17,
     periodo: '2T',
@@ -1578,7 +1647,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     id: 'ev-r1-j07-06',
     jogoId: 'jogo-07',
     timeId: 'time-del-valle',
-    associadoId: 'assoc-of-09', // Alex (cartão vermelho)
+    associadoId: 'assoc-of-09', // 7 Alex (cartão vermelho)
     tipo: 'vermelho',
     minuto: 19,
     periodo: '2T',
@@ -1598,31 +1667,69 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     return state;
   }
 
-  const seededGameIds = new Set(['jogo-01', 'jogo-02', 'jogo-03', 'jogo-04', 'jogo-05', 'jogo-06', 'jogo-07']);
+  // 1. Atualiza nomes/apelidos/numeração oficial dos atletas mantendo vínculos e dados pessoais existentes
+  const initialAssocMap = new Map(INITIAL_ASSOCIADOS.map((a) => [a.id, a]));
+  const nextAssociados = state.associados.map((a) => {
+    const seed = initialAssocMap.get(a.id);
+    if (!seed) return a;
+    return {
+      ...a,
+      nome: seed.nome,
+      apelido: seed.apelido,
+      timeId: seed.timeId ?? a.timeId,
+      numeroCamisa: seed.numeroCamisa ?? a.numeroCamisa,
+      ehGoleiro: seed.ehGoleiro ?? a.ehGoleiro,
+      ehCapitao: seed.ehCapitao ?? a.ehCapitao,
+      posicao: seed.posicao,
+    };
+  });
+  const existingAssocIds = new Set(nextAssociados.map((a) => a.id));
+  for (const seed of INITIAL_ASSOCIADOS) {
+    if (!existingAssocIds.has(seed.id)) {
+      nextAssociados.push(seed);
+    }
+  }
+
+  // Sincroniza elencoJogadores com as novas numerações oficiais preservando adições manuais extras
+  const seedElencoAssocIds = new Set(INITIAL_ELENCO_JOGADORES.map((e) => e.associadoId));
+  const extraElenco = (state.elencoJogadores || []).filter(
+    (e) => !seedElencoAssocIds.has(e.associadoId)
+  );
+  const nextElencoJogadores = [...INITIAL_ELENCO_JOGADORES, ...extraElenco];
+
+  // 2. Atualiza todos os 7 jogos da 1ª Rodada para o estado oficial encerrado
+  const seededGameIds = new Set([
+    'jogo-01',
+    'jogo-02',
+    'jogo-03',
+    'jogo-04',
+    'jogo-05',
+    'jogo-06',
+    'jogo-07',
+  ]);
   const seededJogoList = JOGOS_OFICIAIS_12_EDICAO.filter((j) => seededGameIds.has(j.id));
   const seededJogoMap = new Map(seededJogoList.map((j) => [j.id, j]));
   const seededByCanonicalKey = new Map(seededJogoList.map((j) => [chaveCanonicaJogo(j), j]));
-  const existingSumulasByJogo = new Set(state.sumulas.map((s) => s.jogoId));
-  const existingEventosByJogo = new Set(state.eventos.map((e) => e.jogoId));
 
-  const jogosToBackfill = new Set<string>();
   const matchedSeedIds = new Set<string>();
+  const swappedByTargetJogoId = new Map<string, boolean>();
+  const canonicalIdBySeedId = new Map<string, string>();
 
   const nextJogos = state.jogos.map((j) => {
     const seedJogo = seededJogoMap.get(j.id) || seededByCanonicalKey.get(chaveCanonicaJogo(j));
-    if (!seedJogo) return j;
+    if (!seedJogo) {
+      return j.ordem !== undefined ? j : { ...j, ordem: j.numeroJogo };
+    }
     matchedSeedIds.add(seedJogo.id);
-    const hasExistingData =
-      j.status !== 'agendado' ||
-      existingSumulasByJogo.has(j.id) ||
-      existingEventosByJogo.has(j.id);
-    if (hasExistingData) return j;
-    jogosToBackfill.add(seedJogo.id);
     const swapped =
       j.timeMandanteId === seedJogo.timeVisitanteId &&
       j.timeVisitanteId === seedJogo.timeMandanteId;
+    swappedByTargetJogoId.set(j.id, swapped);
+    canonicalIdBySeedId.set(seedJogo.id, j.id);
     return {
       ...j,
+      numeroJogo: seedJogo.numeroJogo,
+      ordem: seedJogo.ordem ?? seedJogo.numeroJogo,
       placarMandante: swapped ? seedJogo.placarVisitante : seedJogo.placarMandante,
       placarVisitante: swapped ? seedJogo.placarMandante : seedJogo.placarVisitante,
       horario: seedJogo.horario,
@@ -1634,44 +1741,67 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     };
   });
 
-  // Garante inclusão caso algum jogo-01..07 não existisse no array (mesmo por chave canônica)
   const existingCanonicalKeys = new Set(nextJogos.map((j) => chaveCanonicaJogo(j)));
   for (const [id, seedJogo] of seededJogoMap.entries()) {
     const canonical = chaveCanonicaJogo(seedJogo);
-    if (!matchedSeedIds.has(id) && !nextJogos.some((j) => j.id === id) && !existingCanonicalKeys.has(canonical)) {
+    if (
+      !matchedSeedIds.has(id) &&
+      !nextJogos.some((j) => j.id === id) &&
+      !existingCanonicalKeys.has(canonical)
+    ) {
       nextJogos.push({ ...seedJogo });
       existingCanonicalKeys.add(canonical);
-      jogosToBackfill.add(id);
+      canonicalIdBySeedId.set(id, id);
+      swappedByTargetJogoId.set(id, false);
     }
   }
 
-  if (jogosToBackfill.size === 0) {
-    return {
-      ...state,
-      rodada1SeedVersion: RODADA_1_SEED_VERSION,
-    };
-  }
-
-  const existingSumulaIds = new Set(state.sumulas.map((s) => s.jogoId));
-  const addedSumulas = INITIAL_SUMULAS_12_EDICAO.filter(
-    (s) => jogosToBackfill.has(s.jogoId) && !existingSumulaIds.has(s.jogoId)
+  // 3. Atualiza as 7 súmulas da 1ª Rodada preservando votos de Craque/histórico já registrados
+  const existingSumulaByJogo = new Map(state.sumulas.map((s) => [s.jogoId, s]));
+  const seedSumulaMap = new Map(
+    INITIAL_SUMULAS_12_EDICAO.map((s) => {
+      const targetJogoId = canonicalIdBySeedId.get(s.jogoId) || s.jogoId;
+      const swapped = swappedByTargetJogoId.get(targetJogoId) ?? false;
+      const prev = existingSumulaByJogo.get(targetJogoId);
+      const merged: SumulaJogo = {
+        ...s,
+        jogoId: targetJogoId,
+        escalacaoMandanteIds: swapped ? s.escalacaoVisitanteIds : s.escalacaoMandanteIds,
+        escalacaoVisitanteIds: swapped ? s.escalacaoMandanteIds : s.escalacaoVisitanteIds,
+        titularesMandanteIds: swapped ? s.titularesVisitanteIds : s.titularesMandanteIds,
+        titularesVisitanteIds: swapped ? s.titularesMandanteIds : s.titularesVisitanteIds,
+        bancoMandanteIds: swapped ? s.bancoVisitanteIds : s.bancoMandanteIds,
+        bancoVisitanteIds: swapped ? s.bancoMandanteIds : s.bancoVisitanteIds,
+        ...(prev?.votacaoCraqueEncerrada !== undefined
+          ? { votacaoCraqueEncerrada: prev.votacaoCraqueEncerrada }
+          : {}),
+        ...(prev?.craqueVencedorId ? { craqueVencedorId: prev.craqueVencedorId } : {}),
+        ...(prev?.craqueEncerraEm !== undefined ? { craqueEncerraEm: prev.craqueEncerraEm } : {}),
+        ...(prev?.historico && prev.historico.length > 0 ? { historico: prev.historico } : {}),
+      };
+      return [targetJogoId, merged];
+    })
   );
 
-  const existingEventIds = new Set(state.eventos.map((e) => e.id));
-  const addedEventos = INITIAL_EVENTOS_12_EDICAO.filter(
-    (e) => jogosToBackfill.has(e.jogoId) && !existingEventIds.has(e.id)
-  );
+  const nonR1Sumulas = state.sumulas.filter((s) => !seedSumulaMap.has(s.jogoId));
+  const nextSumulas = [...Array.from(seedSumulaMap.values()), ...nonR1Sumulas];
 
-  const hasOnlyEmptyClassImportada =
-    Array.isArray(state.classificacaoImportada) &&
-    state.classificacaoImportada.every((r) => r.jogos === 0 && r.pontos === 0 && r.golsPro === 0 && r.golsContra === 0);
+  // 4. Atualiza os eventos oficiais da 1ª Rodada (ex.: corrigindo amarelo do Roniere) preservando lançamentos manuais extras
+  const customNonR1SeedEventos = state.eventos.filter((e) => !e.id.startsWith('ev-r1-'));
+  const normalizedSeedEventos = INITIAL_EVENTOS_12_EDICAO.map((ev) => ({
+    ...ev,
+    jogoId: canonicalIdBySeedId.get(ev.jogoId) || ev.jogoId,
+  }));
 
   return {
     ...state,
+    associados: nextAssociados,
+    elencoJogadores: nextElencoJogadores,
     jogos: nextJogos,
-    sumulas: [...state.sumulas, ...addedSumulas],
-    eventos: [...state.eventos, ...addedEventos],
-    classificacaoImportada: hasOnlyEmptyClassImportada ? null : state.classificacaoImportada,
+    sumulas: nextSumulas,
+    eventos: [...normalizedSeedEventos, ...customNonR1SeedEventos],
+    classificacaoImportada: null,
+    ausenciasDia: state.ausenciasDia || {},
     rodada1SeedVersion: RODADA_1_SEED_VERSION,
   };
 }

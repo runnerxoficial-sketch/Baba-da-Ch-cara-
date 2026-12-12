@@ -220,8 +220,12 @@ export function buildTextoRodadaWhatsApp(params: {
   const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
   const sortedJogos = ordenarJogos(jogos);
   const linhas = sortedJogos.map((j) => {
-    const m = j.rotuloConfronto ? j.rotuloConfronto : teamMap.get(j.timeMandanteId)?.nomeTime || 'Time A';
-    const v = j.rotuloConfronto ? '' : teamMap.get(j.timeVisitanteId)?.nomeTime || 'Time B';
+    const m = j.rotuloConfronto
+      ? j.rotuloConfronto
+      : teamMap.get(j.timeMandanteId)?.nomeTime || `Time não encontrado (${j.timeMandanteId})`;
+    const v = j.rotuloConfronto
+      ? ''
+      : teamMap.get(j.timeVisitanteId)?.nomeTime || `Time não encontrado (${j.timeVisitanteId})`;
     const placar = obterPlacarEfetivoJogo(j, eventos, sumulas);
     const sum = sumulaMap.get(j.id);
     if (j.rotuloConfronto) {
@@ -351,7 +355,11 @@ export async function compartilharRodadaWhatsApp(params: {
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 24px "Outfit", sans-serif';
     ctx.textAlign = 'right';
-    ctx.fillText((mandante?.nomeTime || 'Time A').slice(0, 16), 415, y + 56);
+    ctx.fillText(
+      (mandante?.nomeTime || `Time não encontrado (${j.timeMandanteId})`).slice(0, 16),
+      415,
+      y + 56
+    );
 
     // Placar
     ctx.fillStyle = '#071716';
@@ -371,7 +379,11 @@ export async function compartilharRodadaWhatsApp(params: {
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 24px "Outfit", sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText((visitante?.nomeTime || 'Time B').slice(0, 16), 665, y + 56);
+    ctx.fillText(
+      (visitante?.nomeTime || `Time não encontrado (${j.timeVisitanteId})`).slice(0, 16),
+      665,
+      y + 56
+    );
 
     // Status direita
     ctx.fillStyle =
@@ -414,8 +426,8 @@ export async function compartilharRodadaWhatsApp(params: {
 export function buildTextoSumulaWhatsApp(params: {
   campeonato: Campeonato;
   jogo: Jogo;
-  mandante: TimeCampeonato;
-  visitante: TimeCampeonato;
+  mandante?: TimeCampeonato;
+  visitante?: TimeCampeonato;
   placarMandante: number;
   placarVisitante: number;
   eventos: JogoEvento[];
@@ -423,19 +435,26 @@ export function buildTextoSumulaWhatsApp(params: {
 }): string {
   const { campeonato, jogo, mandante, visitante, placarMandante, placarVisitante, eventos, associados } =
     params;
+  const mandanteNome = mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`;
+  const visitanteNome = visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`;
   const assocMap = new Map(associados.map((a) => [a.id, a]));
   const gols = eventos.filter(
     (e) => e.jogoId === jogo.id && (e.tipo === 'gol' || e.tipo === 'penalti_marcado' || e.tipo === 'gol_contra')
   );
   const golsLinhas = gols.map((e) => {
     const nome = assocMap.get(e.associadoId)?.apelido || assocMap.get(e.associadoId)?.nome || 'Atleta';
-    const timeNome = e.timeId === mandante.id ? mandante.nomeTime : visitante.nomeTime;
+    const timeNome =
+      e.timeId === jogo.timeMandanteId
+        ? mandanteNome
+        : e.timeId === jogo.timeVisitanteId
+        ? visitanteNome
+        : `Time não encontrado (${e.timeId})`;
     return `⚽ ${e.minuto}' ${nome} (${timeNome})`;
   });
 
   return [
     `📝 *SÚMULA — BABA DA CHÁCARA (${campeonato.rotuloEdicao})*`,
-    `⚽ *${mandante.nomeTime}* ${placarMandante} × ${placarVisitante} *${visitante.nomeTime}*`,
+    `⚽ *${mandanteNome}* ${placarMandante} × ${placarVisitante} *${visitanteNome}*`,
     `📅 ${jogo.rotuloData} · ${jogo.local || campeonato.localPadrao}`,
     ...(golsLinhas.length > 0 ? ['', '*Gols:*', ...golsLinhas] : []),
   ].join('\n');

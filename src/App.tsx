@@ -115,7 +115,10 @@ import {
 } from './utils/phoneAuth';
 import {
   APP_BUILD_VERSION_LABEL,
+  downloadStoreBackupJson,
+  executarReparoCompletoState,
   formatTimeHHMM,
+  FullRepairExecutionResult,
   normalizeRosterName,
 } from './utils/rosterRepair';
 import {
@@ -163,6 +166,7 @@ import {
 } from './types/club';
 import { getTodayIsoLocal, isFutureDateIso } from './utils/financeiroHelpers';
 import {
+  buildInitialLineupForSumula,
   calcularClassificacaoComImportada,
   calcularDisciplina,
   ordenarJogos,
@@ -170,6 +174,7 @@ import {
   calcularResultadoSelecaoLivre,
   getJogadoresQueAtuaramNaRodada,
   getRodadasCampeonato,
+  getRosterPlayersForTeam,
   limparJogosDuplicadosState,
   resolveCanonicalJogoId,
 } from './utils/tournamentEngine';
@@ -500,6 +505,10 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
         ? { ...INITIAL_INSCRICOES_2027_CONFIG, ...parsed.inscricoes2027Config }
         : INITIAL_INSCRICOES_2027_CONFIG,
     inscricoes2027: Array.isArray(parsed.inscricoes2027) ? parsed.inscricoes2027 : [],
+    ausenciasDia:
+      parsed.ausenciasDia && typeof parsed.ausenciasDia === 'object'
+        ? parsed.ausenciasDia
+        : {},
     rodada1SeedVersion:
       typeof parsed.rodada1SeedVersion === 'number' ? parsed.rodada1SeedVersion : 0,
   };
@@ -615,6 +624,7 @@ export default function App() {
   const [lastServerUpdatedIso, setLastServerUpdatedIso] = useState<string | null>(null);
   const [publishedGreenMsg, setPublishedGreenMsg] = useState<string | null>(null);
   const [publishingGlobalBanner, setPublishingGlobalBanner] = useState(false);
+  const [repairingGlobalBanner, setRepairingGlobalBanner] = useState(false);
   const [publicSyncFeedback, setPublicSyncFeedback] = useState<PublicSyncFeedback>({
     status: 'idle',
   });
@@ -1009,9 +1019,15 @@ export default function App() {
     }, 6500);
   }, []);
 
+  const authCheckSeqRef = useRef(0);
+
   const refreshFirestoreDiretoriaAuth = useCallback(async (user: User | null) => {
+    const seq = ++authCheckSeqRef.current;
     const ok = await verificarSessaoDiretoriaNoServidor(user);
-    setHasFirestoreDiretoriaAuth(ok);
+    if (seq === authCheckSeqRef.current) {
+      setHasFirestoreDiretoriaAuth(ok);
+      setAuthReady(true);
+    }
     return ok;
   }, []);
 
@@ -1026,13 +1042,14 @@ export default function App() {
 
     const unsubAuth = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
+      const seq = ++authCheckSeqRef.current;
       if (!user) {
         setHasFirestoreDiretoriaAuth(false);
         setAuthReady(true);
         return;
       }
       void verificarSessaoDiretoriaNoServidor(user).then((verified) => {
-        if (!active) return;
+        if (!active || seq !== authCheckSeqRef.current) return;
         setHasFirestoreDiretoriaAuth(verified);
         setAuthReady(true);
       });
@@ -1578,6 +1595,22 @@ export default function App() {
     [commitStoreConfirmed]
   );
 
+  const handleRepararTudo = useCallback(async (): Promise<{
+    repair: FullRepairExecutionResult;
+    publishRes: PublicPublishResult;
+  } | null> => {
+    if (!isDiretoriaAtivaRef.current) return null;
+    downloadStoreBackupJson(storeRef.current, 'baba_antes_reparar_tudo');
+    const repair = executarReparoCompletoState(storeRef.current);
+    const publishRes = await commitStoreConfirmed(() => repair.nextState, true);
+    if (publishRes.ok) {
+      triggerPublishedGreenBanner(
+        `Reparo completo aplicado! Times: ${repair.after.timesCount}, Jogos: ${repair.after.jogosCount}, Jogadores: ${repair.after.jogadoresValidosCount}`
+      );
+    }
+    return { repair, publishRes };
+  }, [commitStoreConfirmed, triggerPublishedGreenBanner]);
+
   const handleNavigateAtualizacaoDestino = useCallback((destino: AtualizacaoDestino) => {
     setActiveTab(destino.tab);
     if (destino.campSubTab) {
@@ -1723,7 +1756,19 @@ export default function App() {
   const openSumula = (jogoId: string) => {
     const canonicalId = resolveCanonicalJogoId(jogoId, store.jogos);
     const jogo = store.jogos.find((j) => j.id === canonicalId);
-    if (isDiretoriaAtiva && jogo && !store.sumulas.some((s) => s.jogoId === canonicalId)) {
+    if (!jogo) return;
+    const mandanteOk = store.times.some((t) => t.id === jogo.timeMandanteId);
+    const visitanteOk = store.times.some((t) => t.id === jogo.timeVisitanteId);
+    if (!mandanteOk || !visitanteOk || jogo.timeMandanteId === jogo.timeVisitanteId) {
+      setPublicSyncFeedback({
+        status: 'error',
+        message: !mandanteOk || !visitanteOk
+          ? `Time não encontrado (${!mandanteOk ? jogo.timeMandanteId : jogo.timeVisitanteId}). Clique em "Reparar tudo" antes de abrir a súmula.`
+          : `Confronto inválido (${jogo.timeMandanteId} × ${jogo.timeVisitanteId}). Clique em "Reparar tudo" antes de abrir a súmula.`,
+      });
+      return;
+    }
+    if (isDiretoriaAtiva && !store.sumulas.some((s) => s.jogoId === canonicalId)) {
       const presVouM = store.presencas
         .filter((p) => p.rodada === jogo.rodada && p.timeId === jogo.timeMandanteId && p.resposta === 'vou')
         .map((p) => p.associadoId);
@@ -1731,12 +1776,24 @@ export default function App() {
         .filter((p) => p.rodada === jogo.rodada && p.timeId === jogo.timeVisitanteId && p.resposta === 'vou')
         .map((p) => p.associadoId);
 
-      const defaultM = store.associados
-        .filter((a) => a.timeId === jogo.timeMandanteId)
-        .map((a) => a.id);
-      const defaultV = store.associados
-        .filter((a) => a.timeId === jogo.timeVisitanteId)
-        .map((a) => a.id);
+      const rosterM = getRosterPlayersForTeam(
+        jogo.timeMandanteId,
+        store.associados,
+        store.elencoJogadores
+      );
+      const rosterV = getRosterPlayersForTeam(
+        jogo.timeVisitanteId,
+        store.associados,
+        store.elencoJogadores
+      );
+      const lineupM = buildInitialLineupForSumula(
+        rosterM,
+        presVouM.length > 0 ? presVouM : undefined
+      );
+      const lineupV = buildInitialLineupForSumula(
+        rosterV,
+        presVouV.length > 0 ? presVouV : undefined
+      );
 
       const novaSumula: SumulaJogo = {
         jogoId: canonicalId,
@@ -1747,8 +1804,12 @@ export default function App() {
         periodoAtual: 'nao_iniciado',
         cronometroIniciadoEm: null,
         segundosAcumulados: 0,
-        escalacaoMandanteIds: presVouM.length > 0 ? presVouM : defaultM,
-        escalacaoVisitanteIds: presVouV.length > 0 ? presVouV : defaultV,
+        escalacaoMandanteIds: lineupM.escalacaoIds,
+        escalacaoVisitanteIds: lineupV.escalacaoIds,
+        titularesMandanteIds: lineupM.titularesIds,
+        titularesVisitanteIds: lineupV.titularesIds,
+        bancoMandanteIds: lineupM.bancoIds,
+        bancoVisitanteIds: lineupV.bancoIds,
         observacoesArbitro: '',
         encerrada: jogo.status === 'finalizado',
         penaltis: [],
@@ -1768,6 +1829,124 @@ export default function App() {
     } catch {
       // ignore
     }
+  };
+
+  const handleCreateJogo = (
+    novo: Omit<Jogo, 'id' | 'campeonatoId'>,
+    abrirSumulaLimpa = false
+  ) => {
+    if (!isDiretoriaAtiva) return;
+    if (
+      !novo.timeMandanteId ||
+      !novo.timeVisitanteId ||
+      novo.timeMandanteId === novo.timeVisitanteId
+    ) {
+      return;
+    }
+    const newId = `jogo-manual-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    commitStore(
+      (prev) => {
+        const maxNum = prev.jogos.reduce((m, j) => Math.max(m, j.numeroJogo ?? 0), 0);
+        const maxOrdemRodada = prev.jogos
+          .filter((j) => j.rodada === novo.rodada)
+          .reduce((m, j, idx) => Math.max(m, j.ordem ?? j.numeroJogo ?? idx + 1), 0);
+        const novoJogo: Jogo = {
+          ...novo,
+          id: newId,
+          campeonatoId: prev.campeonatoAtual.id,
+          numeroJogo: novo.numeroJogo ?? maxNum + 1,
+          ordem: novo.ordem ?? maxOrdemRodada + 1,
+          manualExtra: true,
+        };
+        let nextSumulas = prev.sumulas;
+        if (abrirSumulaLimpa) {
+          const rosterM = getRosterPlayersForTeam(
+            novoJogo.timeMandanteId,
+            prev.associados,
+            prev.elencoJogadores
+          );
+          const rosterV = getRosterPlayersForTeam(
+            novoJogo.timeVisitanteId,
+            prev.associados,
+            prev.elencoJogadores
+          );
+          const lineupM = buildInitialLineupForSumula(rosterM);
+          const lineupV = buildInitialLineupForSumula(rosterV);
+          const novaSumula: SumulaJogo = {
+            jogoId: newId,
+            arbitro: prev.configuracoes.presidente,
+            local: novoJogo.local || prev.campeonatoAtual.localPadrao,
+            dataHora: novoJogo.rotuloData,
+            duracaoTempoMin: 20,
+            periodoAtual: 'nao_iniciado',
+            cronometroIniciadoEm: null,
+            segundosAcumulados: 0,
+            escalacaoMandanteIds: lineupM.escalacaoIds,
+            escalacaoVisitanteIds: lineupV.escalacaoIds,
+            titularesMandanteIds: lineupM.titularesIds,
+            titularesVisitanteIds: lineupV.titularesIds,
+            bancoMandanteIds: lineupM.bancoIds,
+            bancoVisitanteIds: lineupV.bancoIds,
+            observacoesArbitro: '',
+            encerrada: false,
+            penaltis: [],
+          };
+          nextSumulas = [...prev.sumulas, novaSumula];
+        }
+        return {
+          ...prev,
+          classificacaoImportada: null,
+          jogos: ordenarJogos([...prev.jogos, novoJogo]),
+          sumulas: nextSumulas,
+        };
+      },
+      false,
+      true
+    );
+    if (abrirSumulaLimpa) {
+      setSumulaSyncStatus({ status: 'idle' });
+      setActiveSumulaJogoId(newId);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('aoVivo', newId);
+        window.history.replaceState({}, '', url.toString());
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleDeleteJogo = (jogoId: string) => {
+    if (!isDiretoriaAtiva) return;
+    commitStore(
+      (prev) => ({
+        ...prev,
+        classificacaoImportada: null,
+        jogos: prev.jogos.filter((j) => j.id !== jogoId),
+        sumulas: prev.sumulas.filter((s) => s.jogoId !== jogoId),
+        eventos: prev.eventos.filter((e) => e.jogoId !== jogoId),
+        votosCraque: prev.votosCraque.filter((v) => v.jogoId !== jogoId),
+      }),
+      false,
+      true
+    );
+  };
+
+  const handleReorderJogos = (orderedIdsInRound: string[]) => {
+    if (!isDiretoriaAtiva || orderedIdsInRound.length === 0) return;
+    const orderMap = new Map(orderedIdsInRound.map((id, idx) => [id, idx + 1]));
+    commitStore(
+      (prev) => ({
+        ...prev,
+        jogos: ordenarJogos(
+          prev.jogos.map((j) =>
+            orderMap.has(j.id) ? { ...j, ordem: orderMap.get(j.id)! } : j
+          )
+        ),
+      }),
+      false,
+      true
+    );
   };
 
   const closeSumula = () => {
@@ -2214,6 +2393,18 @@ export default function App() {
 
   const handleAddEvento = (novo: Omit<JogoEvento, 'id' | 'criadoEm'>) => {
     if (!isDiretoriaAtiva) return;
+    const curState = storeRef.current;
+    const jogoRef = curState.jogos.find((j) => j.id === novo.jogoId);
+    if (!jogoRef || jogoRef.timeMandanteId === jogoRef.timeVisitanteId) return;
+    const mandante = curState.times.find((t) => t.id === jogoRef.timeMandanteId);
+    const visitante = curState.times.find((t) => t.id === jogoRef.timeVisitanteId);
+    if (
+      !mandante ||
+      !visitante ||
+      (novo.timeId !== jogoRef.timeMandanteId && novo.timeId !== jogoRef.timeVisitanteId)
+    ) {
+      return;
+    }
     const nowIso = new Date().toISOString();
     const evento: JogoEvento = {
       ...novo,
@@ -2663,9 +2854,12 @@ export default function App() {
 
   const handleUpdateTime = (timeId: string, patch: Partial<TimeCampeonato>) => {
     if (!isDiretoriaAtiva) return;
+    // Bloqueia alteração de ID ou nomeTime de clubes oficiais do Campeonato
+    const { id: _ignoredId, nomeTime: _ignoredNome, ...safePatch } = patch;
+    if (Object.keys(safePatch).length === 0) return;
     commitStore(
       (prev) => {
-        const nextTimes = prev.times.map((t) => (t.id === timeId ? { ...t, ...patch } : t));
+        const nextTimes = prev.times.map((t) => (t.id === timeId ? { ...t, ...safePatch } : t));
         const captainIds = new Set(
           nextTimes.map((t) => t.capitaoAssociadoId).filter((id): id is string => Boolean(id))
         );
@@ -2684,6 +2878,35 @@ export default function App() {
       },
       false,
       true
+    );
+  };
+
+  const handleToggleAusenciaDia = (
+    diaChave: string,
+    associadoId: string,
+    ausente: boolean
+  ) => {
+    if (!isDiretoriaAtiva || !diaChave || !associadoId) return;
+    commitStore(
+      (prev) => {
+        const currentMap = prev.ausenciasDia || {};
+        const currentList = Array.isArray(currentMap[diaChave]) ? currentMap[diaChave] : [];
+        const nextSet = new Set(currentList);
+        if (ausente) {
+          nextSet.add(associadoId);
+        } else {
+          nextSet.delete(associadoId);
+        }
+        return {
+          ...prev,
+          ausenciasDia: {
+            ...currentMap,
+            [diaChave]: Array.from(nextSet),
+          },
+        };
+      },
+      false,
+      false
     );
   };
 
@@ -3589,30 +3812,52 @@ export default function App() {
                     : '⚠️ Suas alterações AINDA NÃO estão publicadas para os outros aparelhos'}
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={publishingGlobalBanner}
-                onClick={async () => {
-                  setPublishingGlobalBanner(true);
-                  try {
-                    await handlePublishClassificacaoOficial();
-                  } finally {
-                    setPublishingGlobalBanner(false);
-                  }
-                }}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white hover:bg-amber-50 disabled:opacity-70 text-red-700 text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow cursor-pointer"
-              >
-                {publishingGlobalBanner ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Cloud className="w-4 h-4" />
-                )}
-                <span>
-                  {publicSyncFeedback.status === 'error'
-                    ? 'Tentar de novo'
-                    : 'Publicar agora para todos'}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={repairingGlobalBanner}
+                  onClick={async () => {
+                    setRepairingGlobalBanner(true);
+                    try {
+                      await handleRepararTudo();
+                    } finally {
+                      setRepairingGlobalBanner(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-70 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow cursor-pointer"
+                >
+                  {repairingGlobalBanner ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Shield className="w-4 h-4" />
+                  )}
+                  <span>{repairingGlobalBanner ? 'Reparando...' : 'Reparar tudo'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={publishingGlobalBanner}
+                  onClick={async () => {
+                    setPublishingGlobalBanner(true);
+                    try {
+                      await handlePublishClassificacaoOficial();
+                    } finally {
+                      setPublishingGlobalBanner(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white hover:bg-amber-50 disabled:opacity-70 text-red-700 text-xs font-extrabold inline-flex items-center justify-center gap-2 shrink-0 shadow cursor-pointer"
+                >
+                  {publishingGlobalBanner ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Cloud className="w-4 h-4" />
+                  )}
+                  <span>
+                    {publicSyncFeedback.status === 'error'
+                      ? 'Tentar de novo'
+                      : 'Publicar agora para todos'}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -3764,6 +4009,7 @@ export default function App() {
                   }}
                   isPublicVisitor={!hasExplicitSession}
                   onOpenLogin={() => setLoginModalOpen(true)}
+                  onRepararTudo={isDiretoriaAtiva ? handleRepararTudo : undefined}
                 />
               )}
 
@@ -3786,6 +4032,7 @@ export default function App() {
                   refreshingServer={refreshingServer}
                   fullStore={store}
                   onApplyCleanedStore={(next) => commitStoreConfirmed(() => next, true)}
+                  onRepararTudo={isDiretoriaAtiva ? handleRepararTudo : undefined}
                   votosSelecaoSyncStatus={votosSelecaoSyncStatus}
                   anulacoesVoto={store.anulacoesVoto || []}
                   campeonato={store.campeonatoAtual}
@@ -3811,6 +4058,8 @@ export default function App() {
                   campeoesHistoricos={store.campeoesHistoricos}
                   eventosPontuacao={store.eventosPontuacao || []}
                   calendarioPresencas={store.calendarioPresencas || []}
+                  ausenciasDia={store.ausenciasDia || {}}
+                  onToggleAusenciaDia={isDiretoriaAtiva ? handleToggleAusenciaDia : undefined}
                   explicacoesDesempate={explicacoesDesempate}
                   onUpdateCampeonato={(patch: Partial<Campeonato>) => {
                     if (!isDiretoriaAtiva) return;
@@ -3923,6 +4172,9 @@ export default function App() {
                       true
                     );
                   }}
+                  onCreateJogo={handleCreateJogo}
+                  onDeleteJogo={handleDeleteJogo}
+                  onReorderJogos={handleReorderJogos}
                   onOpenSumula={openSumula}
                   onUpdateDisciplinaConfig={(patch: Partial<DisciplinaConfig>) => {
                     if (!isDiretoriaAtiva) return;
@@ -4314,6 +4566,7 @@ export default function App() {
                       golsLegacy={store.gols}
                       campeoesHistoricos={store.campeoesHistoricos}
                       calendarioPresencas={store.calendarioPresencas || []}
+                      championshipTimes={store.times}
                       onOpenBabaRapido={isYuri ? (ev) => openBabaRapido(ev) : undefined}
                       onSaveCapasConfig={(next: CapasConfig) => {
                         if (!isYuri) return;
@@ -4540,12 +4793,8 @@ export default function App() {
           operadorId={loggedAssociado?.id}
           campeonato={store.campeonatoAtual}
           jogo={activeSumulaJogo}
-          mandante={
-            store.times.find((t) => t.id === activeSumulaJogo.timeMandanteId) || store.times[0]
-          }
-          visitante={
-            store.times.find((t) => t.id === activeSumulaJogo.timeVisitanteId) || store.times[1]
-          }
+          mandante={store.times.find((t) => t.id === activeSumulaJogo.timeMandanteId)}
+          visitante={store.times.find((t) => t.id === activeSumulaJogo.timeVisitanteId)}
           sumula={
             store.sumulas.find((s) => s.jogoId === activeSumulaJogo.id) || {
               jogoId: activeSumulaJogo.id,
@@ -4564,6 +4813,13 @@ export default function App() {
           }
           eventosJogo={store.eventos.filter((e) => e.jogoId === activeSumulaJogo.id)}
           associados={store.associados}
+          elencoJogadores={store.elencoJogadores}
+          allTimes={store.times}
+          allJogos={store.jogos}
+          allSumulas={store.sumulas}
+          allEventos={store.eventos}
+          ausenciasDia={store.ausenciasDia || {}}
+          onToggleAusenciaDia={isDiretoriaAtiva ? handleToggleAusenciaDia : undefined}
           suspensosIds={suspensosIds}
           votosJogo={store.votosCraque.filter((v) => v.jogoId === activeSumulaJogo.id)}
           onSaveSumula={handleSaveSumula}
@@ -4582,6 +4838,7 @@ export default function App() {
           onOpenLogin={!hasExplicitSession ? () => setLoginModalOpen(true) : undefined}
           syncStatus={sumulaSyncStatus}
           onRetrySync={handlePublishClassificacaoOficial}
+          onRepararTudo={isDiretoriaAtiva ? handleRepararTudo : undefined}
         />
       )}
 
@@ -4737,6 +4994,7 @@ export default function App() {
         isDirecao={isDiretoriaAtiva}
         publicStoreForRepair={store}
         onApplyRepairedStore={(next) => commitStoreConfirmed(() => next, true)}
+        onRepararTudo={isDiretoriaAtiva ? handleRepararTudo : undefined}
       />
 
       <ImportarCopaFacilModal

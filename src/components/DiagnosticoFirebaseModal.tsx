@@ -32,6 +32,7 @@ import {
   diagnosticarElencos,
   downloadStoreBackupJson,
   formatTimeHHMM,
+  FullRepairExecutionResult,
   repararElencosState,
   RosterDiagnosisReport,
   RosterRepairResult,
@@ -43,6 +44,10 @@ interface DiagnosticoFirebaseModalProps {
   isDirecao: boolean;
   publicStoreForRepair?: ClubStoreState;
   onApplyRepairedStore?: (next: ClubStoreState) => Promise<PublicPublishResult>;
+  onRepararTudo?: () => Promise<{
+    repair: FullRepairExecutionResult;
+    publishRes: PublicPublishResult;
+  } | null>;
 }
 
 const UPDATED_VOTING_RULES_SNIPPET = `rules_version = '2';
@@ -102,6 +107,7 @@ export function DiagnosticoFirebaseModal({
   isDirecao,
   publicStoreForRepair,
   onApplyRepairedStore,
+  onRepararTudo,
 }: DiagnosticoFirebaseModalProps) {
   const [loading, setLoading] = useState(false);
   const [overview, setOverview] = useState<DiagnosticoOverview | null>(null);
@@ -117,6 +123,11 @@ export function DiagnosticoFirebaseModal({
   const [rosterRepair, setRosterRepair] = useState<RosterRepairResult | null>(null);
   const [repairingRoster, setRepairingRoster] = useState(false);
   const [rosterPublishMsg, setRosterPublishMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [runningFullRepair, setRunningFullRepair] = useState(false);
+  const [fullRepairReport, setFullRepairReport] = useState<{
+    repair: FullRepairExecutionResult;
+    publishRes: PublicPublishResult;
+  } | null>(null);
 
   const loadDiagnostics = async () => {
     setLoading(true);
@@ -136,6 +147,7 @@ export function DiagnosticoFirebaseModal({
       setRosterDiag(null);
       setRosterRepair(null);
       setRosterPublishMsg(null);
+      setFullRepairReport(null);
       void loadDiagnostics();
     }
   }, [open, isDirecao]);
@@ -523,9 +535,28 @@ export function DiagnosticoFirebaseModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Shield className="w-4 h-4 text-amber-500" />
-                  <span>Diagnóstico e Reparo de Elencos (timeId)</span>
+                  <span>Diagnóstico e Reparo de Times, Jogos e Elencos</span>
                 </h4>
                 <div className="flex flex-wrap gap-2">
+                  {onRepararTudo && (
+                    <button
+                      type="button"
+                      disabled={runningFullRepair}
+                      onClick={async () => {
+                        setRunningFullRepair(true);
+                        try {
+                          const res = await onRepararTudo();
+                          if (res) setFullRepairReport(res);
+                        } finally {
+                          setRunningFullRepair(false);
+                        }
+                      }}
+                      className="min-h-[34px] px-3.5 py-1 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${runningFullRepair ? 'animate-spin' : ''}`} />
+                      <span>{runningFullRepair ? 'Reparando tudo...' : 'Reparar tudo'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -556,6 +587,52 @@ export function DiagnosticoFirebaseModal({
                   </button>
                 </div>
               </div>
+
+              {fullRepairReport && (
+                <div
+                  className={`p-3.5 rounded-xl border space-y-2.5 text-xs ${
+                    fullRepairReport.publishRes.ok
+                      ? 'bg-[#A3E635]/12 border-[#A3E635]/50 text-emerald-950 dark:text-emerald-100'
+                      : 'bg-red-500/12 border-red-500/45 text-red-700 dark:text-red-200'
+                  }`}
+                >
+                  <p className="font-extrabold">
+                    {fullRepairReport.publishRes.ok
+                      ? '✅ Backup JSON baixado, reparo completo aplicado e publicado no Firestore!'
+                      : `⚠️ Backup JSON baixado e reparo aplicado localmente, mas publicação falhou: ${fullRepairReport.publishRes.message}`}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
+                    <div className="p-2.5 rounded-lg bg-white/80 dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 space-y-1">
+                      <span className="font-bold block text-slate-500 dark:text-slate-400">ANTES</span>
+                      <div>Times: <strong>{fullRepairReport.repair.before.timesCount}</strong></div>
+                      <div>Jogos: <strong>{fullRepairReport.repair.before.jogosCount}</strong></div>
+                      <div>Atletas com time: <strong>{fullRepairReport.repair.before.jogadoresValidosCount}</strong></div>
+                      <div>Súmulas: <strong>{fullRepairReport.repair.before.sumulasCount}</strong> · Eventos: <strong>{fullRepairReport.repair.before.eventosCount}</strong></div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white/80 dark:bg-[#0C2422] border border-[#A3E635]/40 space-y-1">
+                      <span className="font-bold block text-[#65A30D] dark:text-[#A3E635]">DEPOIS</span>
+                      <div>Times: <strong>{fullRepairReport.repair.after.timesCount}</strong></div>
+                      <div>Jogos: <strong>{fullRepairReport.repair.after.jogosCount}</strong></div>
+                      <div>Atletas com time: <strong>{fullRepairReport.repair.after.jogadoresValidosCount}</strong></div>
+                      <div>Súmulas: <strong>{fullRepairReport.repair.after.sumulasCount}</strong> · Eventos: <strong>{fullRepairReport.repair.after.eventosCount}</strong></div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
+                    {fullRepairReport.repair.after.jogadoresPorTime.map((tp) => {
+                      const prevCount =
+                        fullRepairReport.repair.before.jogadoresPorTime.find((b) => b.timeId === tp.timeId)?.count ?? 0;
+                      return (
+                        <span
+                          key={tp.timeId}
+                          className="px-2 py-0.5 rounded bg-white/80 dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50"
+                        >
+                          {tp.nomeTime}: {prevCount} → <strong>{tp.count}</strong>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {rosterDiag && (
                 <div className="space-y-2.5">

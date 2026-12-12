@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   CalendarClock,
   CheckCircle2,
   Clock,
@@ -18,6 +19,8 @@ import {
   Star,
   Trash2,
   Undo2,
+  UserMinus,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -25,6 +28,7 @@ import {
   AcaoHistoricoSumula,
   Associado,
   Campeonato,
+  ElencoJogador,
   Jogo,
   JogoEvento,
   NivelAcesso,
@@ -36,10 +40,22 @@ import {
   TipoEventoJogo,
   VotoCraque,
 } from '../types/club';
-import { calcularPlacarPorEventos, gerarImagemSumulaPNG } from '../utils/tournamentEngine';
+import {
+  buildInitialLineupForSumula,
+  calcularAlertaFinalDia15Min,
+  calcularMinutagemAcumuladaDia,
+  calcularPlacarPorEventos,
+  formatDurationMMSS,
+  gerarImagemSumulaPNG,
+  getDiaChaveJogo,
+  getRosterPlayersForTeam,
+  META_MINUTAGEM_DIA_SEGUNDOS,
+} from '../utils/tournamentEngine';
 import { buildTextoSumulaWhatsApp } from '../utils/whatsappShare';
 import { CraqueVotacaoModal } from './CraqueVotacaoModal';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
+import { FullRepairExecutionResult } from '../utils/rosterRepair';
+import { PublicPublishResult } from '../services/firestoreSync';
 
 interface SumulaModalProps {
   open: boolean;
@@ -49,11 +65,18 @@ interface SumulaModalProps {
   operadorId?: string;
   campeonato: Campeonato;
   jogo: Jogo;
-  mandante: TimeCampeonato;
-  visitante: TimeCampeonato;
+  mandante?: TimeCampeonato;
+  visitante?: TimeCampeonato;
   sumula: SumulaJogo;
   eventosJogo: JogoEvento[];
   associados: Associado[];
+  elencoJogadores?: ElencoJogador[];
+  allTimes?: TimeCampeonato[];
+  allJogos?: Jogo[];
+  allSumulas?: SumulaJogo[];
+  allEventos?: JogoEvento[];
+  ausenciasDia?: Record<string, string[]>;
+  onToggleAusenciaDia?: (diaChave: string, associadoId: string, ausente: boolean) => void;
   suspensosIds: Set<string>;
   votosJogo: VotoCraque[];
   onSaveSumula: (sumula: SumulaJogo) => void;
@@ -95,6 +118,10 @@ interface SumulaModalProps {
     errorMessage?: string;
   };
   onRetrySync?: () => Promise<unknown> | void;
+  onRepararTudo?: () => Promise<{
+    repair: FullRepairExecutionResult;
+    publishRes: PublicPublishResult;
+  } | null>;
 }
 
 const EVENTO_META: Record<
@@ -158,6 +185,13 @@ export function SumulaModal({
   sumula,
   eventosJogo,
   associados,
+  elencoJogadores = [],
+  allTimes,
+  allJogos,
+  allSumulas,
+  allEventos,
+  ausenciasDia = {},
+  onToggleAusenciaDia,
   suspensosIds,
   votosJogo,
   onSaveSumula,
@@ -176,6 +210,7 @@ export function SumulaModal({
   onOpenLogin,
   syncStatus,
   onRetrySync,
+  onRepararTudo,
 }: SumulaModalProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeSheet, setActiveSheet] = useState<
@@ -191,7 +226,7 @@ export function SumulaModal({
   const [penaltiMode, setPenaltiMode] = useState<'penalti_marcado' | 'penalti_perdido'>(
     'penalti_marcado'
   );
-  const [selectedTeamId, setSelectedTeamId] = useState<string>(mandante.id);
+  const [selectedTeamId, setSelectedTeamId] = useState<string>(mandante?.id || '');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
   const [assistenciaId, setAssistenciaId] = useState<string>('');
   const [jogadorSaiId, setJogadorSaiId] = useState<string>('');
@@ -200,6 +235,14 @@ export function SumulaModal({
   const [planBSearch, setPlanBSearch] = useState<string>('');
   const [craqueOpen, setCraqueOpen] = useState(false);
   const [shareMsg, setShareMsg] = useState<string>('');
+  const [repairingSumula, setRepairingSumula] = useState(false);
+  const [sumulaRepairMsg, setSumulaRepairMsg] = useState<string | null>(null);
+
+  // Controle de minutagem diária (meta 15m) + Substituição rápida (1-2 cliques)
+  const [minutagemSideTab, setMinutagemSideTab] = useState<'mandante' | 'visitante'>('mandante');
+  const [quickSubOutId, setQuickSubOutId] = useState<string | null>(null);
+  const [quickSubInId, setQuickSubInId] = useState<string | null>(null);
+  const [quickSubMsg, setQuickSubMsg] = useState<string | null>(null);
 
   // Campos locais editáveis da súmula e snapshot inicial para "Sair sem gravar"
   const [arbitroDraft, setArbitroDraft] = useState(sumula.arbitro);
@@ -227,6 +270,10 @@ export function SumulaModal({
           ...sumula,
           escalacaoMandanteIds: [...sumula.escalacaoMandanteIds],
           escalacaoVisitanteIds: [...sumula.escalacaoVisitanteIds],
+          titularesMandanteIds: sumula.titularesMandanteIds ? [...sumula.titularesMandanteIds] : undefined,
+          titularesVisitanteIds: sumula.titularesVisitanteIds ? [...sumula.titularesVisitanteIds] : undefined,
+          bancoMandanteIds: sumula.bancoMandanteIds ? [...sumula.bancoMandanteIds] : undefined,
+          bancoVisitanteIds: sumula.bancoVisitanteIds ? [...sumula.bancoVisitanteIds] : undefined,
           penaltis: sumula.penaltis ? [...sumula.penaltis] : undefined,
           historico: sumula.historico ? [...sumula.historico] : undefined,
         },
@@ -242,6 +289,9 @@ export function SumulaModal({
       setIsDirty(false);
       setActiveSheet('none');
       setCancelStep('choose');
+      setQuickSubOutId(null);
+      setQuickSubInId(null);
+      setQuickSubMsg(null);
     }
   }, [open, jogo.id]);
 
@@ -261,7 +311,10 @@ export function SumulaModal({
     isDirty,
   ]);
 
-  const isReadOnly = nivelAcesso !== 'direcao' || sumula.encerrada;
+  const hasInvalidTeams = !mandante || !visitante || mandante.id === visitante.id;
+  const mandanteDisplayName = mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`;
+  const visitanteDisplayName = visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`;
+  const isReadOnly = nivelAcesso !== 'direcao' || sumula.encerrada || hasInvalidTeams;
   const isRunning = sumula.cronometroIniciadoEm !== null && !sumula.encerrada;
   const undoStartRemainingSec = useMemo(() => {
     if (
@@ -310,13 +363,174 @@ export function SumulaModal({
   const assocMap = useMemo(() => new Map(associados.map((a) => [a.id, a])), [associados]);
 
   const mandanteRoster = useMemo(
-    () => associados.filter((a) => a.timeId === mandante.id),
-    [associados, mandante.id]
+    () =>
+      mandante?.id
+        ? getRosterPlayersForTeam(mandante.id, associados, elencoJogadores)
+        : [],
+    [associados, elencoJogadores, mandante?.id]
   );
   const visitanteRoster = useMemo(
-    () => associados.filter((a) => a.timeId === visitante.id),
-    [associados, visitante.id]
+    () =>
+      visitante?.id
+        ? getRosterPlayersForTeam(visitante.id, associados, elencoJogadores)
+        : [],
+    [associados, elencoJogadores, visitante?.id]
   );
+
+  const diaChaveAtual = useMemo(() => getDiaChaveJogo(jogo), [jogo]);
+
+  const effectiveSumulaForMinutes = useMemo<SumulaJogo>(() => {
+    const autoM = buildInitialLineupForSumula(
+      mandanteRoster,
+      sumula.escalacaoMandanteIds.length > 0 ? sumula.escalacaoMandanteIds : undefined
+    );
+    const autoV = buildInitialLineupForSumula(
+      visitanteRoster,
+      sumula.escalacaoVisitanteIds.length > 0 ? sumula.escalacaoVisitanteIds : undefined
+    );
+    const hasTitM = Array.isArray(sumula.titularesMandanteIds) && sumula.titularesMandanteIds.length > 0;
+    const hasTitV = Array.isArray(sumula.titularesVisitanteIds) && sumula.titularesVisitanteIds.length > 0;
+    return {
+      ...sumula,
+      titularesMandanteIds: hasTitM ? sumula.titularesMandanteIds : autoM.titularesIds,
+      bancoMandanteIds:
+        Array.isArray(sumula.bancoMandanteIds) && hasTitM
+          ? sumula.bancoMandanteIds
+          : autoM.bancoIds,
+      titularesVisitanteIds: hasTitV ? sumula.titularesVisitanteIds : autoV.titularesIds,
+      bancoVisitanteIds:
+        Array.isArray(sumula.bancoVisitanteIds) && hasTitV
+          ? sumula.bancoVisitanteIds
+          : autoV.bancoIds,
+    };
+  }, [sumula, mandanteRoster, visitanteRoster]);
+
+  const ausentesDiaIds = useMemo(
+    () => ausenciasDia[diaChaveAtual] || [],
+    [ausenciasDia, diaChaveAtual]
+  );
+  const ausentesDiaSet = useMemo(() => new Set(ausentesDiaIds), [ausentesDiaIds]);
+
+  const dailyMinutesMandante = useMemo(() => {
+    if (!mandante?.id) return null;
+    const jogosBase = allJogos && allJogos.length > 0 ? allJogos : [jogo];
+    const sumulasBase = (allSumulas && allSumulas.length > 0 ? allSumulas : [sumula]).filter(
+      (s) => s.jogoId !== jogo.id
+    );
+    const eventosBase = (allEventos && allEventos.length > 0 ? allEventos : eventosJogo).filter(
+      (e) => e.jogoId !== jogo.id
+    );
+    return calcularMinutagemAcumuladaDia({
+      timeId: mandante.id,
+      diaChave: diaChaveAtual,
+      jogos: jogosBase.some((j) => j.id === jogo.id)
+        ? jogosBase.map((j) => (j.id === jogo.id ? jogo : j))
+        : [...jogosBase, jogo],
+      sumulas: [...sumulasBase, effectiveSumulaForMinutes],
+      eventos: [...eventosBase, ...eventosJogo],
+      associados,
+      elencoJogadores,
+      ausentesDiaIds,
+      jogoAtualId: jogo.id,
+      nowMs,
+    });
+  }, [
+    mandante?.id,
+    diaChaveAtual,
+    allJogos,
+    allSumulas,
+    allEventos,
+    jogo,
+    effectiveSumulaForMinutes,
+    sumula,
+    eventosJogo,
+    associados,
+    elencoJogadores,
+    ausentesDiaIds,
+    nowMs,
+  ]);
+
+  const dailyMinutesVisitante = useMemo(() => {
+    if (!visitante?.id) return null;
+    const jogosBase = allJogos && allJogos.length > 0 ? allJogos : [jogo];
+    const sumulasBase = (allSumulas && allSumulas.length > 0 ? allSumulas : [sumula]).filter(
+      (s) => s.jogoId !== jogo.id
+    );
+    const eventosBase = (allEventos && allEventos.length > 0 ? allEventos : eventosJogo).filter(
+      (e) => e.jogoId !== jogo.id
+    );
+    return calcularMinutagemAcumuladaDia({
+      timeId: visitante.id,
+      diaChave: diaChaveAtual,
+      jogos: jogosBase.some((j) => j.id === jogo.id)
+        ? jogosBase.map((j) => (j.id === jogo.id ? jogo : j))
+        : [...jogosBase, jogo],
+      sumulas: [...sumulasBase, effectiveSumulaForMinutes],
+      eventos: [...eventosBase, ...eventosJogo],
+      associados,
+      elencoJogadores,
+      ausentesDiaIds,
+      jogoAtualId: jogo.id,
+      nowMs,
+    });
+  }, [
+    visitante?.id,
+    diaChaveAtual,
+    allJogos,
+    allSumulas,
+    allEventos,
+    jogo,
+    effectiveSumulaForMinutes,
+    sumula,
+    eventosJogo,
+    associados,
+    elencoJogadores,
+    ausentesDiaIds,
+    nowMs,
+  ]);
+
+  const alertaFinalDia = useMemo(() => {
+    const timesBase =
+      allTimes && allTimes.length > 0
+        ? allTimes
+        : [mandante, visitante].filter((t): t is TimeCampeonato => Boolean(t));
+    const jogosBase = allJogos && allJogos.length > 0 ? allJogos : [jogo];
+    const sumulasBase = (allSumulas && allSumulas.length > 0 ? allSumulas : [sumula]).filter(
+      (s) => s.jogoId !== jogo.id
+    );
+    const eventosBase = (allEventos && allEventos.length > 0 ? allEventos : eventosJogo).filter(
+      (e) => e.jogoId !== jogo.id
+    );
+    return calcularAlertaFinalDia15Min({
+      diaChave: diaChaveAtual,
+      times: timesBase,
+      jogos: jogosBase.some((j) => j.id === jogo.id)
+        ? jogosBase.map((j) => (j.id === jogo.id ? jogo : j))
+        : [...jogosBase, jogo],
+      sumulas: [...sumulasBase, effectiveSumulaForMinutes],
+      eventos: [...eventosBase, ...eventosJogo],
+      associados,
+      elencoJogadores,
+      ausentesDiaIds,
+      nowMs,
+    });
+  }, [
+    diaChaveAtual,
+    allTimes,
+    mandante,
+    visitante,
+    allJogos,
+    allSumulas,
+    allEventos,
+    jogo,
+    effectiveSumulaForMinutes,
+    sumula,
+    eventosJogo,
+    associados,
+    elencoJogadores,
+    ausentesDiaIds,
+    nowMs,
+  ]);
 
   const expelledIds = useMemo(() => {
     const set = new Set<string>();
@@ -335,17 +549,23 @@ export function SumulaModal({
   }, [eventosJogo]);
 
   const orderedEvents = useMemo(
-    () => [...eventosJogo].sort((a, b) => b.minuto - a.minuto || b.criadoEm.localeCompare(a.criadoEm)),
+    () =>
+      [...eventosJogo].sort(
+        (a, b) =>
+          (b.segundo ?? b.minuto * 60) - (a.segundo ?? a.minuto * 60) ||
+          b.minuto - a.minuto ||
+          b.criadoEm.localeCompare(a.criadoEm)
+      ),
     [eventosJogo]
   );
 
   const penaltisMandante = useMemo(
-    () => (sumula.penaltis ?? []).filter((p) => p.timeId === mandante.id),
-    [sumula.penaltis, mandante.id]
+    () => (mandante?.id ? (sumula.penaltis ?? []).filter((p) => p.timeId === mandante.id) : []),
+    [sumula.penaltis, mandante?.id]
   );
   const penaltisVisitante = useMemo(
-    () => (sumula.penaltis ?? []).filter((p) => p.timeId === visitante.id),
-    [sumula.penaltis, visitante.id]
+    () => (visitante?.id ? (sumula.penaltis ?? []).filter((p) => p.timeId === visitante.id) : []),
+    [sumula.penaltis, visitante?.id]
   );
 
   const isFinalTied = jogo.fase === 'final' && placar.mandante === placar.visitante;
@@ -368,14 +588,46 @@ export function SumulaModal({
     return [...(base ?? []), entry].slice(-60);
   };
 
-  const buildDraftSumula = (overrides?: Partial<SumulaJogo>): SumulaJogo => ({
-    ...sumula,
-    arbitro: arbitroDraft,
-    local: localDraft,
-    duracaoTempoMin: duracaoDraft,
-    observacoesArbitro: obsDraft,
-    ...overrides,
-  });
+  const buildDraftSumula = (overrides?: Partial<SumulaJogo>): SumulaJogo => {
+    const titM =
+      overrides?.titularesMandanteIds ??
+      effectiveSumulaForMinutes.titularesMandanteIds ??
+      [];
+    const banM =
+      overrides?.bancoMandanteIds ??
+      effectiveSumulaForMinutes.bancoMandanteIds ??
+      [];
+    const titV =
+      overrides?.titularesVisitanteIds ??
+      effectiveSumulaForMinutes.titularesVisitanteIds ??
+      [];
+    const banV =
+      overrides?.bancoVisitanteIds ??
+      effectiveSumulaForMinutes.bancoVisitanteIds ??
+      [];
+    return {
+      ...sumula,
+      arbitro: arbitroDraft,
+      local: localDraft,
+      duracaoTempoMin: duracaoDraft,
+      observacoesArbitro: obsDraft,
+      titularesMandanteIds: titM,
+      bancoMandanteIds: banM,
+      titularesVisitanteIds: titV,
+      bancoVisitanteIds: banV,
+      escalacaoMandanteIds:
+        overrides?.escalacaoMandanteIds ??
+        (sumula.escalacaoMandanteIds.length > 0
+          ? sumula.escalacaoMandanteIds
+          : [...titM, ...banM]),
+      escalacaoVisitanteIds:
+        overrides?.escalacaoVisitanteIds ??
+        (sumula.escalacaoVisitanteIds.length > 0
+          ? sumula.escalacaoVisitanteIds
+          : [...titV, ...banV]),
+      ...overrides,
+    };
+  };
 
   const handleTimerStart = () => {
     if (isReadOnly) return;
@@ -609,7 +861,7 @@ export function SumulaModal({
   })();
 
   const openEventSheet = (tipo: TipoEventoJogo) => {
-    if (isReadOnly) return;
+    if (isReadOnly || hasInvalidTeams || !mandante || !visitante) return;
     setAlertaRegra('');
     setEventoTipoPicker(tipo);
     setSelectedTeamId(mandante.id);
@@ -621,6 +873,14 @@ export function SumulaModal({
   };
 
   const handleConfirmEvent = () => {
+    if (hasInvalidTeams || !mandante || !visitante) {
+      setAlertaRegra('Times inválidos ou não encontrados neste confronto. Execute "Reparar tudo".');
+      return;
+    }
+    if (!selectedTeamId || (selectedTeamId !== mandante.id && selectedTeamId !== visitante.id)) {
+      setAlertaRegra('Selecione um time válido deste confronto.');
+      return;
+    }
     if (!selectedPlayerId) {
       setAlertaRegra('Selecione o atleta para registrar o lance.');
       return;
@@ -639,11 +899,13 @@ export function SumulaModal({
     const periodoEv: PeriodoEvento =
       sumula.periodoAtual === '2T' ? '2T' : '1T';
     const min = Math.max(0, Number(minutoCustom) || currentMinute);
+    const segundoEv = min === currentMinute ? elapsedSeconds : min * 60;
 
     setIsDirty(true);
     onAddEvento({
       jogoId: jogo.id,
       minuto: min,
+      segundo: segundoEv,
       periodo: periodoEv,
       tipo: effectiveTipo,
       timeId: selectedTeamId,
@@ -660,6 +922,7 @@ export function SumulaModal({
       onAddEvento({
         jogoId: jogo.id,
         minuto: min,
+        segundo: segundoEv,
         periodo: periodoEv,
         tipo: 'vermelho',
         timeId: selectedTeamId,
@@ -669,6 +932,29 @@ export function SumulaModal({
     }
 
     setActiveSheet('none');
+  };
+
+  const executeQuickSub = (timeId: string, entersId: string, exitsId: string) => {
+    if (isReadOnly || hasInvalidTeams || !entersId || !exitsId || entersId === exitsId) return;
+    if (expelledIds.has(entersId) || expelledIds.has(exitsId)) return;
+    const periodoEv: PeriodoEvento = sumula.periodoAtual === '2T' ? '2T' : '1T';
+    setIsDirty(true);
+    onAddEvento({
+      jogoId: jogo.id,
+      minuto: currentMinute,
+      segundo: elapsedSeconds,
+      periodo: periodoEv,
+      tipo: 'substituicao',
+      timeId,
+      associadoId: entersId,
+      jogadorSaiId: exitsId,
+    });
+    const outName = assocMap.get(exitsId)?.apelido || assocMap.get(exitsId)?.nome || 'Atleta';
+    const inName = assocMap.get(entersId)?.apelido || assocMap.get(entersId)?.nome || 'Atleta';
+    setQuickSubOutId(null);
+    setQuickSubInId(null);
+    setQuickSubMsg(`Substituição (${formattedClock}): saiu ${outName} → entrou ${inName}`);
+    setTimeout(() => setQuickSubMsg(null), 4000);
   };
 
   const handleAddPenalti = (timeId: string, convertido: boolean) => {
@@ -742,7 +1028,7 @@ export function SumulaModal({
   };
 
   const baseTeamPlayersForSheet = (
-    selectedTeamId === mandante.id ? mandanteRoster : visitanteRoster
+    mandante && selectedTeamId === mandante.id ? mandanteRoster : visitanteRoster
   )
     .slice()
     .sort((a, b) => (a.numeroCamisa ?? 99) - (b.numeroCamisa ?? 99));
@@ -770,25 +1056,59 @@ export function SumulaModal({
     ? fallbackActivePlayers
     : baseTeamPlayersForSheet;
 
-  const toggleLineupPlayer = (side: 'mandante' | 'visitante', playerId: string) => {
+  const setLineupPlayerRole = (
+    side: 'mandante' | 'visitante',
+    playerId: string,
+    role: 'titular' | 'banco' | 'fora'
+  ) => {
     if (isReadOnly) return;
     setIsDirty(true);
     if (side === 'mandante') {
-      const has = sumula.escalacaoMandanteIds.includes(playerId);
+      const curTit = (effectiveSumulaForMinutes.titularesMandanteIds || []).filter((id) => id !== playerId);
+      const curBan = (effectiveSumulaForMinutes.bancoMandanteIds || []).filter((id) => id !== playerId);
+      const nextTit = role === 'titular' ? [...curTit, playerId] : curTit;
+      const nextBan = role === 'banco' ? [...curBan, playerId] : curBan;
       onSaveSumula(
         buildDraftSumula({
-          escalacaoMandanteIds: has
-            ? sumula.escalacaoMandanteIds.filter((id) => id !== playerId)
-            : [...sumula.escalacaoMandanteIds, playerId],
+          titularesMandanteIds: nextTit,
+          bancoMandanteIds: nextBan,
+          escalacaoMandanteIds: [...nextTit, ...nextBan],
         })
       );
     } else {
-      const has = sumula.escalacaoVisitanteIds.includes(playerId);
+      const curTit = (effectiveSumulaForMinutes.titularesVisitanteIds || []).filter((id) => id !== playerId);
+      const curBan = (effectiveSumulaForMinutes.bancoVisitanteIds || []).filter((id) => id !== playerId);
+      const nextTit = role === 'titular' ? [...curTit, playerId] : curTit;
+      const nextBan = role === 'banco' ? [...curBan, playerId] : curBan;
       onSaveSumula(
         buildDraftSumula({
-          escalacaoVisitanteIds: has
-            ? sumula.escalacaoVisitanteIds.filter((id) => id !== playerId)
-            : [...sumula.escalacaoVisitanteIds, playerId],
+          titularesVisitanteIds: nextTit,
+          bancoVisitanteIds: nextBan,
+          escalacaoVisitanteIds: [...nextTit, ...nextBan],
+        })
+      );
+    }
+  };
+
+  const handleAutoPullLineup = (side: 'mandante' | 'visitante') => {
+    if (isReadOnly) return;
+    setIsDirty(true);
+    const roster = side === 'mandante' ? mandanteRoster : visitanteRoster;
+    const auto = buildInitialLineupForSumula(roster);
+    if (side === 'mandante') {
+      onSaveSumula(
+        buildDraftSumula({
+          titularesMandanteIds: auto.titularesIds,
+          bancoMandanteIds: auto.bancoIds,
+          escalacaoMandanteIds: auto.escalacaoIds,
+        })
+      );
+    } else {
+      onSaveSumula(
+        buildDraftSumula({
+          titularesVisitanteIds: auto.titularesIds,
+          bancoVisitanteIds: auto.bancoIds,
+          escalacaoVisitanteIds: auto.escalacaoIds,
         })
       );
     }
@@ -893,10 +1213,10 @@ export function SumulaModal({
             <div className="flex flex-col items-center sm:items-end text-center sm:text-right min-w-0">
               <span
                 className="w-4 h-4 rounded-full mb-1 border border-white/30"
-                style={{ backgroundColor: mandante.corPrimaria }}
+                style={{ backgroundColor: mandante?.corPrimaria || '#EF4444' }}
               />
               <span className="font-display text-sm sm:text-lg font-bold text-white leading-tight truncate max-w-full">
-                {mandante.nomeTime}
+                {mandanteDisplayName}
               </span>
             </div>
 
@@ -929,16 +1249,16 @@ export function SumulaModal({
             <div className="flex flex-col items-center sm:items-start text-center sm:text-left min-w-0">
               <span
                 className="w-4 h-4 rounded-full mb-1 border border-white/30"
-                style={{ backgroundColor: visitante.corPrimaria }}
+                style={{ backgroundColor: visitante?.corPrimaria || '#EF4444' }}
               />
               <span className="font-display text-sm sm:text-lg font-bold text-white leading-tight truncate max-w-full">
-                {visitante.nomeTime}
+                {visitanteDisplayName}
               </span>
             </div>
           </div>
 
-          {/* Controles do Cronômetro (apenas Direção) */}
-          {nivelAcesso === 'direcao' && (
+          {/* Controles do Cronômetro (apenas Direção, bloqueado se times inválidos) */}
+          {nivelAcesso === 'direcao' && !hasInvalidTeams && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               {!sumula.encerrada ? (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1055,7 +1375,58 @@ export function SumulaModal({
       {/* Conteúdo Principal da Súmula */}
       <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-5">
         <div className="max-w-4xl mx-auto space-y-5 pb-6">
-          {isReadOnly && (
+          {hasInvalidTeams && (
+            <div className="p-4 rounded-2xl bg-red-600/20 border border-red-500/70 space-y-2.5 text-xs text-red-100">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-red-300 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-extrabold text-sm text-white">
+                    {!mandante
+                      ? `Time não encontrado (${jogo.timeMandanteId})`
+                      : !visitante
+                      ? `Time não encontrado (${jogo.timeVisitanteId})`
+                      : `Confronto inválido: mesmo time nos dois lados (${mandante.nomeTime})`}
+                  </p>
+                  <p>
+                    Lançamento de lances, cronômetro e finalização foram bloqueados automaticamente para evitar gravação em time errado.
+                  </p>
+                </div>
+              </div>
+              {nivelAcesso === 'direcao' && onRepararTudo && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={repairingSumula}
+                    onClick={async () => {
+                      setRepairingSumula(true);
+                      setSumulaRepairMsg(null);
+                      try {
+                        const res = await onRepararTudo();
+                        if (res) {
+                          setSumulaRepairMsg(
+                            res.publishRes.ok
+                              ? `✅ Reparo concluído (${res.repair.after.timesCount} times, ${res.repair.after.jogosCount} jogos, ${res.repair.after.jogadoresValidosCount} atletas).`
+                              : `⚠️ Reparo local aplicado, falha ao publicar: ${res.publishRes.message}`
+                          );
+                        }
+                      } finally {
+                        setRepairingSumula(false);
+                      }
+                    }}
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl bg-white hover:bg-amber-50 disabled:opacity-60 text-red-700 font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${repairingSumula ? 'animate-spin' : ''}`} />
+                    <span>{repairingSumula ? 'Reparando tudo...' : 'Reparar tudo'}</span>
+                  </button>
+                  {sumulaRepairMsg && (
+                    <span className="font-bold text-[#A3E635]">{sumulaRepairMsg}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isReadOnly && !hasInvalidTeams && (
             <div className="px-3.5 py-2.5 rounded-2xl bg-[#0C2422] border border-emerald-900/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
               <div className="flex items-center gap-2">
                 <Eye className="w-4 h-4 text-[#A3E635] shrink-0" />
@@ -1182,6 +1553,427 @@ export function SumulaModal({
             </section>
           )}
 
+          {/* Controle de Minutagem Acumulada no Dia (Meta 15:00) & Substituição Rápida */}
+          {!hasInvalidTeams && mandante && visitante && (
+            <section className="bg-[#0C2422] border border-emerald-900/70 rounded-2xl p-4 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-[#A3E635]" />
+                    <span>Minutagem no Dia · Meta Mínima 15:00</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Soma o tempo em campo nos jogos do dia ({diaChaveAtual}) com atualização em tempo real.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 bg-[#071716] p-1 rounded-xl border border-emerald-900/60">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMinutagemSideTab('mandante');
+                      setQuickSubOutId(null);
+                      setQuickSubInId(null);
+                    }}
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      minutagemSideTab === 'mandante'
+                        ? 'bg-[#A3E635] text-[#071716]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {mandante.nomeTime}{' '}
+                    {dailyMinutesMandante
+                      ? `(${dailyMinutesMandante.filter((x) => x.meta15Cumprida).length}/${dailyMinutesMandante.filter((x) => !x.ausenteNoDia).length})`
+                      : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMinutagemSideTab('visitante');
+                      setQuickSubOutId(null);
+                      setQuickSubInId(null);
+                    }}
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      minutagemSideTab === 'visitante'
+                        ? 'bg-[#A3E635] text-[#071716]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {visitante.nomeTime}{' '}
+                    {dailyMinutesVisitante
+                      ? `(${dailyMinutesVisitante.filter((x) => x.meta15Cumprida).length}/${dailyMinutesVisitante.filter((x) => !x.ausenteNoDia).length})`
+                      : ''}
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const activeMinutagem =
+                  minutagemSideTab === 'mandante' ? dailyMinutesMandante : dailyMinutesVisitante;
+                const activeTeam = minutagemSideTab === 'mandante' ? mandante : visitante;
+                if (!activeMinutagem) return null;
+                const jogosNoDiaCount = activeMinutagem[0]?.jogosNoDiaCount ?? 1;
+                const presentesCount = activeMinutagem.filter((x) => !x.ausenteNoDia).length;
+                const ausentesCount = activeMinutagem.filter((x) => x.ausenteNoDia).length;
+                const metaCumpridaCount = activeMinutagem.filter((x) => x.meta15Cumprida).length;
+                const emAlertaBancoCount = activeMinutagem.filter(
+                  (x) => x.statusMeta === 'alerta_banco'
+                ).length;
+
+                return (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#071716]/80 border border-emerald-900/50 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="font-semibold text-slate-300">
+                          {jogosNoDiaCount} jogo(s) no dia
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-bold text-[#A3E635]">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {metaCumpridaCount}/{presentesCount} presentes cumpriram 15m
+                          </span>
+                        </span>
+                        {emAlertaBancoCount > 0 && (
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-300">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>
+                              {emAlertaBancoCount} no banco &lt; 15m
+                            </span>
+                          </span>
+                        )}
+                        {ausentesCount > 0 && (
+                          <span className="inline-flex items-center gap-1 font-semibold text-slate-400">
+                            <UserMinus className="w-3.5 h-3.5" />
+                            <span>{ausentesCount} ausente(s) no sábado</span>
+                          </span>
+                        )}
+                      </div>
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveSheet('escalacao')}
+                          className="text-[#A3E635] font-bold hover:underline cursor-pointer"
+                        >
+                          Ajustar titulares / banco
+                        </button>
+                      )}
+                    </div>
+
+                    {!isReadOnly && (
+                      <div
+                        className={`px-3 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                          quickSubOutId || quickSubInId
+                            ? 'bg-sky-500/15 border-sky-400/60 text-sky-100'
+                            : 'bg-[#071716]/60 border-emerald-900/40 text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ArrowLeftRight className="w-4 h-4 text-[#A3E635] shrink-0" />
+                          <span className="font-semibold">
+                            {quickSubOutId
+                              ? `Saindo: ${assocMap.get(quickSubOutId)?.apelido || assocMap.get(quickSubOutId)?.nome} → toque em quem ENTRA do banco.`
+                              : quickSubInId
+                              ? `Entrando: ${assocMap.get(quickSubInId)?.apelido || assocMap.get(quickSubInId)?.nome} → toque em quem SAI de campo.`
+                              : 'Substituição rápida (2 toques): toque em Sai (Em campo) e depois em Entra (Banco).'}
+                          </span>
+                        </div>
+                        {(quickSubOutId || quickSubInId) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickSubOutId(null);
+                              setQuickSubInId(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-bold cursor-pointer shrink-0"
+                          >
+                            Cancelar seleção
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {quickSubMsg && (
+                      <div className="px-3 py-2 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/50 text-xs font-bold text-[#A3E635] flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{quickSubMsg}</span>
+                      </div>
+                    )}
+
+                    {activeMinutagem.length === 0 ? (
+                      <p className="text-xs text-slate-400 text-center py-4">
+                        Nenhum atleta cadastrado no elenco deste time.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-80 overflow-y-auto pr-1">
+                        {activeMinutagem.map((item) => {
+                          const p = item.associado;
+                          const isExpelled = expelledIds.has(p.id);
+                          const pct = Math.min(
+                            100,
+                            Math.round((item.segundosTotal / META_MINUTAGEM_DIA_SEGUNDOS) * 100)
+                          );
+                          const isSelectedOut = quickSubOutId === p.id;
+                          const isSelectedIn = quickSubInId === p.id;
+                          const statusBadge =
+                            item.statusMeta === 'ausente'
+                              ? {
+                                  cls: 'bg-slate-700/40 border-slate-600/60 text-slate-300',
+                                  icon: <UserMinus className="w-3 h-3 shrink-0" />,
+                                  text: 'Ausente no sábado',
+                                }
+                              : item.statusMeta === 'cumprida'
+                              ? {
+                                  cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+                                  icon: <CheckCircle2 className="w-3 h-3 shrink-0" />,
+                                  text: 'Meta 15m OK',
+                                }
+                              : item.statusMeta === 'em_campo_pendente'
+                              ? {
+                                  cls: 'bg-sky-500/15 border-sky-400/40 text-sky-200',
+                                  icon: <Clock className="w-3 h-3 shrink-0" />,
+                                  text: `Em campo · faltam ${formatDurationMMSS(item.faltaSegundosPara15)}`,
+                                }
+                              : {
+                                  cls: 'bg-amber-500/15 border-amber-400/50 text-amber-300',
+                                  icon: <AlertTriangle className="w-3 h-3 shrink-0" />,
+                                  text: `Banco · faltam ${formatDurationMMSS(item.faltaSegundosPara15)}`,
+                                };
+
+                          return (
+                            <div
+                              key={p.id}
+                              className={`p-2.5 rounded-xl border space-y-2 transition-colors ${
+                                item.ausenteNoDia
+                                  ? 'bg-slate-900/45 border-slate-700/60 opacity-80'
+                                  : isSelectedOut || isSelectedIn
+                                  ? 'bg-sky-500/15 border-sky-400'
+                                  : item.statusMeta === 'alerta_banco'
+                                  ? 'bg-amber-500/5 border-amber-400/45'
+                                  : 'bg-[#071716]/85 border-emerald-900/50'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectAssociado?.(p)}
+                                    className="text-xs font-bold text-white hover:text-[#A3E635] truncate block text-left cursor-pointer"
+                                  >
+                                    #{p.numeroCamisa ?? '-'} {p.apelido || p.nome}
+                                    {p.ehGoleiro ? ' (G)' : ''}
+                                  </button>
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${statusBadge.cls}`}
+                                    >
+                                      {statusBadge.icon}
+                                      <span>{statusBadge.text}</span>
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="text-right shrink-0">
+                                  <span
+                                    className={`font-mono text-sm font-extrabold tabular-nums ${
+                                      item.ausenteNoDia
+                                        ? 'text-slate-400'
+                                        : item.meta15Cumprida
+                                        ? 'text-[#A3E635]'
+                                        : item.statusMeta === 'alerta_banco'
+                                        ? 'text-amber-300'
+                                        : 'text-white'
+                                    }`}
+                                  >
+                                    {item.ausenteNoDia ? '--:--' : formatDurationMMSS(item.segundosTotal)}
+                                  </span>
+                                  <span className="block text-[10px] font-mono text-slate-400 tabular-nums">
+                                    {item.ausenteNoDia ? 'Dispensado' : '/ 15:00'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full transition-all ${
+                                    item.ausenteNoDia
+                                      ? 'bg-slate-600'
+                                      : item.meta15Cumprida
+                                      ? 'bg-[#A3E635]'
+                                      : item.statusMeta === 'alerta_banco'
+                                      ? 'bg-amber-400'
+                                      : 'bg-sky-400'
+                                  }`}
+                                  style={{ width: `${item.ausenteNoDia ? 0 : pct}%` }}
+                                />
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="text-[10px] font-mono text-slate-400 truncate">
+                                  {item.ausenteNoDia
+                                    ? 'Não foi no sábado (regra dos 15m dispensada)'
+                                    : item.detalhesPorJogo.length > 1
+                                    ? item.detalhesPorJogo
+                                        .map((d, idx) =>
+                                          d.jogoId === jogo.id
+                                            ? `Atual ${formatDurationMMSS(d.segundosJogados)}`
+                                            : `J${idx + 1} ${formatDurationMMSS(d.segundosJogados)}`
+                                        )
+                                        .join(' · ')
+                                    : item.atualmenteEmCampo
+                                    ? 'Titular / Em campo'
+                                    : 'Reserva / Banco'}
+                                </span>
+
+                                <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                                  {nivelAcesso === 'direcao' && onToggleAusenciaDia && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onToggleAusenciaDia(diaChaveAtual, p.id, !item.ausenteNoDia)
+                                      }
+                                      className={`min-h-[30px] px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                                        item.ausenteNoDia
+                                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
+                                          : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
+                                      }`}
+                                    >
+                                      {item.ausenteNoDia ? 'Marcar presente' : 'Não foi'}
+                                    </button>
+                                  )}
+
+                                  {!item.ausenteNoDia && !isReadOnly && !isExpelled && (
+                                    item.atualmenteEmCampo ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (quickSubInId && quickSubInId !== p.id) {
+                                            executeQuickSub(activeTeam.id, quickSubInId, p.id);
+                                          } else {
+                                            setQuickSubInId(null);
+                                            setQuickSubOutId((prev) => (prev === p.id ? null : p.id));
+                                          }
+                                        }}
+                                        className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer ${
+                                          isSelectedOut
+                                            ? 'bg-sky-500 text-white'
+                                            : quickSubInId
+                                            ? 'bg-red-500 hover:bg-red-400 text-white'
+                                            : 'bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-800/60 text-slate-200'
+                                        }`}
+                                      >
+                                        <UserMinus className="w-3 h-3" />
+                                        <span>
+                                          {isSelectedOut
+                                            ? 'Selecionado (Sai)'
+                                            : quickSubInId
+                                            ? 'Substituir (Sai agora)'
+                                            : 'Sai'}
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (quickSubOutId && quickSubOutId !== p.id) {
+                                            executeQuickSub(activeTeam.id, p.id, quickSubOutId);
+                                          } else {
+                                            setQuickSubOutId(null);
+                                            setQuickSubInId((prev) => (prev === p.id ? null : p.id));
+                                          }
+                                        }}
+                                        className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer ${
+                                          isSelectedIn
+                                            ? 'bg-sky-500 text-white'
+                                            : quickSubOutId
+                                            ? 'bg-[#A3E635] hover:bg-[#84CC16] text-[#071716]'
+                                            : 'bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-800/60 text-[#A3E635]'
+                                        }`}
+                                      >
+                                        <UserPlus className="w-3 h-3" />
+                                        <span>
+                                          {isSelectedIn
+                                            ? 'Selecionado (Entra)'
+                                            : quickSubOutId
+                                            ? 'Entrar agora'
+                                            : 'Entra'}
+                                        </span>
+                                      </button>
+                                    )
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Alerta Final de Minutagem (15 min) — Fechamento do Dia */}
+                    {alertaFinalDia.todosJogosEncerrados && (
+                      <div
+                        className={`p-3 rounded-xl border space-y-2 ${
+                          alertaFinalDia.abaixoDe15.length > 0
+                            ? 'bg-amber-500/10 border-amber-400/50 text-amber-100'
+                            : 'bg-emerald-500/10 border-emerald-500/45 text-emerald-100'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {alertaFinalDia.abaixoDe15.length > 0 ? (
+                              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="w-4 h-4 text-[#A3E635] shrink-0" />
+                            )}
+                            <span className="text-xs font-extrabold">
+                              {alertaFinalDia.abaixoDe15.length > 0
+                                ? `Fechamento do Dia (${diaChaveAtual}): ${alertaFinalDia.abaixoDe15.length} presente(s) abaixo de 15:00`
+                                : `Fechamento do Dia (${diaChaveAtual}): Regra dos 15 minutos cumprida`}
+                            </span>
+                          </div>
+                          {alertaFinalDia.ausentesNoDia.length > 0 && (
+                            <span className="text-[10px] font-semibold text-slate-300">
+                              {alertaFinalDia.ausentesNoDia.length} ausente(s) no sábado ignorado(s)
+                            </span>
+                          )}
+                        </div>
+                        {alertaFinalDia.abaixoDe15.length > 0 ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                            {alertaFinalDia.abaixoDe15.map((al) => (
+                              <div
+                                key={`${al.time.id}-${al.associado.id}`}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#071716]/85 border border-amber-400/35 flex items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-bold text-white truncate block">
+                                    #{al.associado.numeroCamisa ?? '-'} {al.associado.apelido || al.associado.nome}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 truncate block">
+                                    {al.time.nomeTime}
+                                  </span>
+                                </div>
+                                <div className="text-right font-mono shrink-0 tabular-nums">
+                                  <span className="font-bold text-amber-300 block">
+                                    {formatDurationMMSS(al.segundosTotal)}
+                                  </span>
+                                  <span className="text-[10px] text-amber-200/80">
+                                    faltam {formatDurationMMSS(al.faltaSegundosPara15)}
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-emerald-200/90">
+                            Todos os {alertaFinalDia.presentesTotal} atletas presentes nos jogos encerrados deste sábado atingiram pelo menos 15:00 em campo.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </section>
+          )}
+
           {/* Disputa de Pênaltis Automática quando a Grande Final está empatada */}
           {isFinalTied && (
             <section className="bg-[#0C2422] border border-amber-400/50 rounded-2xl p-4 space-y-3">
@@ -1202,15 +1994,23 @@ export function SumulaModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {[
-                  { team: mandante, cobrancas: penaltisMandante },
-                  { team: visitante, cobrancas: penaltisVisitante },
-                ].map(({ team, cobrancas }) => (
+                  {
+                    teamId: mandante?.id || jogo.timeMandanteId,
+                    teamName: mandanteDisplayName,
+                    cobrancas: penaltisMandante,
+                  },
+                  {
+                    teamId: visitante?.id || jogo.timeVisitanteId,
+                    teamName: visitanteDisplayName,
+                    cobrancas: penaltisVisitante,
+                  },
+                ].map(({ teamId, teamName, cobrancas }, idx) => (
                   <div
-                    key={team.id}
+                    key={`${teamId}-${idx}`}
                     className="p-3 rounded-xl bg-[#071716]/80 border border-emerald-900/60 space-y-2"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white">{team.nomeTime}</span>
+                      <span className="text-xs font-bold text-white">{teamName}</span>
                       <span className="text-xs font-mono text-[#A3E635]">
                         {cobrancas.filter((c) => c.convertido).length}/{cobrancas.length}
                       </span>
@@ -1233,14 +2033,14 @@ export function SumulaModal({
                       <div className="flex items-center gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => handleAddPenalti(team.id, true)}
+                          onClick={() => handleAddPenalti(teamId, true)}
                           className="flex-1 min-h-[38px] rounded-lg bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer"
                         >
                           ✓ Gol
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleAddPenalti(team.id, false)}
+                          onClick={() => handleAddPenalti(teamId, false)}
                           className="flex-1 min-h-[38px] rounded-lg bg-red-600/30 border border-red-500/40 text-red-200 text-xs font-bold cursor-pointer"
                         >
                           ✗ Perdeu
@@ -1248,7 +2048,7 @@ export function SumulaModal({
                         {cobrancas.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => handleRemoverUltimoPenalti(team.id)}
+                            onClick={() => handleRemoverUltimoPenalti(teamId)}
                             className="min-h-[38px] px-2.5 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
                           >
                             <Undo2 className="w-3.5 h-3.5" />
@@ -1322,8 +2122,13 @@ export function SumulaModal({
                   const player = assocMap.get(ev.associadoId);
                   const assist = ev.assistenciaId ? assocMap.get(ev.assistenciaId) : undefined;
                   const subOut = ev.jogadorSaiId ? assocMap.get(ev.jogadorSaiId) : undefined;
-                  const isMandante = ev.timeId === mandante.id;
-                  const teamName = isMandante ? mandante.nomeTime : visitante.nomeTime;
+                  const isMandante = ev.timeId === jogo.timeMandanteId;
+                  const teamName =
+                    ev.timeId === jogo.timeMandanteId
+                      ? mandanteDisplayName
+                      : ev.timeId === jogo.timeVisitanteId
+                      ? visitanteDisplayName
+                      : `Time não encontrado (${ev.timeId})`;
 
                   return (
                     <div
@@ -1333,8 +2138,8 @@ export function SumulaModal({
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <span className="font-mono text-xs font-bold text-[#A3E635] tabular-nums w-9 shrink-0">
-                          {ev.minuto}&apos;
+                        <span className="font-mono text-xs font-bold text-[#A3E635] tabular-nums min-w-[44px] shrink-0">
+                          {ev.segundo !== undefined ? formatDurationMMSS(ev.segundo) : `${ev.minuto}'`}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${meta.badgeClass}`}
@@ -1507,8 +2312,8 @@ export function SumulaModal({
         </div>
       </div>
 
-      {/* Barra de Ações Fixa no Rodapé da Súmula (Só Direção, com súmula aberta) */}
-      {nivelAcesso === 'direcao' && !sumula.encerrada && (
+      {/* Barra de Ações Fixa no Rodapé da Súmula (Só Direção, com súmula aberta e times válidos) */}
+      {nivelAcesso === 'direcao' && !sumula.encerrada && !hasInvalidTeams && (
         <footer className="shrink-0 bg-[#0C2422] border-t border-emerald-900/80 px-3 sm:px-6 py-2.5 shadow-[0_-8px_24px_rgba(0,0,0,0.35)]">
           <div className="max-w-4xl mx-auto grid grid-cols-2 sm:grid-cols-3 gap-2">
             <button
@@ -1592,6 +2397,7 @@ export function SumulaModal({
             )}
 
             {/* Passo 1: Escolher Time */}
+            {mandante && visitante && (
             <div className="grid grid-cols-2 gap-2">
               {[mandante, visitante].map((t) => {
                 const active = selectedTeamId === t.id;
@@ -1620,6 +2426,7 @@ export function SumulaModal({
                 );
               })}
             </div>
+            )}
 
             {/* Passo 2: Escolher Jogador */}
             <div>
@@ -1762,14 +2569,19 @@ export function SumulaModal({
         </div>
       )}
 
-      {/* Bottom Sheet: Escalações com alerta de suspensos */}
+      {/* Bottom Sheet: Escalações (Titulares × Banco) com alerta de suspensos */}
       {activeSheet === 'escalacao' && (
         <div className="fixed inset-0 z-[60] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-[#0C2422] border border-emerald-800/70 rounded-t-3xl sm:rounded-2xl w-full max-w-2xl p-5 space-y-4 max-h-[88vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h4 className="font-display text-base font-bold text-white">
-                Escalações da Partida
-              </h4>
+          <div className="bg-[#0C2422] border border-emerald-800/70 rounded-t-3xl sm:rounded-2xl w-full max-w-3xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="font-display text-base font-bold text-white">
+                  Escalações: Titulares (Em Campo) &amp; Banco de Reservas
+                </h4>
+                <p className="text-[11px] text-slate-400">
+                  Titulares começam o cronômetro em 00:00 somando minutagem; banco entra com 2 cliques.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveSheet('none')}
@@ -1779,55 +2591,149 @@ export function SumulaModal({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {mandante && visitante && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {[
-                { side: 'mandante' as const, team: mandante, roster: mandanteRoster, selected: sumula.escalacaoMandanteIds },
-                { side: 'visitante' as const, team: visitante, roster: visitanteRoster, selected: sumula.escalacaoVisitanteIds },
-              ].map(({ side, team, roster, selected }) => (
-                <div key={team.id} className="space-y-2 bg-[#071716]/70 p-3 rounded-2xl border border-emerald-900/50">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-white">{team.nomeTime}</span>
-                    <span className="text-xs font-mono text-[#A3E635]">{selected.length} escalados</span>
+                {
+                  side: 'mandante' as const,
+                  team: mandante,
+                  roster: mandanteRoster,
+                  titulares: effectiveSumulaForMinutes.titularesMandanteIds || [],
+                  banco: effectiveSumulaForMinutes.bancoMandanteIds || [],
+                },
+                {
+                  side: 'visitante' as const,
+                  team: visitante,
+                  roster: visitanteRoster,
+                  titulares: effectiveSumulaForMinutes.titularesVisitanteIds || [],
+                  banco: effectiveSumulaForMinutes.bancoVisitanteIds || [],
+                },
+              ].map(({ side, team, roster, titulares, banco }) => (
+                <div key={team.id} className="space-y-2.5 bg-[#071716]/70 p-3 rounded-2xl border border-emerald-900/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-white block">{team.nomeTime}</span>
+                      <span className="text-[10px] font-mono text-[#A3E635]">
+                        {titulares.length} titular(es) · {banco.length} no banco
+                      </span>
+                    </div>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleAutoPullLineup(side)}
+                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-800/70 text-[10px] font-bold text-[#A3E635] cursor-pointer"
+                      >
+                        Puxar elenco (7 tit. + banco)
+                      </button>
+                    )}
                   </div>
-                  <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                  <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
                     {roster.map((p) => {
-                      const checked = selected.includes(p.id);
+                      const isTit = titulares.includes(p.id);
+                      const isBan = !isTit && banco.includes(p.id);
                       const isSusp = suspensosIds.has(p.id);
+                      const isAusente = ausentesDiaSet.has(p.id);
                       return (
-                        <button
+                        <div
                           key={p.id}
-                          type="button"
-                          onClick={() => toggleLineupPlayer(side, p.id)}
-                          className={`w-full min-h-[40px] px-3 py-1.5 rounded-xl text-left text-xs flex items-center justify-between border cursor-pointer ${
-                            checked
-                              ? 'bg-[#A3E635]/20 border-[#A3E635] text-white'
-                              : 'bg-[#0C2422] border-emerald-900/50 text-slate-300'
+                          className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between gap-2 border ${
+                            isAusente
+                              ? 'bg-slate-900/60 border-slate-700/70 text-slate-400'
+                              : isTit
+                              ? 'bg-[#A3E635]/15 border-[#A3E635]/70 text-white'
+                              : isBan
+                              ? 'bg-sky-500/10 border-sky-400/40 text-slate-100'
+                              : 'bg-[#0C2422] border-emerald-900/40 text-slate-400'
                           }`}
                         >
-                          <span className="truncate">
-                            #{p.numeroCamisa ?? '-'} {p.nome}
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {isSusp && (
-                              <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 text-[10px] font-bold">
-                                SUSPENSO
-                              </span>
-                            )}
-                            <span>{checked ? '✓' : '+'}</span>
+                          <div className="min-w-0">
+                            <span className="font-semibold truncate block">
+                              #{p.numeroCamisa ?? '-'} {p.apelido || p.nome}
+                              {p.ehGoleiro ? ' (G)' : ''}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {isAusente && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-300 text-[9px] font-bold">
+                                  Ausente no sábado
+                                </span>
+                              )}
+                              {isSusp && (
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 text-[9px] font-bold">
+                                  SUSPENSO
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onToggleAusenciaDia && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextAusente = !isAusente;
+                                  onToggleAusenciaDia(diaChaveAtual, p.id, nextAusente);
+                                  if (nextAusente && !isReadOnly) {
+                                    setLineupPlayerRole(side, p.id, 'fora');
+                                  }
+                                }}
+                                className={`min-h-[30px] px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                                  isAusente
+                                    ? 'bg-amber-500/20 border border-amber-400/50 text-amber-200'
+                                    : 'bg-[#0C2422] border border-emerald-900/60 text-slate-300'
+                                }`}
+                              >
+                                {isAusente ? 'Presente?' : 'Não foi'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isAusente}
+                              onClick={() => setLineupPlayerRole(side, p.id, 'titular')}
+                              className={`min-h-[30px] px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+                                isTit
+                                  ? 'bg-[#A3E635] text-[#071716]'
+                                  : 'bg-[#0C2422] border border-emerald-900/60 text-slate-300'
+                              }`}
+                            >
+                              Titular
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAusente}
+                              onClick={() => setLineupPlayerRole(side, p.id, 'banco')}
+                              className={`min-h-[30px] px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+                                isBan
+                                  ? 'bg-sky-500 text-white'
+                                  : 'bg-[#0C2422] border border-emerald-900/60 text-slate-300'
+                              }`}
+                            >
+                              Banco
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setLineupPlayerRole(side, p.id, 'fora')}
+                              className={`min-h-[30px] px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                                !isTit && !isBan
+                                  ? 'bg-slate-700 text-white'
+                                  : 'bg-[#0C2422] border border-emerald-900/60 text-slate-400'
+                              }`}
+                            >
+                              Fora
+                            </button>
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
                 </div>
               ))}
             </div>
+            )}
           </div>
         </div>
       )}
 
       {/* Modal de Confirmação: Finalizar Partida (Encerrar Súmula) */}
-      {activeSheet === 'encerrar' && (
+      {activeSheet === 'encerrar' && mandante && visitante && !hasInvalidTeams && (
         <div className="fixed inset-0 z-[60] bg-black/75 flex items-center justify-center p-4">
           <div className="bg-[#0C2422] border border-emerald-800/70 rounded-2xl w-full max-w-md p-5 space-y-4">
             <h4 className="font-display text-lg font-bold text-white">
@@ -1838,7 +2744,7 @@ export function SumulaModal({
                 Placar Final Calculado pelos Eventos
               </p>
               <p className="font-display text-xl font-extrabold text-[#A3E635]">
-                {mandante.nomeTime} {placar.mandante} × {placar.visitante} {visitante.nomeTime}
+                {mandanteDisplayName} {placar.mandante} × {placar.visitante} {visitanteDisplayName}
               </p>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
@@ -1864,7 +2770,7 @@ export function SumulaModal({
                     historico: appendHistorico(
                       sumula.historico,
                       'finalizou',
-                      `Finalizou partida (${mandante.nomeTime} ${placar.mandante} × ${placar.visitante} ${visitante.nomeTime})`
+                      `Finalizou partida (${mandanteDisplayName} ${placar.mandante} × ${placar.visitante} ${visitanteDisplayName})`
                     ),
                   });
                   setIsDirty(false);

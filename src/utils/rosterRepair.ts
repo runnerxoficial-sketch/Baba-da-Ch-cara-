@@ -1,15 +1,20 @@
 import {
   INITIAL_ASSOCIADOS,
   INITIAL_ELENCO_JOGADORES,
+  INITIAL_TIMES,
 } from '../data/initialData';
 import {
   Associado,
+  ClassificacaoImportadaItem,
   ClubStoreState,
   ElencoJogador,
+  EscalacaoTime,
   JogoEvento,
+  PresencaRegistro,
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
+import { limparJogosDuplicadosState } from './tournamentEngine';
 
 export const APP_BUILD_TIME_ISO: string =
   typeof __APP_BUILD_TIME__ !== 'undefined' && __APP_BUILD_TIME__
@@ -546,19 +551,481 @@ export function repararElencosState(state: ClubStoreState): RosterRepairResult {
   };
 }
 
+export const OFFICIAL_TEAM_NAME_TO_ID: Record<string, string> = {
+  'boca juniors': 'time-boca',
+  'cruzeiro': 'time-cruzeiro',
+  'independiente del valle': 'time-del-valle',
+  'penarol': 'time-penarol',
+  'river plate': 'time-river',
+};
+
+const OFFICIAL_TEAM_ALIASES_TO_ID: Record<string, string> = {
+  ...OFFICIAL_TEAM_NAME_TO_ID,
+  'boca': 'time-boca',
+  'cabj': 'time-boca',
+  'cru': 'time-cruzeiro',
+  'del valle': 'time-del-valle',
+  'ind del valle': 'time-del-valle',
+  'independiente del vale': 'time-del-valle',
+  'idv': 'time-del-valle',
+  'pen': 'time-penarol',
+  'river': 'time-river',
+  'carp': 'time-river',
+};
+
+export function resolveOfficialTeamIdByName(
+  nomeTime?: string | null,
+  sigla?: string | null
+): string | null {
+  const normName = normalizeRosterName(nomeTime);
+  if (normName && OFFICIAL_TEAM_NAME_TO_ID[normName]) {
+    return OFFICIAL_TEAM_NAME_TO_ID[normName];
+  }
+  if (normName && OFFICIAL_TEAM_ALIASES_TO_ID[normName]) {
+    return OFFICIAL_TEAM_ALIASES_TO_ID[normName];
+  }
+  const normSigla = normalizeRosterName(sigla);
+  if (normSigla && OFFICIAL_TEAM_ALIASES_TO_ID[normSigla]) {
+    return OFFICIAL_TEAM_ALIASES_TO_ID[normSigla];
+  }
+  return null;
+}
+
+export interface TeamIdNormalizationResult {
+  nextState: ClubStoreState;
+  changed: boolean;
+  idMap: Record<string, string>;
+  normalizedTeamsCount: number;
+  mergedDuplicateTeamsCount: number;
+  updatedRefs: {
+    jogos: number;
+    eventos: number;
+    sumulas: number;
+    associados: number;
+    elencoJogadores: number;
+    votos: number;
+    capasDoAno: number;
+    classificacaoImportada: number;
+    outros: number;
+  };
+  summaryLines: string[];
+}
+
+export function normalizarIdsDeTimes(state: ClubStoreState): TeamIdNormalizationResult {
+  const rawTimes = Array.isArray(state.times) ? state.times : [];
+  const seedById = new Map(INITIAL_TIMES.map((t) => [t.id, t]));
+  const idRemap = new Map<string, string>();
+  const grouped = new Map<string, TimeCampeonato[]>();
+
+  for (const t of rawTimes) {
+    if (!t) continue;
+    const officialId = resolveOfficialTeamIdByName(t.nomeTime, t.sigla);
+    const normName = normalizeRosterName(t.nomeTime);
+    const groupKey = officialId || normName || t.id;
+    const list = grouped.get(groupKey) || [];
+    list.push(t);
+    grouped.set(groupKey, list);
+  }
+
+  let normalizedTeamsCount = 0;
+  let mergedDuplicateTeamsCount = 0;
+  const mergedTimes: TimeCampeonato[] = [];
+
+  for (const [groupKey, group] of grouped.entries()) {
+    const officialId =
+      resolveOfficialTeamIdByName(group[0]?.nomeTime, group[0]?.sigla) ||
+      (seedById.has(groupKey) ? groupKey : null);
+    const seed = officialId ? seedById.get(officialId) : undefined;
+    const sortedGroup = [...group].sort((a, b) => {
+      const aOfficial = officialId && a.id === officialId ? 1 : 0;
+      const bOfficial = officialId && b.id === officialId ? 1 : 0;
+      if (bOfficial !== aOfficial) return bOfficial - aOfficial;
+      const aCap = a.capitaoAssociadoId ? 1 : 0;
+      const bCap = b.capitaoAssociadoId ? 1 : 0;
+      return bCap - aCap;
+    });
+
+    const primary = sortedGroup[0];
+    const targetId = officialId || primary.id;
+    if (sortedGroup.length > 1) {
+      mergedDuplicateTeamsCount += sortedGroup.length - 1;
+    }
+
+    let mergedTeam: TimeCampeonato = {
+      ...(seed || {}),
+      ...primary,
+      id: targetId,
+      campeonatoId: primary.campeonatoId || seed?.campeonatoId || state.campeonatoAtual?.id || '',
+      slotNumero: seed?.slotNumero ?? primary.slotNumero,
+      nomeTime: seed?.nomeTime || primary.nomeTime,
+      sigla: primary.sigla || seed?.sigla,
+      definido: primary.definido ?? seed?.definido ?? true,
+      corPrimaria: primary.corPrimaria || seed?.corPrimaria || '#1E3A8A',
+      corSecundaria: primary.corSecundaria || seed?.corSecundaria || '#FFFFFF',
+      capitaoAssociadoId:
+        sortedGroup.find((g) => g.capitaoAssociadoId)?.capitaoAssociadoId ||
+        seed?.capitaoAssociadoId,
+    };
+
+    for (const item of sortedGroup) {
+      if (item.id && item.id !== targetId) {
+        idRemap.set(item.id, targetId);
+        normalizedTeamsCount += 1;
+      }
+      if (!mergedTeam.sigla && item.sigla) {
+        mergedTeam = { ...mergedTeam, sigla: item.sigla };
+      }
+    }
+
+    mergedTimes.push(mergedTeam);
+  }
+
+  // Garante presença dos 5 clubes oficiais caso algum tenha sido removido em sincronizações anteriores
+  const presentIds = new Set(mergedTimes.map((t) => t.id));
+  for (const seed of INITIAL_TIMES) {
+    if (!presentIds.has(seed.id)) {
+      mergedTimes.push({ ...seed });
+      presentIds.add(seed.id);
+    }
+  }
+
+  const finalTimes = mergedTimes
+    .sort((a, b) => (a.slotNumero ?? 99) - (b.slotNumero ?? 99))
+    .slice(0, Math.max(5, mergedTimes.length));
+
+  const mapTeamId = (tid?: string): string => {
+    if (!tid) return tid || '';
+    const direct = idRemap.get(tid);
+    if (direct) return direct;
+    // Se um registro solto usou o próprio nome normalizado como timeId, resolve também
+    const byName = resolveOfficialTeamIdByName(tid);
+    if (byName && presentIds.has(byName)) return byName;
+    return tid;
+  };
+
+  let jogosUpdated = 0;
+  const nextJogos = (state.jogos || []).map((j) => {
+    const m = mapTeamId(j.timeMandanteId);
+    const v = mapTeamId(j.timeVisitanteId);
+    if (m !== j.timeMandanteId || v !== j.timeVisitanteId) {
+      jogosUpdated += 1;
+      return { ...j, timeMandanteId: m, timeVisitanteId: v };
+    }
+    return j;
+  });
+
+  let eventosUpdated = 0;
+  const nextEventos = (state.eventos || []).map((ev) => {
+    const tid = mapTeamId(ev.timeId);
+    if (tid !== ev.timeId) {
+      eventosUpdated += 1;
+      return { ...ev, timeId: tid };
+    }
+    return ev;
+  });
+
+  let sumulasUpdated = 0;
+  const nextSumulas = (state.sumulas || []).map((s) => {
+    if (!Array.isArray(s.penaltis) || s.penaltis.length === 0) return s;
+    let changedPen = false;
+    const nextPenaltis = s.penaltis.map((p) => {
+      const tid = mapTeamId(p.timeId);
+      if (tid !== p.timeId) {
+        changedPen = true;
+        return { ...p, timeId: tid };
+      }
+      return p;
+    });
+    if (changedPen) {
+      sumulasUpdated += 1;
+      return { ...s, penaltis: nextPenaltis };
+    }
+    return s;
+  });
+
+  let associadosUpdated = 0;
+  const nextAssociados = (state.associados || []).map((a) => {
+    if (!a.timeId) return a;
+    const tid = mapTeamId(a.timeId);
+    if (tid !== a.timeId) {
+      associadosUpdated += 1;
+      return { ...a, timeId: tid };
+    }
+    return a;
+  });
+
+  let elencoUpdated = 0;
+  const elencoDedup = new Map<string, ElencoJogador>();
+  for (const el of state.elencoJogadores || []) {
+    const tid = mapTeamId(el.timeId);
+    if (tid !== el.timeId) elencoUpdated += 1;
+    const pairKey = `${tid}::${el.associadoId}`;
+    const existing = elencoDedup.get(pairKey);
+    const updatedId = tid !== el.timeId ? `elenco-${tid}-${el.associadoId}` : el.id;
+    const candidate: ElencoJogador =
+      tid !== el.timeId ? { ...el, id: updatedId, timeId: tid } : el;
+    if (!existing) {
+      elencoDedup.set(pairKey, candidate);
+    } else {
+      elencoUpdated += 1;
+      elencoDedup.set(pairKey, {
+        ...existing,
+        ...candidate,
+        ehGoleiro: existing.ehGoleiro || candidate.ehGoleiro,
+        ehCapitao: existing.ehCapitao || candidate.ehCapitao,
+      });
+    }
+  }
+  const nextElencoJogadores = Array.from(elencoDedup.values());
+
+  let votosUpdated = 0;
+  const nextVotosCapitaes = Array.isArray(state.votosCapitaes)
+    ? state.votosCapitaes.map((v) => {
+        const tid = mapTeamId(v.timeId);
+        if (tid !== v.timeId) {
+          votosUpdated += 1;
+          return { ...v, timeId: tid };
+        }
+        return v;
+      })
+    : state.votosCapitaes;
+
+  let capasUpdated = 0;
+  const nextEventosPontuacao = Array.isArray(state.eventosPontuacao)
+    ? state.eventosPontuacao.map((ev) => {
+        let evChanged = false;
+        const nextCampId = ev.campeaoTimeId ? idRemap.get(ev.campeaoTimeId) || ev.campeaoTimeId : ev.campeaoTimeId;
+        const nextViceId = ev.viceTimeId ? idRemap.get(ev.viceTimeId) || ev.viceTimeId : ev.viceTimeId;
+        if (nextCampId !== ev.campeaoTimeId || nextViceId !== ev.viceTimeId) {
+          evChanged = true;
+        }
+        const nextEvTimes = (ev.times || []).map((et) => {
+          const mappedEtId = idRemap.get(et.id);
+          if (mappedEtId && mappedEtId !== et.id) {
+            evChanged = true;
+            return { ...et, id: mappedEtId };
+          }
+          return et;
+        });
+        if (evChanged) {
+          capasUpdated += 1;
+          return {
+            ...ev,
+            times: nextEvTimes,
+            campeaoTimeId: nextCampId,
+            ...(ev.viceTimeId ? { viceTimeId: nextViceId } : {}),
+          };
+        }
+        return ev;
+      })
+    : state.eventosPontuacao;
+
+  let classificacaoUpdated = 0;
+  let nextClassificacaoImportada = state.classificacaoImportada;
+  if (Array.isArray(state.classificacaoImportada)) {
+    const classMap = new Map<string, ClassificacaoImportadaItem>();
+    for (const row of state.classificacaoImportada) {
+      const tid = mapTeamId(row.timeId);
+      if (tid !== row.timeId) classificacaoUpdated += 1;
+      if (!classMap.has(tid)) {
+        classMap.set(tid, tid !== row.timeId ? { ...row, timeId: tid } : row);
+      } else {
+        classificacaoUpdated += 1;
+      }
+    }
+    nextClassificacaoImportada = Array.from(classMap.values());
+  }
+
+  let outrosUpdated = 0;
+  const nextGols = (state.gols || []).map((g) => {
+    const tid = mapTeamId(g.timeId);
+    if (tid !== g.timeId) {
+      outrosUpdated += 1;
+      return { ...g, timeId: tid };
+    }
+    return g;
+  });
+
+  const escalacoesMap = new Map<string, EscalacaoTime>();
+  for (const esc of state.escalacoes || []) {
+    const tid = mapTeamId(esc.timeId);
+    if (tid !== esc.timeId) outrosUpdated += 1;
+    const prevEsc = escalacoesMap.get(tid);
+    if (!prevEsc) {
+      escalacoesMap.set(tid, tid !== esc.timeId ? { ...esc, timeId: tid } : esc);
+    } else {
+      outrosUpdated += 1;
+      escalacoesMap.set(tid, {
+        timeId: tid,
+        associadoIds: Array.from(new Set([...prevEsc.associadoIds, ...esc.associadoIds])),
+      });
+    }
+  }
+  const nextEscalacoes = Array.from(escalacoesMap.values());
+
+  const presencasMap = new Map<string, PresencaRegistro>();
+  for (const p of state.presencas || []) {
+    const tid = mapTeamId(p.timeId);
+    if (tid !== p.timeId) outrosUpdated += 1;
+    const k = `${p.rodada}::${tid}::${p.associadoId}`;
+    if (!presencasMap.has(k)) {
+      presencasMap.set(k, tid !== p.timeId ? { ...p, timeId: tid } : p);
+    }
+  }
+  const nextPresencas = Array.from(presencasMap.values());
+
+  const changed =
+    normalizedTeamsCount > 0 ||
+    mergedDuplicateTeamsCount > 0 ||
+    jogosUpdated > 0 ||
+    eventosUpdated > 0 ||
+    sumulasUpdated > 0 ||
+    associadosUpdated > 0 ||
+    elencoUpdated > 0 ||
+    votosUpdated > 0 ||
+    capasUpdated > 0 ||
+    classificacaoUpdated > 0 ||
+    outrosUpdated > 0 ||
+    finalTimes.length !== rawTimes.length;
+
+  const idMapObj: Record<string, string> = {};
+  idRemap.forEach((v, k) => {
+    idMapObj[k] = v;
+  });
+
+  const summaryLines: string[] = [];
+  if (normalizedTeamsCount > 0) {
+    summaryLines.push(`${normalizedTeamsCount} time(s) corrigido(s) para ID oficial.`);
+  }
+  if (mergedDuplicateTeamsCount > 0) {
+    summaryLines.push(`${mergedDuplicateTeamsCount} time(s) duplicado(s) mesclado(s).`);
+  }
+  if (jogosUpdated > 0) summaryLines.push(`${jogosUpdated} jogo(s) atualizados.`);
+  if (eventosUpdated > 0) summaryLines.push(`${eventosUpdated} evento(s) atualizados.`);
+  if (sumulasUpdated > 0) summaryLines.push(`${sumulasUpdated} súmula(s) atualizadas.`);
+  if (associadosUpdated > 0) summaryLines.push(`${associadosUpdated} associado(s) atualizados.`);
+  if (elencoUpdated > 0) summaryLines.push(`${elencoUpdated} registro(s) de elenco atualizados.`);
+  if (summaryLines.length === 0) {
+    summaryLines.push('Todos os IDs de times e referências já estão normalizados.');
+  }
+
+  const nextState: ClubStoreState = {
+    ...state,
+    times: finalTimes,
+    jogos: nextJogos,
+    eventos: nextEventos,
+    sumulas: nextSumulas,
+    associados: nextAssociados,
+    elencoJogadores: nextElencoJogadores,
+    gols: nextGols,
+    escalacoes: nextEscalacoes,
+    presencas: nextPresencas,
+    ...(nextVotosCapitaes !== undefined ? { votosCapitaes: nextVotosCapitaes } : {}),
+    ...(nextEventosPontuacao !== undefined ? { eventosPontuacao: nextEventosPontuacao } : {}),
+    ...(nextClassificacaoImportada !== undefined
+      ? { classificacaoImportada: nextClassificacaoImportada }
+      : {}),
+  };
+
+  return {
+    nextState,
+    changed,
+    idMap: idMapObj,
+    normalizedTeamsCount,
+    mergedDuplicateTeamsCount,
+    updatedRefs: {
+      jogos: jogosUpdated,
+      eventos: eventosUpdated,
+      sumulas: sumulasUpdated,
+      associados: associadosUpdated,
+      elencoJogadores: elencoUpdated,
+      votos: votosUpdated,
+      capasDoAno: capasUpdated,
+      classificacaoImportada: classificacaoUpdated,
+      outros: outrosUpdated,
+    },
+    summaryLines,
+  };
+}
+
+export interface FullRepairSnapshotCounts {
+  timesCount: number;
+  jogosCount: number;
+  jogadoresValidosCount: number;
+  jogadoresPorTime: Array<{ timeId: string; nomeTime: string; count: number }>;
+  sumulasCount: number;
+  eventosCount: number;
+}
+
+export interface FullRepairExecutionResult {
+  nextState: ClubStoreState;
+  before: FullRepairSnapshotCounts;
+  after: FullRepairSnapshotCounts;
+  normReport: TeamIdNormalizationResult;
+  dupRemovedCount: number;
+  rosterReport: RosterRepairResult;
+}
+
+function captureSnapshotCounts(state: ClubStoreState): FullRepairSnapshotCounts {
+  const times = Array.isArray(state.times) ? state.times : [];
+  const validIds = new Set(times.map((t) => t.id));
+  const jogadoresPorTime = times.map((t) => ({
+    timeId: t.id,
+    nomeTime: t.nomeTime,
+    count: (state.associados || []).filter((a) => a.timeId === t.id).length,
+  }));
+  const jogadoresValidosCount = (state.associados || []).filter(
+    (a) => Boolean(a.timeId && validIds.has(a.timeId))
+  ).length;
+  return {
+    timesCount: times.length,
+    jogosCount: (state.jogos || []).length,
+    jogadoresValidosCount,
+    jogadoresPorTime,
+    sumulasCount: (state.sumulas || []).length,
+    eventosCount: (state.eventos || []).length,
+  };
+}
+
+export function executarReparoCompletoState(state: ClubStoreState): FullRepairExecutionResult {
+  const before = captureSnapshotCounts(state);
+  const normReport = normalizarIdsDeTimes(state);
+  const dupResult = limparJogosDuplicadosState(normReport.nextState);
+  const rosterReport = repararElencosState(dupResult.nextState);
+  const nextState = rosterReport.nextState;
+  const after = captureSnapshotCounts(nextState);
+  return {
+    nextState,
+    before,
+    after,
+    normReport,
+    dupRemovedCount: dupResult.removedCount,
+    rosterReport,
+  };
+}
+
 export function hasMinimumRosterIntegrity(state: Pick<ClubStoreState, 'associados' | 'times' | 'elencoJogadores'>): {
   ok: boolean;
   validCount: number;
   expectedCount: number;
   pct: number;
 } {
-  const validTeamIds = new Set((state.times || []).map((t) => t.id));
+  const times = state.times || [];
+  const validTeamIds = new Set(times.map((t) => t.id));
   if (validTeamIds.size === 0) {
     return { ok: true, validCount: 0, expectedCount: 0, pct: 100 };
   }
-  const seedTeamPlayersCount = INITIAL_ASSOCIADOS.filter(
-    (a) => Boolean(a.timeId && validTeamIds.has(a.timeId))
-  ).length;
+  const teamNormNames = new Set(
+    times.map((t) => normalizeRosterName(t.nomeTime)).filter(Boolean)
+  );
+  const seedTeamNormById = new Map(
+    INITIAL_TIMES.map((t) => [t.id, normalizeRosterName(t.nomeTime)])
+  );
+  const seedTeamPlayersCount = INITIAL_ASSOCIADOS.filter((a) => {
+    if (!a.timeId) return false;
+    const seedNorm = seedTeamNormById.get(a.timeId);
+    return Boolean(seedNorm && teamNormNames.has(seedNorm));
+  }).length;
   const elencoCount = (state.elencoJogadores || []).filter((e) =>
     validTeamIds.has(e.timeId)
   ).length;
