@@ -799,6 +799,7 @@ export interface ClubStoreState {
   inscricoes2027?: InscricaoCampeonatoRegistro[];
   ausenciasDia?: Record<string, string[]>;
   rodada1SeedVersion?: number;
+  rodada2SyncVersion?: number;
 }
 
 export interface GuestVoteInviteContext {

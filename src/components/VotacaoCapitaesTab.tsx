@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -211,37 +211,57 @@ export function VotacaoCapitaesTab({
     return [...byMatchDays, ...extras];
   }, [jogos, selecaoPrazos, votosCapitaes, revelacoesRodada]);
 
-  const availableRounds = useMemo(
-    () => diasDeVotacao.map((d) => d.rodadaRef),
-    [diasDeVotacao]
-  );
+  const getDiaSelectionKey = (d: { rodadaRef: number; dataIso: string }) =>
+    d.dataIso ? `iso:${d.dataIso}` : `ref:${d.rodadaRef}`;
 
-  const [selectedRodada, setSelectedRodada] = useState<number>(
-    () => guestInviteContext?.rodada || availableRounds[0] || 1
-  );
+  const [selectedDiaKey, setSelectedDiaKey] = useState<string>(() => {
+    if (guestInviteContext?.rodada) {
+      const match = diasDeVotacao.find((d) => d.rodadaRef === guestInviteContext.rodada);
+      if (match) return getDiaSelectionKey(match);
+    }
+    return diasDeVotacao[0] ? getDiaSelectionKey(diasDeVotacao[0]) : 'ref:1';
+  });
+
+  const appliedInviteTokenRef = useRef<string | null>(null);
   useEffect(() => {
-    if (guestInviteContext?.rodada && typeof rodadaFixa !== 'number') {
-      setSelectedRodada(guestInviteContext.rodada);
-      return;
+    if (typeof rodadaFixa === 'number') return;
+    if (guestInviteContext?.token && guestInviteContext.rodada) {
+      if (appliedInviteTokenRef.current !== guestInviteContext.token) {
+        appliedInviteTokenRef.current = guestInviteContext.token;
+        const match = diasDeVotacao.find((d) => d.rodadaRef === guestInviteContext.rodada);
+        if (match) {
+          setSelectedDiaKey(getDiaSelectionKey(match));
+          return;
+        }
+      }
     }
-    if (
-      typeof rodadaFixa !== 'number' &&
-      availableRounds.length > 0 &&
-      !availableRounds.includes(selectedRodada)
-    ) {
-      setSelectedRodada(availableRounds[0]);
+    if (diasDeVotacao.length === 0) return;
+    const stillExists = diasDeVotacao.some((d) => getDiaSelectionKey(d) === selectedDiaKey);
+    if (!stillExists) {
+      setSelectedDiaKey(getDiaSelectionKey(diasDeVotacao[0]));
     }
-  }, [availableRounds, selectedRodada, rodadaFixa, guestInviteContext]);
+  }, [
+    diasDeVotacao,
+    selectedDiaKey,
+    rodadaFixa,
+    guestInviteContext?.token,
+    guestInviteContext?.rodada,
+  ]);
 
-  const activeRodada = typeof rodadaFixa === 'number' ? rodadaFixa : selectedRodada;
-  const isSelecaoCampeonato = activeRodada === RODADA_SELECAO_CAMPEONATO;
-  const activeDia = useMemo(
-    () =>
-      isSelecaoCampeonato
-        ? null
-        : diasDeVotacao.find((d) => d.rodadaRef === activeRodada) ?? diasDeVotacao[0] ?? null,
-    [isSelecaoCampeonato, diasDeVotacao, activeRodada]
-  );
+  const isSelecaoCampeonato = rodadaFixa === RODADA_SELECAO_CAMPEONATO;
+  const fixedRodada = typeof rodadaFixa === 'number' ? rodadaFixa : null;
+  const activeDia = useMemo(() => {
+    if (isSelecaoCampeonato) return null;
+    if (fixedRodada !== null) {
+      return diasDeVotacao.find((d) => d.rodadaRef === fixedRodada) ?? diasDeVotacao[0] ?? null;
+    }
+    return (
+      diasDeVotacao.find((d) => getDiaSelectionKey(d) === selectedDiaKey) ??
+      diasDeVotacao[0] ??
+      null
+    );
+  }, [isSelecaoCampeonato, fixedRodada, diasDeVotacao, selectedDiaKey]);
+  const activeRodada = fixedRodada !== null ? fixedRodada : activeDia?.rodadaRef ?? 1;
   const roundContextLabel = isSelecaoCampeonato
     ? 'Seleção do Campeonato'
     : activeDia?.tituloCompleto || `${activeRodada}ª Rodada`;
@@ -390,7 +410,10 @@ export function VotacaoCapitaesTab({
   // Escuta direta em tempo real no Firestore para a rodada ativa: votacoes_rodada/{rodadaId}/votos
   const activeRodadaId = buildRodadaDocId(activeRodada);
   const activeRodadaPath = getVotosRodadaCollectionPath(activeRodada);
-  const [directRoundVotes, setDirectRoundVotes] = useState<VotoCapitaoRodada[]>([]);
+  const [directRoundVotesState, setDirectRoundVotesState] = useState<{
+    rodada: number;
+    votos: VotoCapitaoRodada[];
+  }>({ rodada: activeRodada, votos: [] });
   const [directRoundSync, setDirectRoundSync] = useState<{
     status: 'loading' | 'live' | 'error';
     updatedAtMs: number | null;
@@ -399,10 +422,14 @@ export function VotacaoCapitaesTab({
   }>({ status: 'loading', updatedAtMs: null });
 
   useEffect(() => {
+    let cancelled = false;
+    const targetRodada = activeRodada;
+    setDirectRoundVotesState({ rodada: targetRodada, votos: [] });
     setDirectRoundSync({ status: 'loading', updatedAtMs: null });
-    const unsub = subscribeVotosRodadaRealtime(activeRodada, {
+    const unsub = subscribeVotosRodadaRealtime(targetRodada, {
       onVotes: (votos, meta) => {
-        setDirectRoundVotes(votos);
+        if (cancelled) return;
+        setDirectRoundVotesState({ rodada: targetRodada, votos });
         setDirectRoundSync({
           status: 'live',
           updatedAtMs: meta.updatedAtMs,
@@ -411,6 +438,7 @@ export function VotacaoCapitaesTab({
         });
       },
       onError: ({ message }) => {
+        if (cancelled) return;
         setDirectRoundSync({
           status: 'error',
           updatedAtMs: null,
@@ -418,7 +446,10 @@ export function VotacaoCapitaesTab({
         });
       },
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [activeRodada]);
 
   const roundVotes = useMemo(() => {
@@ -428,13 +459,17 @@ export function VotacaoCapitaesTab({
         map.set(v.id || v.eleitorId || v.capitaoAssociadoId, v);
       }
     }
-    for (const v of directRoundVotes) {
-      map.set(v.id || v.eleitorId || v.capitaoAssociadoId, v);
+    if (directRoundVotesState.rodada === activeRodada) {
+      for (const v of directRoundVotesState.votos) {
+        if (v.rodada === activeRodada) {
+          map.set(v.id || v.eleitorId || v.capitaoAssociadoId, v);
+        }
+      }
     }
     return Array.from(map.values()).sort((a, b) =>
       String(b.enviadoEm || '').localeCompare(String(a.enviadoEm || ''))
     );
-  }, [votosCapitaes, directRoundVotes, activeRodada]);
+  }, [votosCapitaes, directRoundVotesState, activeRodada]);
   const roundAnulacoes = useMemo(
     () => anulacoesVoto.filter((a) => a.rodada === activeRodada),
     [anulacoesVoto, activeRodada]
@@ -877,11 +912,12 @@ export function VotacaoCapitaesTab({
   };
 
   const handleManualRefreshRound = async () => {
+    const targetRodada = activeRodada;
     setRefreshingVotes(true);
     try {
-      const res = await forceFetchVotosRodadaFromServer(activeRodada);
+      const res = await forceFetchVotosRodadaFromServer(targetRodada);
       if (res.ok && res.votos) {
-        setDirectRoundVotes(res.votos);
+        setDirectRoundVotesState({ rodada: targetRodada, votos: res.votos });
         setDirectRoundSync({
           status: 'live',
           updatedAtMs: res.fetchedAtMs || Date.now(),
@@ -1013,12 +1049,15 @@ export function VotacaoCapitaesTab({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               {diasDeVotacao.map((dia) => {
-                const active = dia.rodadaRef === activeRodada;
+                const diaKey = getDiaSelectionKey(dia);
+                const activeKey = activeDia ? getDiaSelectionKey(activeDia) : selectedDiaKey;
+                const active = diaKey === activeKey;
                 return (
                   <button
-                    key={`${dia.rodadaRef}-${dia.dataIso}`}
+                    key={diaKey}
                     type="button"
-                    onClick={() => setSelectedRodada(dia.rodadaRef)}
+                    aria-pressed={active}
+                    onClick={() => setSelectedDiaKey(diaKey)}
                     className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer text-left ${
                       active
                         ? 'bg-[#A3E635] text-[#071716]'

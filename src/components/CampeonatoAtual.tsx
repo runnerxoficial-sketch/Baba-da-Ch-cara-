@@ -1297,8 +1297,8 @@ export function CampeonatoAtual({
           </div>
         )}
 
-        {/* Sub-abas horizontais roláveis no mobile */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {/* Sub-abas responsivas organizadas sem rolagem horizontal */}
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {SUB_TABS.filter((t) => {
             if (t.id === 'selecao') {
               return isYuri || hasVisibleResultRound;
@@ -1310,11 +1310,12 @@ export function CampeonatoAtual({
               <button
                 key={t.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => onChangeSubTab(t.id)}
-                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold leading-tight text-center border transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#A3E635] text-[#071716]'
-                    : 'bg-slate-100 dark:bg-[#071716]/80 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-[#0C2422] dark:bg-[#133834] text-[#A3E635] border-[#65A30D] dark:border-[#A3E635] ring-1 ring-[#65A30D]/40 dark:ring-[#A3E635]/60 shadow-sm'
+                    : 'bg-emerald-50/85 hover:bg-emerald-100/90 dark:bg-[#071716]/85 dark:hover:bg-[#112E2B] border-emerald-200/80 dark:border-emerald-900/60 text-[#365314] hover:text-[#14532D] dark:text-[#86EFAC] dark:hover:text-[#A3E635]'
                 }`}
               >
                 {t.label}

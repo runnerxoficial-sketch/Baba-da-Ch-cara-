@@ -22,7 +22,10 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
-import { RODADA_1_SEED_VERSION } from '../data/initialData';
+import {
+  RODADA_1_SEED_VERSION,
+  RODADA_2_SYNC_VERSION,
+} from '../data/initialData';
 import {
   Associado,
   ClubStoreState,
@@ -400,6 +403,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     inscricoes2027Config: state.inscricoes2027Config,
     ausenciasDia: state.ausenciasDia || {},
     rodada1SeedVersion: state.rodada1SeedVersion ?? RODADA_1_SEED_VERSION,
+    rodada2SyncVersion: state.rodada2SyncVersion ?? RODADA_2_SYNC_VERSION,
     })
   );
 }
@@ -656,6 +660,12 @@ function mergePublicPayloads(
   const preferLocalR1Seed = lSeedVer > sSeedVer;
   const preferServerR1Seed = sSeedVer > lSeedVer;
 
+  const sR2Ver = typeof s.rodada2SyncVersion === 'number' ? s.rodada2SyncVersion : 0;
+  const lR2Ver = typeof l.rodada2SyncVersion === 'number' ? l.rodada2SyncVersion : 0;
+  const targetR2Ver = Math.max(sR2Ver, lR2Ver);
+  const preferLocalR2Seed = lR2Ver > sR2Ver;
+  const preferServerR2Seed = sR2Ver > lR2Ver;
+
   const r1Ids = new Set([
     'jogo-01',
     'jogo-02',
@@ -665,6 +675,7 @@ function mergePublicPayloads(
     'jogo-06',
     'jogo-07',
   ]);
+  const r2ManagedIds = new Set(['jogo-08', 'jogo-09', 'jogo-16', 'jogo-18']);
   const isRodada1Jogo = (j?: Partial<Jogo>) =>
     Boolean(j && (Number(j.rodada) === 1 || (j.id && r1Ids.has(j.id))));
 
@@ -726,6 +737,25 @@ function mergePublicPayloads(
         observacoes: winnerIsLocal
           ? lj.observacoes || existing.observacoes
           : existing.observacoes || lj.observacoes,
+        manualExtra: Boolean(existing.manualExtra || lj.manualExtra),
+      });
+      continue;
+    }
+
+    const isR2ManagedPair = r2ManagedIds.has(existing.id) || r2ManagedIds.has(lj.id);
+    if (isR2ManagedPair && (preferLocalR2Seed || preferServerR2Seed)) {
+      const winnerIsLocal = preferLocalR2Seed;
+      jogosByKey.set(key, {
+        ...existing,
+        horario: (winnerIsLocal ? lj.horario : existing.horario) || existing.horario,
+        dataIso: (winnerIsLocal ? lj.dataIso : existing.dataIso) || existing.dataIso,
+        rotuloData: (winnerIsLocal ? lj.rotuloData : existing.rotuloData) || existing.rotuloData,
+        local: (winnerIsLocal ? lj.local : existing.local) || existing.local,
+        fase: (winnerIsLocal ? lj.fase : existing.fase) || existing.fase,
+        rodada: (winnerIsLocal ? lj.rodada : existing.rodada) ?? existing.rodada,
+        placarMandante: winnerIsLocal ? lPm : existing.placarMandante,
+        placarVisitante: winnerIsLocal ? lPv : existing.placarVisitante,
+        status: winnerIsLocal ? lj.status : existing.status,
         manualExtra: Boolean(existing.manualExtra || lj.manualExtra),
       });
       continue;
@@ -944,7 +974,11 @@ function mergePublicPayloads(
     ])
   ).sort((a, b) => a - b);
 
-  const classificacaoImportada = localIsNewer
+  const classificacaoImportada = preferLocalR2Seed
+    ? l.classificacaoImportada ?? null
+    : preferServerR2Seed
+    ? s.classificacaoImportada ?? null
+    : localIsNewer
     ? l.classificacaoImportada !== undefined
       ? l.classificacaoImportada
       : s.classificacaoImportada
@@ -996,6 +1030,7 @@ function mergePublicPayloads(
       votacaoRodadasLiberadas: votacaoLiberadas,
       classificacaoImportada: classificacaoImportada ?? null,
       rodada1SeedVersion: targetSeedVer,
+      rodada2SyncVersion: targetR2Ver,
       ausenciasDia: {
         ...(localIsNewer ? s.ausenciasDia || {} : l.ausenciasDia || {}),
         ...(localIsNewer ? l.ausenciasDia || {} : s.ausenciasDia || {}),

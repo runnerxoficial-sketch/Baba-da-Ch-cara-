@@ -1137,13 +1137,35 @@ export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
     ];
   }
 
+  const usedRefs = new Set<number>();
   return sortedKeys.map((key, idx) => {
     const list = byDayMap.get(key) || [];
-    const minRodada = list.reduce(
-      (acc, g) => Math.min(acc, Math.trunc(Number(g.rodada) || idx + 1)),
-      idx + 1
+    const distinctRodadas = Array.from(
+      new Set(
+        list
+          .map((g) => Math.trunc(Number(g.rodada)))
+          .filter((r) => Number.isFinite(r) && r >= 1 && r < RODADA_SELECAO_CAMPEONATO)
+      )
     );
-    const rodadaRef = minRodada >= 1 && minRodada < RODADA_SELECAO_CAMPEONATO ? minRodada : idx + 1;
+    const preferredByChrono =
+      idx + 1 >= 1 && idx + 1 < RODADA_SELECAO_CAMPEONATO ? idx + 1 : 1;
+
+    let rodadaRef: number | null = null;
+    if (distinctRodadas.length === 1 && !usedRefs.has(distinctRodadas[0])) {
+      rodadaRef = distinctRodadas[0];
+    } else if (!usedRefs.has(preferredByChrono)) {
+      rodadaRef = preferredByChrono;
+    } else {
+      for (let cand = 1; cand < RODADA_SELECAO_CAMPEONATO; cand++) {
+        if (!usedRefs.has(cand)) {
+          rodadaRef = cand;
+          break;
+        }
+      }
+    }
+    const finalRodadaRef = rodadaRef ?? idx + 1;
+    usedRefs.add(finalRodadaRef);
+
     const isIso = /^\d{4}-\d{2}-\d{2}$/.test(key);
     const dataFormatada = isIso
       ? formatDataBrShort(key, list[0]?.rotuloData)
@@ -1154,7 +1176,7 @@ export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
       : ordinalLabel;
 
     return {
-      rodadaRef,
+      rodadaRef: finalRodadaRef,
       dataIso: isIso ? key : '',
       dataFormatada,
       ordinalLabel,

@@ -55,6 +55,7 @@ import {
 import { getStatusPrazoVotacao } from './components/VotacaoPrazoControls';
 import {
   applyRodada1SeedIfMissing,
+  applyRodada2UpdatesIfNeeded,
   gerarTabelaTurnoReturno,
   INITIAL_CAPAS_CONFIG,
   INITIAL_DISCIPLINA_REGULAMENTO_ANUAL,
@@ -63,6 +64,7 @@ import {
   INITIAL_REGULAMENTO_CAMPEONATOS_EXCLUSIVO,
   INITIAL_STATE,
   RODADA_1_SEED_VERSION,
+  RODADA_2_SYNC_VERSION,
 } from './data/initialData';
 import {
   auth,
@@ -528,18 +530,21 @@ function hydrateStore(
         : {},
     rodada1SeedVersion:
       typeof parsed.rodada1SeedVersion === 'number' ? parsed.rodada1SeedVersion : 0,
+    rodada2SyncVersion:
+      typeof parsed.rodada2SyncVersion === 'number' ? parsed.rodada2SyncVersion : 0,
   };
 
   const withRound1 = applyRodada1SeedIfMissing({
     ...hydratedResult,
     jogos: ordenarJogos(hydratedResult.jogos),
   });
-  const deduped = limparJogosDuplicadosState(withRound1);
+  const withRound2 = applyRodada2UpdatesIfNeeded(withRound1);
+  const deduped = limparJogosDuplicadosState(withRound2);
   if (deduped.removedCount > 0 && typeof window !== 'undefined') {
     try {
       localStorage.setItem(
         DEDUP_BACKUP_KEY,
-        JSON.stringify({ savedAt: new Date().toISOString(), state: withRound1 })
+        JSON.stringify({ savedAt: new Date().toISOString(), state: withRound2 })
       );
     } catch {
       // Ignora cota
@@ -1007,6 +1012,10 @@ export default function App() {
               typeof safePayload.rodada1SeedVersion === 'number'
                 ? safePayload.rodada1SeedVersion
                 : 0,
+            rodada2SyncVersion:
+              typeof safePayload.rodada2SyncVersion === 'number'
+                ? safePayload.rodada2SyncVersion
+                : 0,
             disciplinaScopeVersion:
               typeof safePayload.disciplinaScopeVersion === 'number'
                 ? safePayload.disciplinaScopeVersion
@@ -1034,7 +1043,11 @@ export default function App() {
           true
         );
       });
-      if ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION && !meta?.fromCache) {
+      if (
+        ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION ||
+          (payload.rodada2SyncVersion ?? 0) < RODADA_2_SYNC_VERSION) &&
+        !meta?.fromCache
+      ) {
         setNeedsRemoteRodada1Publish(true);
       }
       if (updatedAt) {

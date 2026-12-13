@@ -219,6 +219,7 @@ export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filt
   }));
 
 export const RODADA_1_SEED_VERSION = 3;
+export const RODADA_2_SYNC_VERSION = 1;
 
 const teamRosterIds = (teamId: string): string[] =>
   INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId).map((a) => a.id);
@@ -365,13 +366,13 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 2,
     timeMandanteId: 'time-river',
     timeVisitanteId: 'time-cruzeiro',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 1,
+    placarVisitante: 1,
     horario: '15:50',
     dataIso: '2026-12-12',
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 15:50',
-    status: 'agendado',
+    status: 'finalizado',
   },
   {
     id: 'jogo-09',
@@ -382,13 +383,13 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 2,
     timeMandanteId: 'time-penarol',
     timeVisitanteId: 'time-del-valle',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 4,
+    placarVisitante: 1,
     horario: '16:10',
     dataIso: '2026-12-12',
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 16:10',
-    status: 'agendado',
+    status: 'finalizado',
   },
   {
     id: 'jogo-10',
@@ -1289,6 +1290,7 @@ export const INITIAL_STATE: ClubStoreState = {
   inscricoes2027: [],
   ausenciasDia: {},
   rodada1SeedVersion: RODADA_1_SEED_VERSION,
+  rodada2SyncVersion: RODADA_2_SYNC_VERSION,
 };
 
 export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
@@ -1906,3 +1908,132 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     rodada1SeedVersion: RODADA_1_SEED_VERSION,
   };
 }
+
+export function applyRodada2UpdatesIfNeeded(state: ClubStoreState): ClubStoreState {
+  if ((state.rodada2SyncVersion ?? 0) >= RODADA_2_SYNC_VERSION) {
+    return state;
+  }
+  if (state.campeonatoAtual?.id && state.campeonatoAtual.id !== CAMP_ID) {
+    return {
+      ...state,
+      rodada2SyncVersion: RODADA_2_SYNC_VERSION,
+    };
+  }
+
+  const nextJogos = [...(state.jogos || [])];
+  const matchesPair = (j: Jogo, teamA: string, teamB: string) =>
+    (j.timeMandanteId === teamA && j.timeVisitanteId === teamB) ||
+    (j.timeMandanteId === teamB && j.timeVisitanteId === teamA);
+
+  const officialById = new Map(JOGOS_OFICIAIS_12_EDICAO.map((j) => [j.id, j]));
+
+  // 1. River Plate 1 x 1 Cruzeiro (finalizado na 2ª Rodada)
+  const r2RivCruIdx = nextJogos.findIndex(
+    (j) =>
+      j.id === 'jogo-08' ||
+      (matchesPair(j, 'time-river', 'time-cruzeiro') &&
+        (j.fase === 'turno' || Number(j.rodada) === 2) &&
+        j.dataIso?.slice(0, 10) !== '2026-12-19')
+  );
+  if (r2RivCruIdx >= 0) {
+    const curr = nextJogos[r2RivCruIdx];
+    nextJogos[r2RivCruIdx] = {
+      ...curr,
+      placarMandante: 1,
+      placarVisitante: 1,
+      status: 'finalizado',
+    };
+  } else {
+    const seed08 = officialById.get('jogo-08');
+    if (seed08) nextJogos.push({ ...seed08 });
+  }
+
+  // 2. Peñarol 4 x 1 Independiente del Valle (finalizado na 2ª Rodada)
+  const r2PenIdvIdx = nextJogos.findIndex(
+    (j) =>
+      j.id === 'jogo-09' ||
+      (matchesPair(j, 'time-penarol', 'time-del-valle') &&
+        (j.fase === 'turno' || Number(j.rodada) === 2) &&
+        j.dataIso?.slice(0, 10) !== '2026-12-19')
+  );
+  if (r2PenIdvIdx >= 0) {
+    const curr = nextJogos[r2PenIdvIdx];
+    const penarolMandante = curr.timeMandanteId === 'time-penarol';
+    nextJogos[r2PenIdvIdx] = {
+      ...curr,
+      placarMandante: penarolMandante ? 4 : 1,
+      placarVisitante: penarolMandante ? 1 : 4,
+      status: 'finalizado',
+    };
+  } else {
+    const seed09 = officialById.get('jogo-09');
+    if (seed09) nextJogos.push({ ...seed09 });
+  }
+
+  // 3. Peñarol x Boca Juniors — 3º Sábado (19/12/2026) como agendado (sem alterar jogo-06 da 1ª rodada)
+  const r3PenBocIdx = nextJogos.findIndex(
+    (j) =>
+      j.id === 'jogo-16' ||
+      (matchesPair(j, 'time-penarol', 'time-boca') &&
+        j.id !== 'jogo-06' &&
+        Number(j.rodada) !== 1 &&
+        (j.fase === 'returno' || Number(j.rodada) === 3 || j.dataIso?.slice(0, 10) === '2026-12-19'))
+  );
+  if (r3PenBocIdx >= 0) {
+    const curr = nextJogos[r3PenBocIdx];
+    const hora = curr.horario || '16:10';
+    nextJogos[r3PenBocIdx] = {
+      ...curr,
+      fase: 'returno',
+      rodada: 3,
+      dataIso: '2026-12-19',
+      horario: hora,
+      rotuloData: curr.rotuloData?.startsWith('19/12')
+        ? curr.rotuloData
+        : `19/12 (Sáb) · ${hora}`,
+      placarMandante: null,
+      placarVisitante: null,
+      status: 'agendado',
+    };
+  } else {
+    const seed16 = officialById.get('jogo-16');
+    if (seed16) nextJogos.push({ ...seed16 });
+  }
+
+  // 4. Boca Juniors x Cruzeiro — 3º Sábado (19/12/2026) como agendado (sem alterar jogo-10 do turno)
+  const r3BocCruIdx = nextJogos.findIndex(
+    (j) =>
+      j.id === 'jogo-18' ||
+      (matchesPair(j, 'time-boca', 'time-cruzeiro') &&
+        j.id !== 'jogo-10' &&
+        (j.fase === 'returno' || Number(j.rodada) === 3 || j.dataIso?.slice(0, 10) === '2026-12-19'))
+  );
+  if (r3BocCruIdx >= 0) {
+    const curr = nextJogos[r3BocCruIdx];
+    const hora = curr.horario || '16:50';
+    nextJogos[r3BocCruIdx] = {
+      ...curr,
+      fase: 'returno',
+      rodada: 3,
+      dataIso: '2026-12-19',
+      horario: hora,
+      rotuloData: curr.rotuloData?.startsWith('19/12')
+        ? curr.rotuloData
+        : `19/12 (Sáb) · ${hora}`,
+      placarMandante: null,
+      placarVisitante: null,
+      status: 'agendado',
+    };
+  } else {
+    const seed18 = officialById.get('jogo-18');
+    if (seed18) nextJogos.push({ ...seed18 });
+  }
+
+  return {
+    ...state,
+    jogos: ordenarJogos(nextJogos),
+    classificacaoImportada: null,
+    rodada2SyncVersion: RODADA_2_SYNC_VERSION,
+  };
+}
+
