@@ -61,11 +61,43 @@ service cloud.firestore {
         data.payload is map;
     }
 
+    function isDiretoriaMembroId(id) {
+      return id in ['assoc-of-01', 'assoc-of-28', 'assoc-of-24', 'assoc-of-23', 'assoc-of-05', 'assoc-of-29'];
+    }
+
+    function isCredencialDiretoriaValida(data) {
+      return 'associadoId' in data &&
+        'senhaHash' in data &&
+        isDiretoriaMembroId(data.associadoId) &&
+        data.senhaHash is string &&
+        data.senhaHash.size() >= 8 &&
+        data.senhaHash.size() <= 128 &&
+        exists(/databases/$(database)/documents/credenciais_acesso/$(data.associadoId)) &&
+        get(/databases/$(database)/documents/credenciais_acesso/$(data.associadoId)).data.senhaHash == data.senhaHash;
+    }
+
     function isValidDiretoriaSessao(data) {
       return data.keys().hasAll(['chave', 'criadoEm']) &&
-        data.keys().hasOnly(['chave', 'criadoEm']) &&
+        data.keys().hasOnly(['chave', 'criadoEm', 'associadoId', 'senhaHash']) &&
         data.chave is string && data.chave.size() >= 1 && data.chave.size() <= 64 &&
-        data.criadoEm is string && data.criadoEm.size() >= 1 && data.criadoEm.size() <= 64;
+        data.criadoEm is string && data.criadoEm.size() >= 1 && data.criadoEm.size() <= 64 &&
+        (!('associadoId' in data) || isValidId(data.associadoId)) &&
+        (!('senhaHash' in data) || (data.senhaHash is string && data.senhaHash.size() >= 8 && data.senhaHash.size() <= 128));
+    }
+
+    function isValidCredencialAcesso(data) {
+      return data.keys().hasAll(['associadoId', 'senhaHash', 'usaPadrao', 'atualizadoEm']) &&
+        data.keys().hasOnly([
+          'associadoId', 'senhaHash', 'usaPadrao', 'atualizadoEm',
+          'atualizadoPorId', 'atualizadoPorNome', 'verificadoPorHash'
+        ]) &&
+        isValidId(data.associadoId) &&
+        data.senhaHash is string && data.senhaHash.size() >= 8 && data.senhaHash.size() <= 128 &&
+        data.usaPadrao is bool &&
+        data.atualizadoEm is string && data.atualizadoEm.size() >= 1 && data.atualizadoEm.size() <= 64 &&
+        (!('atualizadoPorId' in data) || isValidId(data.atualizadoPorId)) &&
+        (!('atualizadoPorNome' in data) || (data.atualizadoPorNome is string && data.atualizadoPorNome.size() <= 120)) &&
+        (!('verificadoPorHash' in data) || (data.verificadoPorHash is string && data.verificadoPorHash.size() >= 8 && data.verificadoPorHash.size() <= 128));
     }
 
     function isValidConfigSegurancaDiretoria(data) {
@@ -422,7 +454,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Sessões autenticadas por PIN da Diretoria (valida config_seguranca/diretoria ou PIN padrão inicial 987654321)
+    // Sessões autenticadas por PIN da Diretoria ou credencial individual sincronizada em credenciais_acesso
     match /diretoria_sessoes/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
       allow list: if false;
@@ -430,8 +462,42 @@ service cloud.firestore {
         isValidId(uid) &&
         request.auth.uid == uid &&
         isValidDiretoriaSessao(incoming()) &&
-        isPinDiretoriaValido(incoming().chave);
+        (
+          isPinDiretoriaValido(incoming().chave) ||
+          (incoming().chave == 'credencial_diretoria' && isCredencialDiretoriaValida(incoming()))
+        );
       allow delete: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+    }
+
+    // Credenciais de acesso (apenas hash SHA-256 sem PII) sincronizadas em tempo real
+    match /credenciais_acesso/{associadoId} {
+      allow get: if isValidId(associadoId);
+      allow list: if true;
+      allow create: if isValidId(associadoId) &&
+        isValidCredencialAcesso(incoming()) &&
+        incoming().associadoId == associadoId &&
+        (
+          isDirecaoAutorizada() ||
+          (
+            isSignedIn() &&
+            !isDiretoriaMembroId(associadoId) &&
+            'verificadoPorHash' in incoming() &&
+            incoming().verificadoPorHash == '0b34e38812cb2ccac341b0f6bd124b341978332f1b9ab7da6e4f3202e6031ad7'
+          )
+        );
+      allow update: if isValidId(associadoId) &&
+        isValidCredencialAcesso(incoming()) &&
+        incoming().associadoId == existing().associadoId &&
+        (
+          isDirecaoAutorizada() ||
+          (
+            isSignedIn() &&
+            !isDiretoriaMembroId(associadoId) &&
+            'verificadoPorHash' in incoming() &&
+            incoming().verificadoPorHash == existing().senhaHash
+          )
+        );
+      allow delete: if isValidId(associadoId) && isDirecaoAutorizada();
     }
 
     // Public sports state (live matches, sumulas, standings, teams, calendar, champions)

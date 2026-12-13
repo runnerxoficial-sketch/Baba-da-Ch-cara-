@@ -3,6 +3,8 @@ import { Associado, TimeCampeonato } from '../types/club';
 export const ADMIN_CELULAR = '75991997866';
 export const ADMIN_NOME = 'Yuri Nogueira';
 export const SENHA_PADRAO_UNICA = '987654321';
+export const DEFAULT_PASSWORD_HASH =
+  '0b34e38812cb2ccac341b0f6bd124b341978332f1b9ab7da6e4f3202e6031ad7';
 
 // Somente os 6 integrantes da Diretoria / Súmula possuem perfil individual de edição
 export const DIRETORIA_IDS = [
@@ -44,6 +46,10 @@ export async function hashSenhaCelular(senha: string): Promise<string> {
     hash = Math.imul(hash, 16777619);
   }
   return `fnv_${(hash >>> 0).toString(16)}`;
+}
+
+export function isDefaultPasswordHash(senhaHash?: string | null): boolean {
+  return !senhaHash || senhaHash === DEFAULT_PASSWORD_HASH;
 }
 
 export async function verificarSenhaUnica(

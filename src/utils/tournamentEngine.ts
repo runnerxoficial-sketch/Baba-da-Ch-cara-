@@ -294,23 +294,23 @@ export function ordenarJogos(jogos: Jogo[]): Jogo[] {
     const rB = Number(b.rodada) || 999;
     if (rA !== rB) return rA - rB;
 
+    const dA = a.dataIso || '';
+    const dB = b.dataIso || '';
+    if (dA !== dB) return dA.localeCompare(dB);
+
     if (typeof a.ordem === 'number' || typeof b.ordem === 'number') {
       const oA = typeof a.ordem === 'number' ? a.ordem : (a.numeroJogo ?? 999);
       const oB = typeof b.ordem === 'number' ? b.ordem : (b.numeroJogo ?? 999);
       if (oA !== oB) return oA - oB;
     }
 
-    const dA = a.dataIso || '';
-    const dB = b.dataIso || '';
-    if (dA !== dB) return dA.localeCompare(dB);
+    const hA = a.horario || '';
+    const hB = b.horario || '';
+    if (hA !== hB) return hA.localeCompare(hB);
 
     const nA = a.numeroJogo ?? 999;
     const nB = b.numeroJogo ?? 999;
     if (nA !== nB) return nA - nB;
-
-    const hA = a.horario || '';
-    const hB = b.horario || '';
-    if (hA !== hB) return hA.localeCompare(hB);
 
     return a.id.localeCompare(b.id);
   });

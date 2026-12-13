@@ -13,12 +13,15 @@ import {
   X,
 } from 'lucide-react';
 import { ativarSessaoDiretoriaPinFirebase } from '../services/firestoreSync';
-import { Associado, NivelAcesso } from '../types/club';
 import {
+  DEFAULT_PASSWORD_HASH,
   DIRETORIA_IDS,
+  hashSenhaCelular,
+  isDefaultPasswordHash,
   SENHA_PADRAO_UNICA,
   verificarSenhaUnica,
 } from '../utils/phoneAuth';
+import { Associado, CredencialAcessoRegistro, NivelAcesso } from '../types/club';
 
 export interface AccessSession {
   tipo: NivelAcesso;
@@ -27,6 +30,7 @@ export interface AccessSession {
 
 interface AuthGateProps {
   associados: Associado[];
+  credenciaisAcesso?: Record<string, CredencialAcessoRegistro>;
   initialProfileHint?: NivelAcesso | null;
   onLoginSuccess: (session: AccessSession) => void;
   asModal?: boolean;
@@ -35,6 +39,7 @@ interface AuthGateProps {
 
 export function AuthGate({
   associados,
+  credenciaisAcesso = {},
   initialProfileHint,
   onLoginSuccess,
   asModal = false,
@@ -47,26 +52,106 @@ export function AuthGate({
     );
   }, [associados]);
 
+  const associadosParaSelecao = useMemo(
+    () =>
+      associados
+        .filter((a) => a.status === 'ativo' && a.aprovado !== false)
+        .slice()
+        .sort((a, b) => (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR')),
+    [associados]
+  );
+
   const [perfilSelecionado, setPerfilSelecionado] = useState<NivelAcesso>(
     initialProfileHint || (asModal ? 'direcao' : 'associado')
   );
   const [diretoriaId, setDiretoriaId] = useState<string>(
     diretoriaIntegrantes[0]?.id || 'assoc-of-01'
   );
+  const [associadoSelecionadoId, setAssociadoSelecionadoId] = useState<string>('');
   const [senha, setSenha] = useState('');
   const [showSenha, setShowSenha] = useState(false);
   const [loading, setLoading] = useState(false);
   const [erro, setErro] = useState('');
+
+  const getEffectiveCredential = (membro?: Associado | null) => {
+    if (!membro) {
+      return { senhaHash: DEFAULT_PASSWORD_HASH, usaPadrao: true, fromServer: false };
+    }
+    const remote = credenciaisAcesso[membro.id];
+    if (remote && remote.senhaHash) {
+      return {
+        senhaHash: remote.senhaHash,
+        usaPadrao: remote.usaPadrao,
+        fromServer: true,
+      };
+    }
+    const localHash = membro.senhaHash || DEFAULT_PASSWORD_HASH;
+    return {
+      senhaHash: localHash,
+      usaPadrao: isDefaultPasswordHash(localHash),
+      fromServer: false,
+    };
+  };
 
   const authenticateDiretoriaWithPin = async (
     rawPin: string,
     membro: Associado
   ): Promise<boolean> => {
     const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+    const eff = getEffectiveCredential(membro);
+
+    if (!eff.usaPadrao) {
+      const localCustomOk = await verificarSenhaUnica(rawPin, eff.senhaHash);
+      if (!localCustomOk) {
+        setErro(
+          `Senha pessoal incorreta para ${membro.apelido || membro.nome}. Peça à Diretoria para resetar para ${SENHA_PADRAO_UNICA} se necessário.`
+        );
+        return false;
+      }
+      if (online) {
+        const serverRes = await ativarSessaoDiretoriaPinFirebase(rawPin, {
+          associadoId: membro.id,
+          senhaHash: eff.senhaHash,
+          usaPadrao: false,
+        });
+        if (serverRes.ok) {
+          return true;
+        }
+        if (serverRes.permissionDenied) {
+          setErro(
+            serverRes.message ||
+              'Senha pessoal da Diretoria recusada pelo Firestore.'
+          );
+          return false;
+        }
+        if (serverRes.anonymousDisabled) {
+          setErro(
+            serverRes.message ||
+              'Ative o login Anônimo no Firebase Authentication para validar o acesso da Diretoria.'
+          );
+          return false;
+        }
+      }
+      return true;
+    }
+
     if (online) {
-      const serverRes = await ativarSessaoDiretoriaPinFirebase(rawPin);
+      let serverRes = await ativarSessaoDiretoriaPinFirebase(rawPin);
       if (serverRes.ok) {
         return true;
+      }
+      if (serverRes.permissionDenied && eff.fromServer) {
+        const typedHash = await hashSenhaCelular(rawPin);
+        if (typedHash === eff.senhaHash) {
+          serverRes = await ativarSessaoDiretoriaPinFirebase(rawPin, {
+            associadoId: membro.id,
+            senhaHash: eff.senhaHash,
+            usaPadrao: false,
+          });
+          if (serverRes.ok) {
+            return true;
+          }
+        }
       }
       if (serverRes.permissionDenied) {
         setErro(
@@ -85,7 +170,7 @@ export function AuthGate({
     }
 
     // Fallback offline apenas quando realmente sem internet
-    const localOk = await verificarSenhaUnica(rawPin, membro.senhaHash);
+    const localOk = await verificarSenhaUnica(rawPin, eff.senhaHash);
     if (!localOk) {
       setErro(`Senha incorreta. A senha padrão única é ${SENHA_PADRAO_UNICA} (de 9 a 1).`);
       return false;
@@ -98,7 +183,7 @@ export function AuthGate({
     setErro('');
 
     if (!senha.trim()) {
-      setErro(`Informe a senha padrão (${SENHA_PADRAO_UNICA} — de 9 a 1).`);
+      setErro(`Informe a senha de acesso (padrão ${SENHA_PADRAO_UNICA} — de 9 a 1).`);
       return;
     }
 
@@ -116,9 +201,29 @@ export function AuthGate({
         return;
       }
 
+      if (perfilSelecionado === 'associado' && associadoSelecionadoId) {
+        const assoc = associados.find((a) => a.id === associadoSelecionadoId);
+        const eff = getEffectiveCredential(assoc);
+        const ok = await verificarSenhaUnica(senha, eff.senhaHash);
+        if (!ok) {
+          setErro(
+            eff.usaPadrao
+              ? `Senha incorreta. Digite a senha padrão ${SENHA_PADRAO_UNICA} (de 9 a 1).`
+              : `Senha pessoal incorreta para ${assoc?.apelido || assoc?.nome || 'este associado'}.`
+          );
+          return;
+        }
+        onLoginSuccess({ tipo: 'associado', associadoId: associadoSelecionadoId });
+        return;
+      }
+
       const ok = await verificarSenhaUnica(senha);
       if (!ok) {
-        setErro(`Senha incorreta. Digite a senha padrão ${SENHA_PADRAO_UNICA} (de 9 a 1).`);
+        setErro(
+          perfilSelecionado === 'associado'
+            ? `Senha incorreta. Digite ${SENHA_PADRAO_UNICA} ou selecione seu nome se você definiu uma senha pessoal.`
+            : `Senha incorreta. Digite a senha padrão ${SENHA_PADRAO_UNICA} (de 9 a 1).`
+        );
         return;
       }
       onLoginSuccess({ tipo: perfilSelecionado });
@@ -137,15 +242,15 @@ export function AuthGate({
       const targetId = membroId || diretoriaId;
       const membro = diretoriaIntegrantes.find((m) => m.id === targetId);
       if (!membro) return;
+      const eff = getEffectiveCredential(membro);
       setLoading(true);
       try {
-        if (membro.senhaHash) {
-          const padraoOk = await verificarSenhaUnica(SENHA_PADRAO_UNICA, membro.senhaHash);
-          if (!padraoOk) {
-            setSenha('');
-            setErro(`Informe a senha personalizada de ${membro.nome}.`);
-            return;
-          }
+        if (!eff.usaPadrao) {
+          setSenha('');
+          setErro(
+            `Informe a senha pessoal de ${membro.apelido || membro.nome} (ou peça para resetar para ${SENHA_PADRAO_UNICA}).`
+          );
+          return;
         }
         const ok = await authenticateDiretoriaWithPin(SENHA_PADRAO_UNICA, membro);
         if (!ok) return;
@@ -153,6 +258,20 @@ export function AuthGate({
       } finally {
         setLoading(false);
       }
+      return;
+    }
+
+    if (tipo === 'associado' && associadoSelecionadoId) {
+      const assoc = associados.find((a) => a.id === associadoSelecionadoId);
+      const eff = getEffectiveCredential(assoc);
+      if (!eff.usaPadrao) {
+        setSenha('');
+        setErro(
+          `${assoc?.apelido || assoc?.nome || 'Este associado'} usa senha pessoal. Digite-a no campo acima.`
+        );
+        return;
+      }
+      onLoginSuccess({ tipo: 'associado', associadoId: associadoSelecionadoId });
       return;
     }
 
@@ -301,6 +420,7 @@ export function AuthGate({
               {diretoriaIntegrantes.map((membro) => {
                 const selected = diretoriaId === membro.id;
                 const isMachucado = membro.statusClinico === 'afastado_machucado';
+                const eff = getEffectiveCredential(membro);
                 return (
                   <button
                     key={membro.id}
@@ -319,11 +439,18 @@ export function AuthGate({
                       <span className="font-display text-xs font-bold truncate">
                         {membro.nome}
                       </span>
-                      {isMachucado && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[9px] font-bold shrink-0">
-                          Afastado / Machucado
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!eff.usaPadrao && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#A3E635]/20 text-[#A3E635] text-[9px] font-bold">
+                            Senha pessoal
+                          </span>
+                        )}
+                        {isMachucado && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 text-[9px] font-bold">
+                            Afastado / Machucado
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="text-[10px] text-slate-400 truncate">
                       {membro.id === 'assoc-of-23'
@@ -334,6 +461,35 @@ export function AuthGate({
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {/* Seleção opcional de associado (obrigatória se definiu senha pessoal) */}
+        {perfilSelecionado === 'associado' && associadosParaSelecao.length > 0 && (
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold text-slate-300">
+              Identificação do Associado (opcional; selecione se alterou a senha):
+            </label>
+            <select
+              value={associadoSelecionadoId}
+              onChange={(e) => {
+                setAssociadoSelecionadoId(e.target.value);
+                setErro('');
+              }}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-emerald-900/70 bg-[#071716] text-xs text-white"
+            >
+              <option value="">Acesso geral de Associado (senha padrão {SENHA_PADRAO_UNICA})</option>
+              {associadosParaSelecao.map((assoc) => {
+                const eff = getEffectiveCredential(assoc);
+                return (
+                  <option key={assoc.id} value={assoc.id}>
+                    {assoc.nome}
+                    {assoc.apelido && assoc.apelido !== assoc.nome ? ` (${assoc.apelido})` : ''}
+                    {!eff.usaPadrao ? ' — Senha pessoal' : ''}
+                  </option>
+                );
+              })}
+            </select>
           </div>
         )}
 
@@ -362,11 +518,11 @@ export function AuthGate({
               <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
               <input
                 type={showSenha ? 'text' : 'password'}
-                inputMode="numeric"
+                inputMode="text"
                 autoComplete="current-password"
                 value={senha}
                 onChange={(e) => setSenha(e.target.value)}
-                placeholder="Digite 987654321 (de 9 a 1)"
+                placeholder="Digite 987654321 ou sua senha pessoal"
                 className="w-full min-h-[46px] pl-10 pr-11 rounded-xl border border-emerald-900/70 bg-[#071716] text-sm text-white placeholder:text-slate-500 font-mono"
               />
               <button

@@ -394,7 +394,7 @@
     },
     "DiretoriaSessao": {
       "title": "DiretoriaSessao",
-      "description": "PIN-verified Diretoria session record keyed by anonymous or authenticated Firebase UID.",
+      "description": "PIN-verified or personal-credential-verified Diretoria session record keyed by anonymous or authenticated Firebase UID.",
       "type": "object",
       "properties": {
         "chave": {
@@ -404,9 +404,54 @@
         "criadoEm": {
           "type": "string",
           "maxLength": 64
+        },
+        "associadoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senhaHash": {
+          "type": "string",
+          "maxLength": 128
         }
       },
       "required": ["chave", "criadoEm"]
+    },
+    "CredencialAcesso": {
+      "title": "CredencialAcesso",
+      "description": "Per-member real-time synced SHA-256 access credential hash (no PII).",
+      "type": "object",
+      "properties": {
+        "associadoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senhaHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "usaPadrao": {
+          "type": "boolean"
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "atualizadoPorId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "atualizadoPorNome": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "verificadoPorHash": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["associadoId", "senhaHash", "usaPadrao", "atualizadoEm"]
     }
   },
   "firestore": {
@@ -484,7 +529,11 @@
     },
     "/diretoria_sessoes/{uid}": {
       "schema": { "$ref": "#/entities/DiretoriaSessao" },
-      "description": "Active Diretoria PIN-verified sessions validated against config_seguranca/diretoria."
+      "description": "Active Diretoria PIN-verified sessions validated against config_seguranca/diretoria or credenciais_acesso."
+    },
+    "/credenciais_acesso/{associadoId}": {
+      "schema": { "$ref": "#/entities/CredencialAcesso" },
+      "description": "Real-time synced member password hashes (associates and Diretoria, including reset to default)."
     }
   }
 }

@@ -22,9 +22,11 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
+import { RODADA_1_SEED_VERSION } from '../data/initialData';
 import {
   Associado,
   ClubStoreState,
+  CredencialAcessoRegistro,
   EleitorExtraRodada,
   FinanceiroConfig,
   FinanceiroMovimento,
@@ -48,6 +50,11 @@ import {
   buildAutoEntradasEAreceber,
   calcularFluxoCaixaExtrato,
 } from '../utils/financeiroHelpers';
+import {
+  DEFAULT_PASSWORD_HASH,
+  hashSenhaCelular,
+  SENHA_PADRAO_UNICA,
+} from '../utils/phoneAuth';
 import {
   hasMinimumRosterIntegrity,
   normalizarIdsDeTimes,
@@ -392,7 +399,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     eleicaoCapitaesConfig: state.eleicaoCapitaesConfig,
     inscricoes2027Config: state.inscricoes2027Config,
     ausenciasDia: state.ausenciasDia || {},
-    rodada1SeedVersion: state.rodada1SeedVersion ?? 2,
+    rodada1SeedVersion: state.rodada1SeedVersion ?? RODADA_1_SEED_VERSION,
     })
   );
 }
@@ -465,10 +472,15 @@ export interface DiretoriaPinSessionResult {
 }
 
 export async function ativarSessaoDiretoriaPinFirebase(
-  pin: string
+  pin: string,
+  credencial?: {
+    associadoId: string;
+    senhaHash: string;
+    usaPadrao?: boolean;
+  }
 ): Promise<DiretoriaPinSessionResult> {
   const cleanPin = pin.trim();
-  if (!cleanPin) {
+  if (!cleanPin && !credencial?.senhaHash) {
     return { ok: false, message: 'Informe o PIN da Diretoria.' };
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -491,11 +503,25 @@ export async function ativarSessaoDiretoriaPinFirebase(
     };
   }
 
+  const usePersonalCredential = Boolean(
+    credencial?.associadoId &&
+      credencial?.senhaHash &&
+      !credencial.usaPadrao
+  );
+
   try {
-    await setDoc(doc(db, 'diretoria_sessoes', authRes.uid), {
-      chave: cleanPin,
-      criadoEm: new Date().toISOString(),
-    });
+    const body = usePersonalCredential
+      ? {
+          chave: 'credencial_diretoria',
+          associadoId: credencial!.associadoId,
+          senhaHash: credencial!.senhaHash,
+          criadoEm: new Date().toISOString(),
+        }
+      : {
+          chave: cleanPin,
+          criadoEm: new Date().toISOString(),
+        };
+    await setDoc(doc(db, 'diretoria_sessoes', authRes.uid), body);
     await waitForPendingWrites(db);
     return { ok: true, uid: authRes.uid };
   } catch (err: unknown) {
@@ -512,8 +538,10 @@ export async function ativarSessaoDiretoriaPinFirebase(
       ok: false,
       permissionDenied,
       message: permissionDenied
-        ? 'PIN da Diretoria recusado pelo Firestore (confira config_seguranca/diretoria no Console do Firebase).'
-        : `Falha ao validar PIN da Diretoria no Firestore (${code || msg}).`,
+        ? usePersonalCredential
+          ? 'Senha pessoal da Diretoria recusada pelo Firestore.'
+          : 'PIN da Diretoria recusado pelo Firestore (confira config_seguranca/diretoria no Console do Firebase).'
+        : `Falha ao validar acesso da Diretoria no Firestore (${code || msg}).`,
     };
   }
 }
@@ -622,23 +650,44 @@ function mergePublicPayloads(
       ? normalizarIdsDeTimes(rawL as ClubStoreState).nextState
       : rawL;
 
+  const sSeedVer = typeof s.rodada1SeedVersion === 'number' ? s.rodada1SeedVersion : 0;
+  const lSeedVer = typeof l.rodada1SeedVersion === 'number' ? l.rodada1SeedVersion : 0;
+  const targetSeedVer = Math.max(sSeedVer, lSeedVer);
+  const preferLocalR1Seed = lSeedVer > sSeedVer;
+  const preferServerR1Seed = sSeedVer > lSeedVer;
+
+  const r1Ids = new Set([
+    'jogo-01',
+    'jogo-02',
+    'jogo-03',
+    'jogo-04',
+    'jogo-05',
+    'jogo-06',
+    'jogo-07',
+  ]);
+  const isRodada1Jogo = (j?: Partial<Jogo>) =>
+    Boolean(j && (Number(j.rodada) === 1 || (j.id && r1Ids.has(j.id))));
+
   // 1. Jogos combinados por chaveCanonicaJogo
   const sJogos = Array.isArray(s.jogos) ? s.jogos : [];
   const lJogos = Array.isArray(l.jogos) ? l.jogos : [];
   const jogosByKey = new Map<string, Jogo>();
   const oldIdToCanonicalId = new Map<string, { targetId: string; swapped: boolean }>();
+  const r1CanonicalJogoIds = new Set<string>(r1Ids);
 
   const statusRank = (st?: Jogo['status']) =>
     st === 'finalizado' ? 3 : st === 'em_andamento' ? 2 : 1;
 
   for (const sj of sJogos) {
     jogosByKey.set(chaveCanonicaJogo(sj), sj);
+    if (isRodada1Jogo(sj)) r1CanonicalJogoIds.add(sj.id);
   }
   for (const lj of lJogos) {
     const key = chaveCanonicaJogo(lj);
     const existing = jogosByKey.get(key);
     if (!existing) {
       jogosByKey.set(key, lj);
+      if (isRodada1Jogo(lj)) r1CanonicalJogoIds.add(lj.id);
       continue;
     }
     const swapped =
@@ -647,11 +696,41 @@ function mergePublicPayloads(
     if (lj.id !== existing.id || swapped) {
       oldIdToCanonicalId.set(lj.id, { targetId: existing.id, swapped });
     }
+    if (isRodada1Jogo(existing) || isRodada1Jogo(lj)) {
+      r1CanonicalJogoIds.add(existing.id);
+      r1CanonicalJogoIds.add(lj.id);
+    }
+
     const lPm = swapped ? lj.placarVisitante : lj.placarMandante;
     const lPv = swapped ? lj.placarMandante : lj.placarVisitante;
     const sHasScore =
       existing.placarMandante !== null && existing.placarVisitante !== null;
     const lHasScore = lPm !== null && lPv !== null;
+    const isR1Pair = isRodada1Jogo(existing) || isRodada1Jogo(lj);
+
+    if (isR1Pair && (preferLocalR1Seed || preferServerR1Seed)) {
+      const winnerIsLocal = preferLocalR1Seed;
+      jogosByKey.set(key, {
+        ...existing,
+        numeroJogo: (winnerIsLocal ? lj.numeroJogo : existing.numeroJogo) ?? existing.numeroJogo,
+        ordem: (winnerIsLocal ? lj.ordem : existing.ordem) ?? existing.ordem ?? lj.ordem,
+        horario: (winnerIsLocal ? lj.horario : existing.horario) || existing.horario,
+        dataIso: (winnerIsLocal ? lj.dataIso : existing.dataIso) || existing.dataIso,
+        rotuloData: (winnerIsLocal ? lj.rotuloData : existing.rotuloData) || existing.rotuloData,
+        local: (winnerIsLocal ? lj.local : existing.local) || existing.local,
+        fase: (winnerIsLocal ? lj.fase : existing.fase) || existing.fase,
+        rodada: (winnerIsLocal ? lj.rodada : existing.rodada) ?? existing.rodada,
+        placarMandante: winnerIsLocal ? lPm : existing.placarMandante,
+        placarVisitante: winnerIsLocal ? lPv : existing.placarVisitante,
+        status: winnerIsLocal ? lj.status : existing.status,
+        observacoes: winnerIsLocal
+          ? lj.observacoes || existing.observacoes
+          : existing.observacoes || lj.observacoes,
+        manualExtra: Boolean(existing.manualExtra || lj.manualExtra),
+      });
+      continue;
+    }
+
     const preferLocalScore =
       lHasScore && (!sHasScore || localIsNewer || statusRank(lj.status) > statusRank(existing.status));
     const finalStatus =
@@ -688,7 +767,7 @@ function mergePublicPayloads(
   }
   const mergedJogos = ordenarJogos(Array.from(jogosByKey.values()));
 
-  // 2. Súmulas por jogoId canônico (preferindo mais recente ou encerrada/mais completa)
+  // 2. Súmulas por jogoId canônico (respeitando seed mais novo na 1ª rodada e mais recente/completa nas demais)
   const normalizeSumula = (sum: SumulaJogo): SumulaJogo => {
     const remap = oldIdToCanonicalId.get(sum.jogoId);
     if (!remap) return sum;
@@ -715,6 +794,62 @@ function mergePublicPayloads(
         : sum.bancoVisitanteIds,
     };
   };
+  const mergeSumulaMetadata = (winner: SumulaJogo, fallback: SumulaJogo): SumulaJogo => {
+    const winnerClockTs = typeof winner.cronometroAtualizadoEm === 'number' ? winner.cronometroAtualizadoEm : 0;
+    const fallbackClockTs = typeof fallback.cronometroAtualizadoEm === 'number' ? fallback.cronometroAtualizadoEm : 0;
+    const preservePausedFallbackClock =
+      winner.cronometroIniciadoEm !== null &&
+      fallback.cronometroIniciadoEm === null &&
+      fallbackClockTs > winnerClockTs;
+    const winnerOpTs = typeof winner.operadorAtivoEm === 'number' ? winner.operadorAtivoEm : 0;
+    const fallbackOpTs = typeof fallback.operadorAtivoEm === 'number' ? fallback.operadorAtivoEm : 0;
+    const preserveNewerLock =
+      !winner.encerrada &&
+      Boolean(fallback.operadorDispositivoId) &&
+      fallbackOpTs > winnerOpTs;
+
+    return {
+      ...winner,
+      ...(preservePausedFallbackClock
+        ? {
+            cronometroIniciadoEm: null,
+            segundosAcumulados: fallback.segundosAcumulados,
+            periodoAtual: fallback.periodoAtual,
+            parada: fallback.parada,
+            acrescimosPeriodo: fallback.acrescimosPeriodo,
+            cronometroAtualizadoEm: fallback.cronometroAtualizadoEm,
+          }
+        : {}),
+      ...(preserveNewerLock
+        ? {
+            operadorNome: fallback.operadorNome,
+            operadorDispositivoId: fallback.operadorDispositivoId,
+            operadorAtivoEm: fallback.operadorAtivoEm,
+          }
+        : {}),
+      ...(winner.votacaoCraqueEncerrada !== undefined
+        ? {}
+        : fallback.votacaoCraqueEncerrada !== undefined
+        ? { votacaoCraqueEncerrada: fallback.votacaoCraqueEncerrada }
+        : {}),
+      ...(winner.craqueVencedorId
+        ? {}
+        : fallback.craqueVencedorId
+        ? { craqueVencedorId: fallback.craqueVencedorId }
+        : {}),
+      ...(winner.craqueEncerraEm !== undefined
+        ? {}
+        : fallback.craqueEncerraEm !== undefined
+        ? { craqueEncerraEm: fallback.craqueEncerraEm }
+        : {}),
+      ...(winner.historico && winner.historico.length > 0
+        ? {}
+        : fallback.historico && fallback.historico.length > 0
+        ? { historico: fallback.historico }
+        : {}),
+    };
+  };
+
   const sumulaMap = new Map<string, SumulaJogo>();
   const scoreSumula = (sum: SumulaJogo) =>
     (sum.encerrada ? 100 : 0) +
@@ -730,29 +865,51 @@ function mergePublicPayloads(
     const prev = sumulaMap.get(norm.jogoId);
     if (!prev) {
       sumulaMap.set(norm.jogoId, norm);
+    } else if (r1CanonicalJogoIds.has(norm.jogoId) && (preferLocalR1Seed || preferServerR1Seed)) {
+      sumulaMap.set(
+        norm.jogoId,
+        preferLocalR1Seed ? mergeSumulaMetadata(norm, prev) : mergeSumulaMetadata(prev, norm)
+      );
     } else {
       const getSumulaTs = (sum: SumulaJogo) => {
         const lastHist = sum.historico?.[sum.historico.length - 1]?.dataHora;
-        return Date.parse(lastHist || sum.dataHora || '') || 0;
+        const histMs = Date.parse(lastHist || sum.dataHora || '') || 0;
+        return Math.max(
+          histMs,
+          typeof sum.cronometroAtualizadoEm === 'number' ? sum.cronometroAtualizadoEm : 0,
+          typeof sum.operadorAtivoEm === 'number' ? sum.operadorAtivoEm : 0,
+          typeof sum.ultimoInicioEm === 'number' ? sum.ultimoInicioEm : 0
+        );
       };
       const prevAt = getSumulaTs(prev);
       const nextAt = getSumulaTs(norm);
       if (nextAt > prevAt || (nextAt === prevAt && (scoreSumula(norm) > scoreSumula(prev) || localIsNewer))) {
-        sumulaMap.set(norm.jogoId, norm);
+        sumulaMap.set(norm.jogoId, mergeSumulaMetadata(norm, prev));
+      } else {
+        sumulaMap.set(norm.jogoId, mergeSumulaMetadata(prev, norm));
       }
     }
   }
   const mergedSumulas = Array.from(sumulaMap.values());
 
-  // 3. Eventos união por id (remap jogoId, mantendo timeId)
+  // 3. Eventos união por id (remap jogoId e evita manter eventos obsoletos da 1ª rodada vindos de versão antiga)
   const normalizeEvento = (ev: JogoEvento): JogoEvento => {
     const remap = oldIdToCanonicalId.get(ev.jogoId);
     return remap ? { ...ev, jogoId: remap.targetId } : ev;
   };
+  const filterSideEventos = (rawList: JogoEvento[], isOutdatedSeedSide: boolean): JogoEvento[] =>
+    rawList
+      .map(normalizeEvento)
+      .filter((ev) => {
+        if (!isOutdatedSeedSide) return true;
+        if (!r1CanonicalJogoIds.has(ev.jogoId)) return true;
+        return ev.tipo === 'substituicao';
+      });
+
   const mergedEventos = mergeArrayByIdNewest(
-    (Array.isArray(s.eventos) ? s.eventos : []).map(normalizeEvento),
-    (Array.isArray(l.eventos) ? l.eventos : []).map(normalizeEvento),
-    localIsNewer
+    filterSideEventos(Array.isArray(s.eventos) ? s.eventos : [], preferLocalR1Seed),
+    filterSideEventos(Array.isArray(l.eventos) ? l.eventos : [], preferServerR1Seed),
+    localIsNewer || preferLocalR1Seed
   );
 
   // 4. Associados — preserva timeId/numeroCamisa/ehGoleiro/ehCapitao se presentes em qualquer lado
@@ -838,6 +995,7 @@ function mergePublicPayloads(
       ),
       votacaoRodadasLiberadas: votacaoLiberadas,
       classificacaoImportada: classificacaoImportada ?? null,
+      rodada1SeedVersion: targetSeedVer,
       ausenciasDia: {
         ...(localIsNewer ? s.ausenciasDia || {} : l.ausenciasDia || {}),
         ...(localIsNewer ? l.ausenciasDia || {} : s.ausenciasDia || {}),
@@ -2865,6 +3023,7 @@ export interface RealtimeSubscriptionsCallbacks {
   onMemorialHomenagens?: (homenagens: MemorialHomenagem[]) => void;
   onEleicaoCapitaesVotos?: (votos: VotoEleicaoCapitao[]) => void;
   onInscricoes2027?: (inscs: InscricaoCampeonatoRegistro[]) => void;
+  onCredenciaisAcesso?: (credenciais: Record<string, CredencialAcessoRegistro>) => void;
   onError?: (err: unknown) => void;
 }
 
@@ -3164,6 +3323,38 @@ export function subscribeRealtimeClubData(
     )
   );
 
+  // Sincronização em tempo real das credenciais de acesso (para login e reset de senha sem PII)
+  if (typeof navigator === 'undefined' || navigator.onLine) {
+    void getDocsFromServer(collection(db, 'credenciais_acesso'))
+      .then((snap) => {
+        if (!active) return;
+        const map: Record<string, CredencialAcessoRegistro> = {};
+        for (const d of snap.docs) {
+          const parsed = parseCredencialAcessoDoc(d.data() as Record<string, unknown>, d.id);
+          if (parsed) map[parsed.associadoId] = parsed;
+        }
+        callbacks.onCredenciaisAcesso?.(map);
+      })
+      .catch(() => {
+        // onSnapshot abaixo assume
+      });
+  }
+
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'credenciais_acesso'),
+      (snap) => {
+        const map: Record<string, CredencialAcessoRegistro> = {};
+        for (const d of snap.docs) {
+          const parsed = parseCredencialAcessoDoc(d.data() as Record<string, unknown>, d.id);
+          if (parsed) map[parsed.associadoId] = parsed;
+        }
+        callbacks.onCredenciaisAcesso?.(map);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'credenciais_acesso')
+    )
+  );
+
   return () => {
     active = false;
     unsubs.forEach((fn) => fn());
@@ -3344,3 +3535,110 @@ export async function pushBabaRapidoSyncToFirestore(
     };
   }
 }
+
+export function parseCredencialAcessoDoc(
+  raw: Record<string, unknown>,
+  fallbackId: string
+): CredencialAcessoRegistro | null {
+  const associadoId =
+    typeof raw.associadoId === 'string' && raw.associadoId.trim()
+      ? raw.associadoId.trim()
+      : fallbackId;
+  const senhaHash = typeof raw.senhaHash === 'string' ? raw.senhaHash.trim() : '';
+  if (!associadoId || !senhaHash) return null;
+  return {
+    associadoId,
+    senhaHash,
+    usaPadrao: typeof raw.usaPadrao === 'boolean' ? raw.usaPadrao : senhaHash === DEFAULT_PASSWORD_HASH,
+    atualizadoEm:
+      typeof raw.atualizadoEm === 'string' && raw.atualizadoEm.trim()
+        ? raw.atualizadoEm
+        : new Date().toISOString(),
+    ...(typeof raw.atualizadoPorId === 'string' ? { atualizadoPorId: raw.atualizadoPorId } : {}),
+    ...(typeof raw.atualizadoPorNome === 'string' ? { atualizadoPorNome: raw.atualizadoPorNome } : {}),
+  };
+}
+
+export async function pushCredencialAcessoToFirestore(params: {
+  associadoId: string;
+  senhaHash: string;
+  usaPadrao?: boolean;
+  atualizadoPorId?: string;
+  atualizadoPorNome?: string;
+  verificadoPorHash?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const safeId = params.associadoId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const safeHash = params.senhaHash.trim();
+  if (!safeId || safeHash.length < 8) {
+    return { ok: false, error: 'Credencial inválida para gravação.' };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      error: 'Sem conexão com a internet. Conecte-se para sincronizar a nova senha no Firestore.',
+    };
+  }
+  if (!auth.currentUser) {
+    const authRes = await ensureAnonymousFirebaseAuth();
+    if (!authRes.ok) {
+      return {
+        ok: false,
+        error:
+          authRes.message ||
+          'Não foi possível autenticar a sessão no Firebase para salvar a senha.',
+      };
+    }
+  }
+  const path = `credenciais_acesso/${safeId}`;
+  try {
+    const usaPadrao =
+      typeof params.usaPadrao === 'boolean'
+        ? params.usaPadrao
+        : safeHash === DEFAULT_PASSWORD_HASH;
+    const body = stripUndefinedDeep({
+      associadoId: safeId,
+      senhaHash: safeHash,
+      usaPadrao,
+      atualizadoEm: new Date().toISOString(),
+      ...(params.atualizadoPorId
+        ? { atualizadoPorId: params.atualizadoPorId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) }
+        : {}),
+      ...(params.atualizadoPorNome
+        ? { atualizadoPorNome: params.atualizadoPorNome.trim().slice(0, 120) }
+        : {}),
+      ...(params.verificadoPorHash ? { verificadoPorHash: params.verificadoPorHash.trim() } : {}),
+    });
+    await setDoc(doc(db, 'credenciais_acesso', safeId), body);
+    await waitForPendingWrites(db);
+    return { ok: true };
+  } catch (err: unknown) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error:
+        msg.includes('permission') || msg.includes('PERMISSION_DENIED')
+          ? 'Sem permissão no Firestore para atualizar esta senha. Verifique seu acesso ou a senha atual.'
+          : `Falha ao salvar senha no Firestore: ${msg}`,
+    };
+  }
+}
+
+export async function resetCredencialAcessoToDefaultInFirestore(params: {
+  associadoId: string;
+  atualizadoPorId?: string;
+  atualizadoPorNome?: string;
+  verificadoPorHash?: string;
+}): Promise<{ ok: boolean; senhaHash: string; error?: string }> {
+  const defaultHash = await hashSenhaCelular(SENHA_PADRAO_UNICA);
+  const res = await pushCredencialAcessoToFirestore({
+    associadoId: params.associadoId,
+    senhaHash: defaultHash,
+    usaPadrao: true,
+    atualizadoPorId: params.atualizadoPorId,
+    atualizadoPorNome: params.atualizadoPorNome,
+    verificadoPorHash: params.verificadoPorHash,
+  });
+  return { ...res, senhaHash: defaultHash };
+}
+

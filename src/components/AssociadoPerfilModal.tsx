@@ -1,8 +1,22 @@
 import { ChangeEvent, useMemo, useState } from 'react';
-import { Award, CalendarDays, Camera, CheckCircle2, Phone, Scale, Shield, Star, Trophy, X } from 'lucide-react';
+import {
+  Award,
+  CalendarDays,
+  Camera,
+  CheckCircle2,
+  KeyRound,
+  Phone,
+  RotateCcw,
+  Scale,
+  Shield,
+  Star,
+  Trophy,
+  X,
+} from 'lucide-react';
 import {
   Associado,
   CampeaoHistorico,
+  CredencialAcessoRegistro,
   Jogo,
   JogoEvento,
   NivelAcesso,
@@ -10,7 +24,13 @@ import {
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
-import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
+import {
+  formatarCelular,
+  isDefaultPasswordHash,
+  isDiretoriaId,
+  normalizarCelular,
+  SENHA_PADRAO_UNICA,
+} from '../utils/phoneAuth';
 import { formatBRL, formatDataBR } from '../utils/financeiroHelpers';
 import {
   calcularTitulosEParticipacoesJogador,
@@ -30,7 +50,14 @@ interface AssociadoPerfilModalProps {
   jogos?: Jogo[];
   eventos?: JogoEvento[];
   sumulas?: SumulaJogo[];
+  credenciaisAcesso?: Record<string, CredencialAcessoRegistro>;
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
+  onResetOrSetUserPassword?: (params: {
+    associadoId: string;
+    novaSenha?: string;
+    resetToDefault?: boolean;
+    senhaAtual?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
 }
 
 function getAthleteInitials(nome: string): string {
@@ -83,12 +110,22 @@ export function AssociadoPerfilModal({
   campeoesHistoricos = [],
   disciplinaProcessos = [],
   jogos = [],
+  credenciaisAcesso = {},
   onUpdateAssociado,
+  onResetOrSetUserPassword,
 }: AssociadoPerfilModalProps) {
   const [apelido, setApelido] = useState(associado?.apelido || '');
   const [posicao, setPosicao] = useState<Associado['posicao']>(associado?.posicao || 'Linha');
   const [telefoneDraft, setTelefoneDraft] = useState(associado?.telefone || '');
   const [editOpen, setEditOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [senhaAtualDraft, setSenhaAtualDraft] = useState('');
+  const [novaSenhaDraft, setNovaSenhaDraft] = useState('');
+  const [confirmaSenhaDraft, setConfirmaSenhaDraft] = useState('');
+  const [passwordLoading, setPasswordLoading] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
   const [photoMsg, setPhotoMsg] = useState('');
 
   const historicoAtleta = useMemo(() => {
@@ -157,6 +194,74 @@ export function AssociadoPerfilModal({
 
   const isDirecao = nivelAcesso === 'direcao';
   const canEditProfile = isDirecao || (Boolean(currentUserId) && currentUserId === associado.id);
+  const credencialRegistro = credenciaisAcesso[associado.id];
+  const usesDefaultPassword = credencialRegistro
+    ? credencialRegistro.usaPadrao
+    : isDefaultPasswordHash(associado.senhaHash);
+
+  const handleDefinePassword = async () => {
+    if (!onResetOrSetUserPassword) return;
+    setPasswordFeedback(null);
+    if (novaSenhaDraft.trim().length < 4) {
+      setPasswordFeedback({ ok: false, text: 'A nova senha deve ter pelo menos 4 caracteres.' });
+      return;
+    }
+    if (novaSenhaDraft.trim() !== confirmaSenhaDraft.trim()) {
+      setPasswordFeedback({ ok: false, text: 'As senhas digitadas não coincidem.' });
+      return;
+    }
+    if (!isDirecao && !senhaAtualDraft.trim()) {
+      setPasswordFeedback({
+        ok: false,
+        text: `Informe a senha atual (padrão ${SENHA_PADRAO_UNICA}).`,
+      });
+      return;
+    }
+    setPasswordLoading(true);
+    try {
+      const res = await onResetOrSetUserPassword({
+        associadoId: associado.id,
+        novaSenha: novaSenhaDraft.trim(),
+        senhaAtual: senhaAtualDraft.trim() || undefined,
+      });
+      setPasswordFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        setSenhaAtualDraft('');
+        setNovaSenhaDraft('');
+        setConfirmaSenhaDraft('');
+      }
+    } finally {
+      setPasswordLoading(false);
+    }
+  };
+
+  const handleResetDefaultPassword = async () => {
+    if (!onResetOrSetUserPassword) return;
+    setPasswordFeedback(null);
+    if (!isDirecao && !senhaAtualDraft.trim()) {
+      setPasswordFeedback({
+        ok: false,
+        text: 'Informe a senha atual para resetar para o padrão.',
+      });
+      return;
+    }
+    setPasswordLoading(true);
+    try {
+      const res = await onResetOrSetUserPassword({
+        associadoId: associado.id,
+        resetToDefault: true,
+        senhaAtual: senhaAtualDraft.trim() || undefined,
+      });
+      setPasswordFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        setSenhaAtualDraft('');
+        setNovaSenhaDraft('');
+        setConfirmaSenhaDraft('');
+      }
+    } finally {
+      setPasswordLoading(false);
+    }
+  };
 
   const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     if (!canEditProfile) return;
@@ -585,6 +690,106 @@ export function AssociadoPerfilModal({
                       Salvar
                     </button>
                   </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {canEditProfile && onResetOrSetUserPassword && (
+            <div className="pt-1">
+              {!passwordOpen ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasswordFeedback(null);
+                    setPasswordOpen(true);
+                  }}
+                  className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                  <span>Resetar / Definir Senha</span>
+                </button>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
+                      <span>Senha de Acesso</span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        usesDefaultPassword
+                          ? 'bg-slate-200 dark:bg-[#112E2B] text-slate-700 dark:text-slate-300'
+                          : 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
+                      }`}
+                    >
+                      {usesDefaultPassword ? `Padrão (${SENHA_PADRAO_UNICA})` : 'Personalizada'}
+                    </span>
+                  </div>
+
+                  {!isDirecao && (
+                    <input
+                      type="password"
+                      value={senhaAtualDraft}
+                      onChange={(e) => setSenhaAtualDraft(e.target.value)}
+                      placeholder={`Senha atual (padrão ${SENHA_PADRAO_UNICA})`}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                    />
+                  )}
+                  <input
+                    type="password"
+                    value={novaSenhaDraft}
+                    onChange={(e) => setNovaSenhaDraft(e.target.value)}
+                    placeholder="Nova senha (mín. 4 caracteres)"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="password"
+                    value={confirmaSenhaDraft}
+                    onChange={(e) => setConfirmaSenhaDraft(e.target.value)}
+                    placeholder="Confirmar nova senha"
+                    className="w-full min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={passwordLoading}
+                      onClick={handleDefinePassword}
+                      className="min-h-[38px] px-3 rounded-lg bg-[#A3E635] text-[#071716] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      {passwordLoading ? 'Salvando...' : 'Definir nova senha'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={passwordLoading}
+                      onClick={handleResetDefaultPassword}
+                      className="min-h-[38px] px-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span>Resetar ({SENHA_PADRAO_UNICA})</span>
+                    </button>
+                  </div>
+
+                  {passwordFeedback && (
+                    <p
+                      className={`text-[11px] font-medium p-2.5 rounded-lg border ${
+                        passwordFeedback.ok
+                          ? 'bg-[#A3E635]/10 border-[#A3E635]/35 text-emerald-700 dark:text-[#A3E635]'
+                          : 'bg-red-500/10 border-red-500/35 text-red-500'
+                      }`}
+                    >
+                      {passwordFeedback.text}
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setPasswordOpen(false)}
+                    className="w-full min-h-[34px] rounded-lg bg-slate-200 dark:bg-[#112E2B] text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Fechar painel de senha
+                  </button>
                 </div>
               )}
             </div>

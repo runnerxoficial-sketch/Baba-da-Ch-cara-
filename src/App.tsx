@@ -47,7 +47,7 @@ import { ImportarCopaFacilModal } from './components/ImportarCopaFacilModal';
 import { MaisMenuModal } from './components/MaisMenuModal';
 import { MemorialSection } from './components/MemorialSection';
 import { SqlSchemaModal } from './components/SqlSchemaModal';
-import { SumulaModal } from './components/SumulaModal';
+import { getSumulaDeviceId, SumulaModal } from './components/SumulaModal';
 import {
   VotacaoCapitaesTab,
   VotosSelecaoSyncStatus,
@@ -85,6 +85,7 @@ import {
   mergeAssociadosContacts,
   PublicPublishResult,
   PublicSyncFeedback,
+  pushCredencialAcessoToFirestore,
   pushFinanceiroConfigToFirestore,
   pushFinanceiroMovimentoToFirestore,
   pushBabaRapidoSyncToFirestore,
@@ -95,6 +96,7 @@ import {
   pushPublicStateConfirmedToFirestore,
   pushPublicStateToFirestore,
   pushVotoCraqueToFirestore,
+  resetCredencialAcessoToDefaultInFirestore,
   resetFinanceiroInFirestore,
   submitVotoEleicaoCapitaoToFirestore,
   submitVotoSelecaoToFirestore,
@@ -106,12 +108,15 @@ import {
 } from './services/firestoreSync';
 import {
   ADMIN_CELULAR,
+  DEFAULT_PASSWORD_HASH,
   getCapitaesObrigatoriosDosTimes,
+  hashSenhaCelular,
   isAssociadoAprovado,
   isDiretoriaId,
   isYuriDirecao,
   isYuriPrincipal,
   normalizarCelular,
+  SENHA_PADRAO_UNICA,
 } from './utils/phoneAuth';
 import {
   APP_BUILD_VERSION_LABEL,
@@ -135,6 +140,7 @@ import {
   ClubeSubTab,
   CompetenciaMensal,
   ConfiguracoesAssociacao,
+  CredencialAcessoRegistro,
   DisciplinaConfig,
   EleicaoCapitaesConfig,
   EventoPontuacao,
@@ -206,7 +212,10 @@ const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: 'atualizacoes', label: 'Atualizações' },
 ];
 
-function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
+function hydrateStore(
+  parsed: Partial<ClubStoreState> | null,
+  preserveVotes = false
+): ClubStoreState {
   if (!parsed || typeof parsed !== 'object') return INITIAL_STATE;
 
   // Garante os 6 integrantes oficiais da Diretoria / Súmula e preserva elencos/cadastros existentes (sem descartar quando < 45)
@@ -380,13 +389,21 @@ function hydrateStore(parsed: Partial<ClubStoreState> | null): ClubStoreState {
     gols: Array.isArray(parsed.gols) ? parsed.gols : [],
     escalacoes: Array.isArray(parsed.escalacoes) ? parsed.escalacoes : [],
     eventos: Array.isArray(parsed.eventos) ? parsed.eventos : [],
-    sumulas: Array.isArray(parsed.sumulas) ? parsed.sumulas : [],
+    sumulas: Array.isArray(parsed.sumulas)
+      ? parsed.sumulas.map((s) =>
+          !s.encerrada && s.duracaoTempoMin === 20
+            ? { ...s, duracaoTempoMin: 10 }
+            : s
+        )
+      : [],
     presencas: Array.isArray(parsed.presencas) ? parsed.presencas : [],
     calendarioPresencas: Array.isArray(parsed.calendarioPresencas)
       ? parsed.calendarioPresencas
       : [],
-    votosCraque: [],
-    votosCapitaes: [],
+    votosCraque:
+      preserveVotes && Array.isArray(parsed.votosCraque) ? parsed.votosCraque : [],
+    votosCapitaes:
+      preserveVotes && Array.isArray(parsed.votosCapitaes) ? parsed.votosCapitaes : [],
     revelacoesRodada: Array.isArray(parsed.revelacoesRodada) ? parsed.revelacoesRodada : [],
     votacaoRodadasLiberadas: Array.isArray(parsed.votacaoRodadasLiberadas)
       ? parsed.votacaoRodadasLiberadas
@@ -671,6 +688,11 @@ export default function App() {
     timeLabel?: string;
     errorMessage?: string;
   }>({ status: 'idle' });
+  const [credenciaisAcesso, setCredenciaisAcesso] = useState<
+    Record<string, CredencialAcessoRegistro>
+  >({});
+  const credenciaisAcessoRef = useRef(credenciaisAcesso);
+  credenciaisAcessoRef.current = credenciaisAcesso;
 
   const isOnline = useOnlineStatus();
   const { isInstalled: pwaInstalled, triggerInstall } = usePWAInstall();
@@ -710,7 +732,7 @@ export default function App() {
 
   const loggedAssociado = useMemo(
     () =>
-      session?.tipo === 'direcao' && session.associadoId
+      session?.tipo !== 'convidado' && session?.associadoId
         ? store.associados.find((a) => a.id === session.associadoId) ?? null
         : null,
     [store.associados, session]
@@ -920,6 +942,12 @@ export default function App() {
           const prevMap = new Map(prev.associados.map((a) => [a.id, a]));
           mergedAssocs = remoteAssocs.map((ra) => {
             const local = prevMap.get(ra.id);
+            const cred = credenciaisAcessoRef.current[ra.id];
+            const resolvedSenhaHash = cred
+              ? cred.usaPadrao
+                ? DEFAULT_PASSWORD_HASH
+                : cred.senhaHash
+              : ra.senhaHash || local?.senhaHash;
             return {
               ...ra,
               timeId: ra.timeId || local?.timeId,
@@ -928,7 +956,7 @@ export default function App() {
               ehCapitao: ra.ehCapitao ?? local?.ehCapitao,
               telefone: ra.telefone || local?.telefone || '',
               email: ra.email || local?.email || '',
-              senhaHash: ra.senhaHash || local?.senhaHash,
+              senhaHash: resolvedSenhaHash,
             };
           });
           // Só preserva cadastros locais ausentes no remoto se houver fila offline pendente
@@ -946,37 +974,65 @@ export default function App() {
         delete safePayload.eleitoresTokens;
         delete safePayload.eleitoresExtras;
         delete safePayload.anulacoesVoto;
-        return hydrateStore({
-          ...prev,
-          ...safePayload,
-          rodada1SeedVersion:
-            typeof safePayload.rodada1SeedVersion === 'number'
-              ? safePayload.rodada1SeedVersion
-              : 0,
-          disciplinaScopeVersion:
-            typeof safePayload.disciplinaScopeVersion === 'number'
-              ? safePayload.disciplinaScopeVersion
-              : 0,
-          classificacaoImportada: payload.classificacaoImportada ?? null,
-          associados: mergedAssocs,
-          financeiroResumoPublico: payload.financeiroResumoPublico,
-          ...(isDirecaoPriv
-            ? {}
-            : {
-                anulacoesVoto: [],
-              }),
-          ...(manterFinanceiroPrivado
-            ? {}
-            : {
-                pagamentos: [],
-                participacoesMensais: [],
-                financeiroMovimentos: [],
-                financeiroConfig: {
-                  ...INITIAL_STATE.financeiroConfig,
-                  saldoInicial: 0,
-                },
-              }),
-        });
+        delete safePayload.votosCraque;
+        delete safePayload.votosCapitaes;
+        if (!forceOverwrite && Array.isArray(safePayload.sumulas)) {
+          safePayload.sumulas = safePayload.sumulas.map((rs) => {
+            const localSum = prev.sumulas.find((s) => s.jogoId === rs.jogoId);
+            if (
+              localSum &&
+              localSum.cronometroIniciadoEm === null &&
+              typeof localSum.cronometroAtualizadoEm === 'number' &&
+              rs.cronometroIniciadoEm !== null &&
+              (rs.cronometroAtualizadoEm ?? 0) < localSum.cronometroAtualizadoEm
+            ) {
+              return {
+                ...rs,
+                cronometroIniciadoEm: null,
+                segundosAcumulados: localSum.segundosAcumulados,
+                periodoAtual: localSum.periodoAtual,
+                parada: localSum.parada,
+                acrescimosPeriodo: localSum.acrescimosPeriodo,
+                cronometroAtualizadoEm: localSum.cronometroAtualizadoEm,
+              };
+            }
+            return rs;
+          });
+        }
+        return hydrateStore(
+          {
+            ...prev,
+            ...safePayload,
+            rodada1SeedVersion:
+              typeof safePayload.rodada1SeedVersion === 'number'
+                ? safePayload.rodada1SeedVersion
+                : 0,
+            disciplinaScopeVersion:
+              typeof safePayload.disciplinaScopeVersion === 'number'
+                ? safePayload.disciplinaScopeVersion
+                : 0,
+            classificacaoImportada: payload.classificacaoImportada ?? null,
+            associados: mergedAssocs,
+            financeiroResumoPublico: payload.financeiroResumoPublico,
+            ...(isDirecaoPriv
+              ? {}
+              : {
+                  anulacoesVoto: [],
+                }),
+            ...(manterFinanceiroPrivado
+              ? {}
+              : {
+                  pagamentos: [],
+                  participacoesMensais: [],
+                  financeiroMovimentos: [],
+                  financeiroConfig: {
+                    ...INITIAL_STATE.financeiroConfig,
+                    saldoInicial: 0,
+                  },
+                }),
+          },
+          true
+        );
       });
       if ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION && !meta?.fromCache) {
         setNeedsRemoteRodada1Publish(true);
@@ -1132,17 +1188,45 @@ export default function App() {
     setNeedsRemoteRodada1Publish(false);
     let cancelled = false;
     void (async () => {
-      const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current);
-      if (!cancelled && pubRes.ok) {
+      const pubRes = await pushPublicStateConfirmedToFirestore(storeRef.current, {
+        baseRevision: lastKnownServerRevisionRef.current,
+        localEditedAtIso: new Date().toISOString(),
+      });
+      if (cancelled) return;
+      if (pubRes.ok) {
+        if (typeof pubRes.newRevision === 'number') {
+          lastKnownServerRevisionRef.current = pubRes.newRevision;
+        }
+        const ts = pubRes.updatedAt || new Date().toISOString();
+        lastAppliedServerUpdatedAtRef.current = ts;
         setSyncStatus('live');
         setLastUpdatedLabel('agora');
-        setLastServerUpdatedIso(pubRes.updatedAt || new Date().toISOString());
+        setLastServerUpdatedIso(ts);
+        if (pubRes.mergedFromServer && pubRes.mergedPayload) {
+          applyRemotePublicPayload(
+            pubRes.mergedPayload,
+            ts,
+            { fromCache: false, revision: pubRes.newRevision },
+            true
+          );
+        }
+      } else {
+        if (pubRes.queued) {
+          markPendingPublicPublish(true);
+        }
+        rodada1AutoSyncedRef.current = false;
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [isDiretoriaFirestoreAuthed, isOnline, needsRemoteRodada1Publish]);
+  }, [
+    isDiretoriaFirestoreAuthed,
+    isOnline,
+    needsRemoteRodada1Publish,
+    applyRemotePublicPayload,
+    markPendingPublicPublish,
+  ]);
 
   // Notificações em tempo real para o Presidente (quem votou + horário, sem revelar escolhas)
   const processPresidentVoteNotifications = useCallback((incomingVotes: VotoCapitaoRodada[]) => {
@@ -1349,6 +1433,20 @@ export default function App() {
       },
       onInscricoes2027: (inscricoes2027) => {
         setStore((prev) => ({ ...prev, inscricoes2027 }));
+      },
+      onCredenciaisAcesso: (credMap) => {
+        setCredenciaisAcesso(credMap);
+        setStore((prev) => ({
+          ...prev,
+          associados: prev.associados.map((a) => {
+            const c = credMap[a.id];
+            if (!c) return a;
+            return {
+              ...a,
+              senhaHash: c.usaPadrao ? DEFAULT_PASSWORD_HASH : c.senhaHash,
+            };
+          }),
+        }));
       },
       onError: () => {
         if (!navigator.onLine) setSyncStatus('offline');
@@ -1800,7 +1898,7 @@ export default function App() {
         arbitro: store.configuracoes.presidente,
         local: jogo.local || store.campeonatoAtual.localPadrao,
         dataHora: jogo.rotuloData,
-        duracaoTempoMin: 20,
+        duracaoTempoMin: 10,
         periodoAtual: 'nao_iniciado',
         cronometroIniciadoEm: null,
         segundosAcumulados: 0,
@@ -1877,7 +1975,7 @@ export default function App() {
             arbitro: prev.configuracoes.presidente,
             local: novoJogo.local || prev.campeonatoAtual.localPadrao,
             dataHora: novoJogo.rotuloData,
-            duracaoTempoMin: 20,
+            duracaoTempoMin: 10,
             periodoAtual: 'nao_iniciado',
             cronometroIniciadoEm: null,
             segundosAcumulados: 0,
@@ -1949,7 +2047,27 @@ export default function App() {
     );
   };
 
-  const closeSumula = () => {
+  const closeSumula = (skipRelease = false) => {
+    const closingId = activeSumulaJogoId;
+    if (!skipRelease && closingId && isDiretoriaAtivaRef.current) {
+      const curSum = storeRef.current.sumulas.find((s) => s.jogoId === closingId);
+      const myDeviceId = getSumulaDeviceId();
+      if (curSum && !curSum.encerrada && curSum.operadorDispositivoId === myDeviceId) {
+        void commitSumulaStore((prev) => ({
+          ...prev,
+          sumulas: prev.sumulas.map((s) =>
+            s.jogoId === closingId
+              ? {
+                  ...s,
+                  operadorNome: undefined,
+                  operadorDispositivoId: undefined,
+                  operadorAtivoEm: null,
+                }
+              : s
+          ),
+        }));
+      }
+    }
     setActiveSumulaJogoId(null);
     setSumulaSyncStatus({ status: 'idle' });
     try {
@@ -1959,6 +2077,120 @@ export default function App() {
     } catch {
       // ignore
     }
+  };
+
+  const handleResetOrSetUserPassword = async (params: {
+    associadoId: string;
+    novaSenha?: string;
+    resetToDefault?: boolean;
+    senhaAtual?: string;
+  }): Promise<{ ok: boolean; message: string }> => {
+    const isSelf = Boolean(loggedAssociado && loggedAssociado.id === params.associadoId);
+    if (!isDiretoriaAtivaRef.current && !isSelf) {
+      return {
+        ok: false,
+        message: 'Sem permissão para alterar a senha de outro usuário.',
+      };
+    }
+
+    const targetAssoc = storeRef.current.associados.find((a) => a.id === params.associadoId);
+    const targetName = targetAssoc?.apelido || targetAssoc?.nome || params.associadoId;
+    const currentCred = credenciaisAcessoRef.current[params.associadoId];
+    const currentEffectiveHash =
+      currentCred?.senhaHash || targetAssoc?.senhaHash || DEFAULT_PASSWORD_HASH;
+
+    let verificadoPorHash: string | undefined;
+    if (!isDiretoriaAtivaRef.current) {
+      if (!params.senhaAtual?.trim()) {
+        return {
+          ok: false,
+          message: `Informe a senha atual (padrão ${SENHA_PADRAO_UNICA}).`,
+        };
+      }
+      const typedCurrentHash = await hashSenhaCelular(params.senhaAtual.trim());
+      if (typedCurrentHash !== currentEffectiveHash) {
+        return { ok: false, message: 'Senha atual incorreta.' };
+      }
+      verificadoPorHash = typedCurrentHash;
+    }
+
+    const actorId = loggedAssociado?.id;
+    const actorNome =
+      loggedAssociado?.apelido || loggedAssociado?.nome || storeRef.current.configuracoes.presidente;
+
+    let finalHash = DEFAULT_PASSWORD_HASH;
+    let usaPadrao = true;
+
+    if (params.resetToDefault) {
+      const res = await resetCredencialAcessoToDefaultInFirestore({
+        associadoId: params.associadoId,
+        atualizadoPorId: actorId,
+        atualizadoPorNome: actorNome,
+        verificadoPorHash,
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.error || 'Erro ao resetar senha no Firestore.' };
+      }
+      finalHash = res.senhaHash;
+      usaPadrao = true;
+    } else {
+      const cleanNova = (params.novaSenha || '').trim();
+      if (cleanNova.length < 4) {
+        return { ok: false, message: 'A nova senha deve ter pelo menos 4 caracteres.' };
+      }
+      finalHash = await hashSenhaCelular(cleanNova);
+      usaPadrao = finalHash === DEFAULT_PASSWORD_HASH;
+      const res = await pushCredencialAcessoToFirestore({
+        associadoId: params.associadoId,
+        senhaHash: finalHash,
+        usaPadrao,
+        atualizadoPorId: actorId,
+        atualizadoPorNome: actorNome,
+        verificadoPorHash,
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.error || 'Erro ao salvar senha no Firestore.' };
+      }
+    }
+
+    const updatedRecord: CredencialAcessoRegistro = {
+      associadoId: params.associadoId,
+      senhaHash: finalHash,
+      usaPadrao,
+      atualizadoEm: new Date().toISOString(),
+      atualizadoPorId: actorId,
+      atualizadoPorNome: actorNome,
+    };
+    setCredenciaisAcesso((prev) => ({
+      ...prev,
+      [params.associadoId]: updatedRecord,
+    }));
+
+    if (isDiretoriaAtivaRef.current) {
+      commitStore(
+        (prev) => ({
+          ...prev,
+          associados: prev.associados.map((a) =>
+            a.id === params.associadoId ? { ...a, senhaHash: finalHash } : a
+          ),
+        }),
+        true
+      );
+    } else {
+      setStore((prev) => ({
+        ...prev,
+        associados: prev.associados.map((a) =>
+          a.id === params.associadoId ? { ...a, senhaHash: finalHash } : a
+        ),
+      }));
+    }
+
+    return {
+      ok: true,
+      message: usaPadrao
+        ? `Senha de ${targetName} resetada para o padrão (${SENHA_PADRAO_UNICA}) e sincronizada em tempo real.`
+        : `Nova senha de ${targetName} salva e sincronizada em tempo real.`,
+    };
   };
 
   // Publica automaticamente resultado da rodada quando o prazo expirar naturalmente (respeita ocultação manual revelada: false)
@@ -2284,7 +2516,7 @@ export default function App() {
       },
       true
     );
-    closeSumula();
+    closeSumula(true);
   };
 
   const handleDesfazerInicioSumula = (jogoId: string, sumulaResetada: SumulaJogo) => {
@@ -2333,7 +2565,7 @@ export default function App() {
       }),
       true
     );
-    closeSumula();
+    closeSumula(true);
   };
 
   const handleAdiarJogo = (
@@ -2365,7 +2597,7 @@ export default function App() {
       }),
       true
     );
-    closeSumula();
+    closeSumula(true);
   };
 
   const handleRestoreBaselineSumula = (
@@ -2388,7 +2620,7 @@ export default function App() {
         ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaSnapshot : s))
         : [...prev.sumulas, sumulaSnapshot],
     }));
-    closeSumula();
+    closeSumula(true);
   };
 
   const handleAddEvento = (novo: Omit<JogoEvento, 'id' | 'criadoEm'>) => {
@@ -2496,6 +2728,7 @@ export default function App() {
                 periodoAtual: s.periodoAtual === 'encerrado' ? '2T' : s.periodoAtual,
                 parada: true,
                 cronometroIniciadoEm: null,
+                cronometroAtualizadoEm: Date.now(),
                 historico: [
                   ...(s.historico ?? []),
                   {
@@ -4784,6 +5017,7 @@ export default function App() {
       {/* Modais Globais */}
       {activeSumulaJogo && (
         <SumulaModal
+          key={activeSumulaJogo.id}
           open={Boolean(activeSumulaJogo)}
           onClose={closeSumula}
           nivelAcesso={nivelAcesso}
@@ -4801,7 +5035,7 @@ export default function App() {
               arbitro: store.configuracoes.presidente,
               local: activeSumulaJogo.local || store.campeonatoAtual.localPadrao,
               dataHora: activeSumulaJogo.rotuloData,
-              duracaoTempoMin: 20,
+              duracaoTempoMin: 10,
               periodoAtual: 'nao_iniciado',
               cronometroIniciadoEm: null,
               segundosAcumulados: 0,
@@ -4864,6 +5098,8 @@ export default function App() {
         jogos={store.jogos}
         eventos={store.eventos}
         sumulas={store.sumulas}
+        credenciaisAcesso={credenciaisAcesso}
+        onResetOrSetUserPassword={handleResetOrSetUserPassword}
         onUpdateAssociado={(id, patch) => {
           if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) return;
           commitStore(
@@ -4883,6 +5119,8 @@ export default function App() {
         hasExplicitSession={hasExplicitSession}
         onOpenLoginModal={() => setLoginModalOpen(true)}
         currentUser={loggedAssociado}
+        associados={store.associados}
+        credenciaisAcesso={credenciaisAcesso}
         isYuri={isYuri}
         financeiroConfig={store.financeiroConfig}
         onUpdateFinanceiroConfig={handleUpdateFinanceiroConfig}
@@ -4893,6 +5131,7 @@ export default function App() {
           setSession(null);
           setActiveTab('inicio');
         }}
+        onResetOrSetUserPassword={handleResetOrSetUserPassword}
         onUpdatePasswordHash={(associadoId, senhaHash) => {
           if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== associadoId)) {
             return;
@@ -4913,6 +5152,7 @@ export default function App() {
         <AuthGate
           asModal
           associados={store.associados}
+          credenciaisAcesso={credenciaisAcesso}
           initialProfileHint={initialProfileHint}
           onClose={() => setLoginModalOpen(false)}
           onLoginSuccess={(nextSession) => {

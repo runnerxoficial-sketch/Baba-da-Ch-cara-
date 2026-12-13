@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -9,7 +9,7 @@ import {
   KeyRound,
   LogIn,
   LogOut,
-  ShieldCheck,
+  RotateCcw,
   UserRound,
   X,
 } from 'lucide-react';
@@ -18,8 +18,18 @@ import {
   logoutFirebase,
 } from '../firebase';
 import { encerrarSessaoDiretoriaPinFirebase } from '../services/firestoreSync';
-import { Associado, FinanceiroConfig, NivelAcesso } from '../types/club';
-import { hashSenhaCelular, SENHA_PADRAO_UNICA } from '../utils/phoneAuth';
+import {
+  Associado,
+  CredencialAcessoRegistro,
+  FinanceiroConfig,
+  NivelAcesso,
+} from '../types/club';
+import {
+  DIRETORIA_IDS,
+  hashSenhaCelular,
+  isDefaultPasswordHash,
+  SENHA_PADRAO_UNICA,
+} from '../utils/phoneAuth';
 
 interface AuthDirecaoModalProps {
   open: boolean;
@@ -28,6 +38,8 @@ interface AuthDirecaoModalProps {
   hasExplicitSession?: boolean;
   onOpenLoginModal?: () => void;
   currentUser: Associado | null;
+  associados?: Associado[];
+  credenciaisAcesso?: Record<string, CredencialAcessoRegistro>;
   isYuri?: boolean;
   financeiroConfig?: FinanceiroConfig;
   onUpdateFinanceiroConfig?: (patch: Partial<FinanceiroConfig>) => void;
@@ -35,6 +47,12 @@ interface AuthDirecaoModalProps {
   isFirebaseAdmin?: boolean;
   onLogoutAccount: () => void;
   onUpdatePasswordHash: (associadoId: string, senhaHash: string) => void;
+  onResetOrSetUserPassword?: (params: {
+    associadoId: string;
+    novaSenha?: string;
+    resetToDefault?: boolean;
+    senhaAtual?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
 }
 
 export function AuthDirecaoModal({
@@ -44,22 +62,63 @@ export function AuthDirecaoModal({
   hasExplicitSession = true,
   onOpenLoginModal,
   currentUser,
+  associados = [],
+  credenciaisAcesso = {},
   isYuri = false,
   financeiroConfig,
   onUpdateFinanceiroConfig,
   firebaseUser,
   onLogoutAccount,
   onUpdatePasswordHash,
+  onResetOrSetUserPassword,
 }: AuthDirecaoModalProps) {
+  const [targetUserId, setTargetUserId] = useState<string>(currentUser?.id || 'assoc-of-01');
+  const [senhaAtual, setSenhaAtual] = useState('');
   const [novaSenha, setNovaSenha] = useState('');
   const [confirmaSenha, setConfirmaSenha] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
   const [msg, setMsg] = useState('');
   const [erro, setErro] = useState('');
   const [copiedLink, setCopiedLink] = useState<string>('');
 
+  const usuariosOrdenados = useMemo(() => {
+    const baseList =
+      associados.length > 0 ? associados : currentUser ? [currentUser] : [];
+    const dirSet = new Set<string>(DIRETORIA_IDS);
+    const diretoria = DIRETORIA_IDS.map((id) => baseList.find((a) => a.id === id)).filter(
+      (a): a is Associado => Boolean(a)
+    );
+    const outros = baseList
+      .filter((a) => !dirSet.has(a.id))
+      .slice()
+      .sort((a, b) => (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR'));
+    return [...diretoria, ...outros];
+  }, [associados, currentUser]);
+
+  useEffect(() => {
+    if (open && currentUser?.id) {
+      setTargetUserId(currentUser.id);
+      setSenhaAtual('');
+      setNovaSenha('');
+      setConfirmaSenha('');
+      setMsg('');
+      setErro('');
+    }
+  }, [open, currentUser?.id]);
+
   if (!open) return null;
 
   const isDiretoria = nivelAcesso === 'direcao';
+  const effectiveTargetId = isDiretoria
+    ? targetUserId || currentUser?.id || 'assoc-of-01'
+    : currentUser?.id || '';
+  const targetUser =
+    usuariosOrdenados.find((a) => a.id === effectiveTargetId) || currentUser || null;
+  const targetCred = effectiveTargetId ? credenciaisAcesso[effectiveTargetId] : undefined;
+  const targetUsesDefault = targetCred
+    ? targetCred.usaPadrao
+    : isDefaultPasswordHash(targetUser?.senhaHash);
+
   const perfilLabel = !hasExplicitSession
     ? 'Consulta Livre (sem login)'
     : nivelAcesso === 'direcao'
@@ -70,7 +129,7 @@ export function AuthDirecaoModal({
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser) return;
+    if (!currentUser || !effectiveTargetId) return;
     setErro('');
     setMsg('');
     if (novaSenha.trim().length < 4) {
@@ -81,11 +140,72 @@ export function AuthDirecaoModal({
       setErro('As senhas digitadas não coincidem.');
       return;
     }
-    const hash = await hashSenhaCelular(novaSenha.trim());
-    onUpdatePasswordHash(currentUser.id, hash);
-    setNovaSenha('');
-    setConfirmaSenha('');
-    setMsg('Senha atualizada com sucesso!');
+    if (!isDiretoria && !senhaAtual.trim()) {
+      setErro(`Informe sua senha atual (padrão ${SENHA_PADRAO_UNICA}).`);
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      if (onResetOrSetUserPassword) {
+        const res = await onResetOrSetUserPassword({
+          associadoId: effectiveTargetId,
+          novaSenha: novaSenha.trim(),
+          senhaAtual: senhaAtual.trim() || undefined,
+        });
+        if (!res.ok) {
+          setErro(res.message);
+          return;
+        }
+        setSenhaAtual('');
+        setNovaSenha('');
+        setConfirmaSenha('');
+        setMsg(res.message);
+      } else {
+        const hash = await hashSenhaCelular(novaSenha.trim());
+        onUpdatePasswordHash(effectiveTargetId, hash);
+        setNovaSenha('');
+        setConfirmaSenha('');
+        setMsg('Senha atualizada com sucesso!');
+      }
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleResetToDefault = async () => {
+    if (!currentUser || !effectiveTargetId) return;
+    setErro('');
+    setMsg('');
+    if (!isDiretoria && !senhaAtual.trim()) {
+      setErro('Informe sua senha atual antes de resetar para a senha padrão.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      if (onResetOrSetUserPassword) {
+        const res = await onResetOrSetUserPassword({
+          associadoId: effectiveTargetId,
+          resetToDefault: true,
+          senhaAtual: senhaAtual.trim() || undefined,
+        });
+        if (!res.ok) {
+          setErro(res.message);
+          return;
+        }
+        setSenhaAtual('');
+        setNovaSenha('');
+        setConfirmaSenha('');
+        setMsg(res.message);
+      } else {
+        const hash = await hashSenhaCelular(SENHA_PADRAO_UNICA);
+        onUpdatePasswordHash(effectiveTargetId, hash);
+        setMsg(`Senha resetada para o padrão (${SENHA_PADRAO_UNICA}).`);
+      }
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
   const handleCopyQuickLink = async (perfil: 'convidado' | 'associado' | 'diretoria') => {
@@ -241,66 +361,135 @@ export function AuthDirecaoModal({
           )}
 
           {isDiretoria && currentUser && (
-            <>
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2">
-                <p className="text-xs font-bold text-slate-800 dark:text-white">
-                  Links de Acesso Rápido (para compartilhar)
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      { id: 'convidado', label: 'Convidado' },
-                      { id: 'associado', label: 'Associado' },
-                      { id: 'diretoria', label: 'Diretoria' },
-                    ] as const
-                  ).map((l) => (
-                    <button
-                      key={l.id}
-                      type="button"
-                      onClick={() => handleCopyQuickLink(l.id)}
-                      className="min-h-[36px] px-2 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      {copiedLink === l.id ? (
-                        <Check className="w-3 h-3 text-[#A3E635]" />
-                      ) : (
-                        <Copy className="w-3 h-3 text-[#65A30D] dark:text-[#A3E635]" />
-                      )}
-                      <span>{copiedLink === l.id ? 'Copiado' : l.label}</span>
-                    </button>
-                  ))}
-                </div>
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2">
+              <p className="text-xs font-bold text-slate-800 dark:text-white">
+                Links de Acesso Rápido (para compartilhar)
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'convidado', label: 'Convidado' },
+                    { id: 'associado', label: 'Associado' },
+                    { id: 'diretoria', label: 'Diretoria' },
+                  ] as const
+                ).map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={() => handleCopyQuickLink(l.id)}
+                    className="min-h-[36px] px-2 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-bold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    {copiedLink === l.id ? (
+                      <Check className="w-3 h-3 text-[#A3E635]" />
+                    ) : (
+                      <Copy className="w-3 h-3 text-[#65A30D] dark:text-[#A3E635]" />
+                    )}
+                    <span>{copiedLink === l.id ? 'Copiado' : l.label}</span>
+                  </button>
+                ))}
               </div>
+            </div>
+          )}
 
-              <form
-                onSubmit={handleChangePassword}
-                className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5"
-              >
+          {hasExplicitSession && currentUser && (isDiretoria || onResetOrSetUserPassword) && (
+            <form
+              onSubmit={handleChangePassword}
+              className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
-                  <span>Alterar Senha Pessoal ({currentUser.apelido || currentUser.nome})</span>
+                  <span>
+                    {isDiretoria
+                      ? 'Resetar / Definir Senha (Diretoria e Associados)'
+                      : `Minha Senha (${currentUser.apelido || currentUser.nome})`}
+                  </span>
                 </p>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    targetUsesDefault
+                      ? 'bg-slate-200 dark:bg-[#112E2B] text-slate-600 dark:text-slate-300'
+                      : 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
+                  }`}
+                >
+                  {targetUsesDefault ? 'Padrão (987654321)' : 'Personalizada'}
+                </span>
+              </div>
+
+              {isDiretoria && usuariosOrdenados.length > 0 && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    Integrante / Associado
+                  </label>
+                  <select
+                    value={effectiveTargetId}
+                    onChange={(e) => {
+                      setTargetUserId(e.target.value);
+                      setErro('');
+                      setMsg('');
+                    }}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                  >
+                    {usuariosOrdenados.map((u) => {
+                      const isDir = DIRETORIA_IDS.includes(
+                        u.id as (typeof DIRETORIA_IDS)[number]
+                      );
+                      return (
+                        <option key={u.id} value={u.id}>
+                          {isDir ? '[Diretoria] ' : ''}
+                          {u.nome}
+                          {u.apelido && u.apelido !== u.nome ? ` (${u.apelido})` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
+
+              {!isDiretoria && (
                 <input
                   type="password"
-                  value={novaSenha}
-                  onChange={(e) => setNovaSenha(e.target.value)}
-                  placeholder="Nova senha (padrão é 987654321)"
+                  value={senhaAtual}
+                  onChange={(e) => setSenhaAtual(e.target.value)}
+                  placeholder={`Senha atual (padrão ${SENHA_PADRAO_UNICA})`}
                   className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
                 />
-                <input
-                  type="password"
-                  value={confirmaSenha}
-                  onChange={(e) => setConfirmaSenha(e.target.value)}
-                  placeholder="Confirmar nova senha"
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
-                />
+              )}
+
+              <input
+                type="password"
+                value={novaSenha}
+                onChange={(e) => setNovaSenha(e.target.value)}
+                placeholder="Nova senha (mín. 4 caracteres)"
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="password"
+                value={confirmaSenha}
+                onChange={(e) => setConfirmaSenha(e.target.value)}
+                placeholder="Confirmar nova senha"
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="submit"
-                  className="w-full min-h-[38px] rounded-xl bg-slate-900 dark:bg-[#112E2B] text-white text-xs font-bold cursor-pointer"
+                  disabled={savingPassword}
+                  className="w-full min-h-[38px] rounded-xl bg-slate-900 dark:bg-[#112E2B] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
                 >
-                  Salvar nova senha
+                  {savingPassword ? 'Salvando...' : 'Definir nova senha'}
                 </button>
-              </form>
-            </>
+                <button
+                  type="button"
+                  disabled={savingPassword}
+                  onClick={handleResetToDefault}
+                  className="w-full min-h-[38px] px-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>Resetar ({SENHA_PADRAO_UNICA})</span>
+                </button>
+              </div>
+            </form>
           )}
 
           {erro && (

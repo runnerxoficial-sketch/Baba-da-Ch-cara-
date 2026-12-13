@@ -15,7 +15,7 @@ import {
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
-import { chaveCanonicaJogo } from '../utils/tournamentEngine';
+import { chaveCanonicaJogo, ordenarJogos } from '../utils/tournamentEngine';
 
 const CAMP_ID = 'camp-12-libertadores-2026';
 const COMP_DEZ_2026_ID = 'comp-2026-12';
@@ -218,7 +218,7 @@ export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filt
     ehCapitao: Boolean(a.ehCapitao),
   }));
 
-export const RODADA_1_SEED_VERSION = 2;
+export const RODADA_1_SEED_VERSION = 3;
 
 const teamRosterIds = (teamId: string): string[] =>
   INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId).map((a) => a.id);
@@ -360,6 +360,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-08',
     campeonatoId: CAMP_ID,
     numeroJogo: 8,
+    ordem: 8,
     fase: 'turno',
     rodada: 2,
     timeMandanteId: 'time-river',
@@ -376,6 +377,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-09',
     campeonatoId: CAMP_ID,
     numeroJogo: 9,
+    ordem: 9,
     fase: 'turno',
     rodada: 2,
     timeMandanteId: 'time-penarol',
@@ -392,6 +394,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-10',
     campeonatoId: CAMP_ID,
     numeroJogo: 10,
+    ordem: 10,
     fase: 'turno',
     rodada: 2,
     timeMandanteId: 'time-boca',
@@ -408,6 +411,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-11',
     campeonatoId: CAMP_ID,
     numeroJogo: 11,
+    ordem: 11,
     fase: 'returno',
     rodada: 2,
     timeMandanteId: 'time-river',
@@ -424,6 +428,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-12',
     campeonatoId: CAMP_ID,
     numeroJogo: 12,
+    ordem: 12,
     fase: 'returno',
     rodada: 2,
     timeMandanteId: 'time-del-valle',
@@ -440,6 +445,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-13',
     campeonatoId: CAMP_ID,
     numeroJogo: 13,
+    ordem: 13,
     fase: 'returno',
     rodada: 2,
     timeMandanteId: 'time-cruzeiro',
@@ -456,6 +462,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-14',
     campeonatoId: CAMP_ID,
     numeroJogo: 14,
+    ordem: 14,
     fase: 'returno',
     rodada: 2,
     timeMandanteId: 'time-boca',
@@ -474,6 +481,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-15',
     campeonatoId: CAMP_ID,
     numeroJogo: 15,
+    ordem: 15,
     fase: 'returno',
     rodada: 3,
     timeMandanteId: 'time-cruzeiro',
@@ -490,6 +498,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-16',
     campeonatoId: CAMP_ID,
     numeroJogo: 16,
+    ordem: 16,
     fase: 'returno',
     rodada: 3,
     timeMandanteId: 'time-boca',
@@ -506,6 +515,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-17',
     campeonatoId: CAMP_ID,
     numeroJogo: 17,
+    ordem: 17,
     fase: 'returno',
     rodada: 3,
     timeMandanteId: 'time-del-valle',
@@ -522,6 +532,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-18',
     campeonatoId: CAMP_ID,
     numeroJogo: 18,
+    ordem: 18,
     fase: 'returno',
     rodada: 3,
     timeMandanteId: 'time-cruzeiro',
@@ -538,6 +549,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-19',
     campeonatoId: CAMP_ID,
     numeroJogo: 19,
+    ordem: 19,
     fase: 'returno',
     rodada: 3,
     timeMandanteId: 'time-del-valle',
@@ -554,6 +566,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-20',
     campeonatoId: CAMP_ID,
     numeroJogo: 20,
+    ordem: 20,
     fase: 'returno',
     rodada: 3,
     timeMandanteId: 'time-cruzeiro',
@@ -572,6 +585,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     id: 'jogo-21',
     campeonatoId: CAMP_ID,
     numeroJogo: 21,
+    ordem: 21,
     fase: 'final',
     rodada: 4,
     timeMandanteId: 'time-boca',
@@ -1283,7 +1297,7 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     arbitro: 'Yuri Nogueira',
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 15:50',
-    duracaoTempoMin: 20,
+    duracaoTempoMin: 10,
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
@@ -1303,7 +1317,7 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     arbitro: 'Yuri Nogueira',
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 16:10',
-    duracaoTempoMin: 20,
+    duracaoTempoMin: 10,
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
@@ -1323,7 +1337,7 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     arbitro: 'Yuri Nogueira',
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 16:30',
-    duracaoTempoMin: 20,
+    duracaoTempoMin: 10,
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
@@ -1342,7 +1356,7 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     arbitro: 'Yuri Nogueira',
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 16:50',
-    duracaoTempoMin: 20,
+    duracaoTempoMin: 10,
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
@@ -1362,7 +1376,7 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     arbitro: 'Yuri Nogueira',
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 17:10',
-    duracaoTempoMin: 20,
+    duracaoTempoMin: 10,
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
@@ -1381,7 +1395,7 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     arbitro: 'Yuri Nogueira',
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 17:30',
-    duracaoTempoMin: 20,
+    duracaoTempoMin: 10,
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
@@ -1401,7 +1415,7 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     arbitro: 'Yuri Nogueira',
     local: 'Chácara Alegria',
     dataHora: '05/12 (Sáb) · 17:50',
-    duracaoTempoMin: 20,
+    duracaoTempoMin: 10,
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
@@ -1697,7 +1711,34 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
   );
   const nextElencoJogadores = [...INITIAL_ELENCO_JOGADORES, ...extraElenco];
 
-  // 2. Atualiza todos os 7 jogos da 1ª Rodada para o estado oficial encerrado
+  // 2. Desduplica eventual duplicidade de River Plate × Peñarol na 2ª rodada entre turno/returno
+  const mergedGameIdRemap = new Map<string, string>();
+  const r2RiverPenarol = state.jogos.filter((j) => {
+    if (Number(j.rodada) !== 2) return false;
+    const ids = new Set([j.timeMandanteId, j.timeVisitanteId]);
+    return ids.has('time-river') && ids.has('time-penarol');
+  });
+  let workingJogos = [...state.jogos];
+  if (r2RiverPenarol.length > 1) {
+    const sumulaJogoIds = new Set(state.sumulas.map((s) => s.jogoId));
+    const sortedDupes = [...r2RiverPenarol].sort((a, b) => {
+      const rank = (j: Jogo) =>
+        (j.status === 'finalizado' ? 1000 : j.status === 'em_andamento' ? 500 : 0) +
+        (j.placarMandante !== null && j.placarVisitante !== null ? 200 : 0) +
+        (sumulaJogoIds.has(j.id) ? 100 : 0) +
+        (j.id === 'jogo-11' ? 50 : 0) +
+        (j.fase === 'returno' ? 20 : 0);
+      return rank(b) - rank(a);
+    });
+    const keeper = sortedDupes[0];
+    const discardIds = new Set(sortedDupes.slice(1).map((j) => j.id));
+    for (const did of discardIds) {
+      mergedGameIdRemap.set(did, keeper.id);
+    }
+    workingJogos = workingJogos.filter((j) => !discardIds.has(j.id));
+  }
+
+  // 3. Atualiza todos os 7 jogos da 1ª Rodada para o estado oficial encerrado e normaliza agenda/ordem das Rodadas 2, 3 e Final
   const seededGameIds = new Set([
     'jogo-01',
     'jogo-02',
@@ -1707,16 +1748,34 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     'jogo-06',
     'jogo-07',
   ]);
-  const seededJogoList = JOGOS_OFICIAIS_12_EDICAO.filter((j) => seededGameIds.has(j.id));
-  const seededJogoMap = new Map(seededJogoList.map((j) => [j.id, j]));
-  const seededByCanonicalKey = new Map(seededJogoList.map((j) => [chaveCanonicaJogo(j), j]));
+  const officialById = new Map(JOGOS_OFICIAIS_12_EDICAO.map((j) => [j.id, j]));
+  const officialByCanonicalKey = new Map(
+    JOGOS_OFICIAIS_12_EDICAO.map((j) => [chaveCanonicaJogo(j), j])
+  );
+  const jogo11Seed = officialById.get('jogo-11');
+
+  const findOfficialSeed = (j: Jogo): Jogo | undefined => {
+    const byId = officialById.get(j.id);
+    if (byId) return byId;
+    const byKey = officialByCanonicalKey.get(chaveCanonicaJogo(j));
+    if (byKey) return byKey;
+    if (
+      jogo11Seed &&
+      Number(j.rodada) === 2 &&
+      ((j.timeMandanteId === 'time-river' && j.timeVisitanteId === 'time-penarol') ||
+        (j.timeMandanteId === 'time-penarol' && j.timeVisitanteId === 'time-river'))
+    ) {
+      return jogo11Seed;
+    }
+    return undefined;
+  };
 
   const matchedSeedIds = new Set<string>();
   const swappedByTargetJogoId = new Map<string, boolean>();
   const canonicalIdBySeedId = new Map<string, string>();
 
-  const nextJogos = state.jogos.map((j) => {
-    const seedJogo = seededJogoMap.get(j.id) || seededByCanonicalKey.get(chaveCanonicaJogo(j));
+  const nextJogos = workingJogos.map((j) => {
+    const seedJogo = findOfficialSeed(j);
     if (!seedJogo) {
       return j.ordem !== undefined ? j : { ...j, ordem: j.numeroJogo };
     }
@@ -1726,38 +1785,66 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
       j.timeVisitanteId === seedJogo.timeMandanteId;
     swappedByTargetJogoId.set(j.id, swapped);
     canonicalIdBySeedId.set(seedJogo.id, j.id);
+
+    if (seededGameIds.has(seedJogo.id)) {
+      return {
+        ...j,
+        numeroJogo: seedJogo.numeroJogo,
+        ordem: seedJogo.ordem ?? seedJogo.numeroJogo,
+        fase: seedJogo.fase,
+        rodada: seedJogo.rodada,
+        placarMandante: swapped ? seedJogo.placarVisitante : seedJogo.placarMandante,
+        placarVisitante: swapped ? seedJogo.placarMandante : seedJogo.placarVisitante,
+        horario: seedJogo.horario,
+        dataIso: seedJogo.dataIso,
+        local: seedJogo.local,
+        rotuloData: seedJogo.rotuloData,
+        status: seedJogo.status,
+        observacoes: seedJogo.observacoes,
+      };
+    }
+
+    // Rodadas 2, 3 e Final: preserva placares/status caso já iniciados/encerrados, garantindo ordem, data, horário e fase oficiais
+    const isUntouched =
+      j.status === 'agendado' && j.placarMandante === null && j.placarVisitante === null;
     return {
       ...j,
       numeroJogo: seedJogo.numeroJogo,
       ordem: seedJogo.ordem ?? seedJogo.numeroJogo,
-      placarMandante: swapped ? seedJogo.placarVisitante : seedJogo.placarMandante,
-      placarVisitante: swapped ? seedJogo.placarMandante : seedJogo.placarVisitante,
+      fase: seedJogo.fase,
+      rodada: seedJogo.rodada,
       horario: seedJogo.horario,
       dataIso: seedJogo.dataIso,
       local: seedJogo.local,
       rotuloData: seedJogo.rotuloData,
-      status: seedJogo.status,
-      observacoes: seedJogo.observacoes,
+      ...(isUntouched && seedJogo.rotuloConfronto
+        ? { rotuloConfronto: seedJogo.rotuloConfronto }
+        : {}),
+      ...(isUntouched && seedJogo.observacoes ? { observacoes: seedJogo.observacoes } : {}),
     };
   });
 
   const existingCanonicalKeys = new Set(nextJogos.map((j) => chaveCanonicaJogo(j)));
-  for (const [id, seedJogo] of seededJogoMap.entries()) {
+  for (const seedJogo of JOGOS_OFICIAIS_12_EDICAO) {
     const canonical = chaveCanonicaJogo(seedJogo);
     if (
-      !matchedSeedIds.has(id) &&
-      !nextJogos.some((j) => j.id === id) &&
+      !matchedSeedIds.has(seedJogo.id) &&
+      !nextJogos.some((j) => j.id === seedJogo.id) &&
       !existingCanonicalKeys.has(canonical)
     ) {
       nextJogos.push({ ...seedJogo });
       existingCanonicalKeys.add(canonical);
-      canonicalIdBySeedId.set(id, id);
-      swappedByTargetJogoId.set(id, false);
+      canonicalIdBySeedId.set(seedJogo.id, seedJogo.id);
+      swappedByTargetJogoId.set(seedJogo.id, false);
     }
   }
 
-  // 3. Atualiza as 7 súmulas da 1ª Rodada preservando votos de Craque/histórico já registrados
-  const existingSumulaByJogo = new Map(state.sumulas.map((s) => [s.jogoId, s]));
+  // 4. Atualiza as 7 súmulas da 1ª Rodada preservando votos de Craque/histórico já registrados
+  const remappedStateSumulas = state.sumulas.map((s) => {
+    const targetId = mergedGameIdRemap.get(s.jogoId);
+    return targetId ? { ...s, jogoId: targetId } : s;
+  });
+  const existingSumulaByJogo = new Map(remappedStateSumulas.map((s) => [s.jogoId, s]));
   const seedSumulaMap = new Map(
     INITIAL_SUMULAS_12_EDICAO.map((s) => {
       const targetJogoId = canonicalIdBySeedId.get(s.jogoId) || s.jogoId;
@@ -1783,11 +1870,25 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     })
   );
 
-  const nonR1Sumulas = state.sumulas.filter((s) => !seedSumulaMap.has(s.jogoId));
+  const nonR1Sumulas = remappedStateSumulas.filter((s) => !seedSumulaMap.has(s.jogoId));
   const nextSumulas = [...Array.from(seedSumulaMap.values()), ...nonR1Sumulas];
 
-  // 4. Atualiza os eventos oficiais da 1ª Rodada (ex.: corrigindo amarelo do Roniere) preservando lançamentos manuais extras
-  const customNonR1SeedEventos = state.eventos.filter((e) => !e.id.startsWith('ev-r1-'));
+  // 5. Atualiza os eventos oficiais da 1ª Rodada preservando substituições e lançamentos de outras rodadas
+  const r1TargetJogoIds = new Set<string>(seededGameIds);
+  for (const seedId of seededGameIds) {
+    const mapped = canonicalIdBySeedId.get(seedId);
+    if (mapped) r1TargetJogoIds.add(mapped);
+  }
+  const customNonR1SeedEventos = state.eventos
+    .map((ev) => {
+      const targetId = mergedGameIdRemap.get(ev.jogoId);
+      return targetId ? { ...ev, jogoId: targetId } : ev;
+    })
+    .filter(
+      (e) =>
+        !e.id.startsWith('ev-r1-') &&
+        (!r1TargetJogoIds.has(e.jogoId) || e.tipo === 'substituicao')
+    );
   const normalizedSeedEventos = INITIAL_EVENTOS_12_EDICAO.map((ev) => ({
     ...ev,
     jogoId: canonicalIdBySeedId.get(ev.jogoId) || ev.jogoId,
@@ -1797,7 +1898,7 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
     ...state,
     associados: nextAssociados,
     elencoJogadores: nextElencoJogadores,
-    jogos: nextJogos,
+    jogos: ordenarJogos(nextJogos),
     sumulas: nextSumulas,
     eventos: [...normalizedSeedEventos, ...customNonR1SeedEventos],
     classificacaoImportada: null,

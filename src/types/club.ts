@@ -110,6 +110,11 @@ export interface SumulaJogo {
   segundosAcumulados: number;
   parada?: boolean;
   ultimoInicioEm?: number | null;
+  acrescimosPeriodo?: '1T' | '2T' | null;
+  cronometroAtualizadoEm?: number | null;
+  operadorNome?: string;
+  operadorDispositivoId?: string;
+  operadorAtivoEm?: number | null;
   motivoAdiamento?: string;
   novaDataAdiamento?: string;
   historico?: SumulaHistoricoEntry[];
@@ -801,3 +806,13 @@ export interface GuestVoteInviteContext {
   nome: string;
   rodada: number;
 }
+
+export interface CredencialAcessoRegistro {
+  associadoId: string;
+  senhaHash: string;
+  usaPadrao: boolean;
+  atualizadoEm: string;
+  atualizadoPorId?: string;
+  atualizadoPorNome?: string;
+}
+

@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   History,
+  Lock,
   LogIn,
   Pause,
   Play,
@@ -56,6 +57,37 @@ import { CraqueVotacaoModal } from './CraqueVotacaoModal';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 import { FullRepairExecutionResult } from '../utils/rosterRepair';
 import { PublicPublishResult } from '../services/firestoreSync';
+
+const SUMULA_DEVICE_ID_KEY = 'baba_chacara_sumula_device_id_v1';
+export const SUMULA_OPERATOR_LOCK_TTL_MS = 40_000;
+
+export function getSumulaDeviceId(): string {
+  if (typeof window === 'undefined') return 'srv-device';
+  try {
+    const existing = window.localStorage.getItem(SUMULA_DEVICE_ID_KEY);
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    window.localStorage.setItem(SUMULA_DEVICE_ID_KEY, generated);
+    return generated;
+  } catch {
+    return `dev-${Math.random().toString(36).slice(2, 8)}`;
+  }
+}
+
+export function getSumulaDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Aparelho';
+  const ua = navigator.userAgent || '';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac';
+  if (/Windows/i.test(ua)) return 'Windows';
+  if (/Linux/i.test(ua)) return 'Linux';
+  return 'Navegador';
+}
 
 interface SumulaModalProps {
   open: boolean;
@@ -247,9 +279,19 @@ export function SumulaModal({
   // Campos locais editáveis da súmula e snapshot inicial para "Sair sem gravar"
   const [arbitroDraft, setArbitroDraft] = useState(sumula.arbitro);
   const [localDraft, setLocalDraft] = useState(sumula.local);
-  const [duracaoDraft, setDuracaoDraft] = useState(sumula.duracaoTempoMin);
+  const [duracaoDraft, setDuracaoDraft] = useState(sumula.duracaoTempoMin || 10);
   const [obsDraft, setObsDraft] = useState(sumula.observacoesArbitro);
   const [isDirty, setIsDirty] = useState(false);
+  const [autoStopNotice, setAutoStopNotice] = useState<'1T' | '2T' | null>(null);
+  const [confirmTakeoverOpen, setConfirmTakeoverOpen] = useState(false);
+  const autoStopTriggeredRef = useRef<string | null>(null);
+
+  const deviceId = useMemo(() => getSumulaDeviceId(), []);
+  const deviceLabel = useMemo(() => getSumulaDeviceLabel(), []);
+  const formattedOperatorLabel = useMemo(() => {
+    const base = (operadorNome || 'Diretoria').trim();
+    return base.includes(`(${deviceLabel})`) ? base : `${base} (${deviceLabel})`;
+  }, [operadorNome, deviceLabel]);
 
   const baselineRef = useRef<{
     jogoId: string;
@@ -282,11 +324,14 @@ export function SumulaModal({
       };
       setArbitroDraft(sumula.arbitro);
       setLocalDraft(sumula.local);
-      setDuracaoDraft(sumula.duracaoTempoMin);
+      setDuracaoDraft(sumula.duracaoTempoMin || 10);
       setObsDraft(sumula.observacoesArbitro);
       setAdiamentoMotivo(jogo.motivoAdiamento || '');
       setAdiamentoNovaData(jogo.novaDataAdiamento || '');
       setIsDirty(false);
+      setAutoStopNotice(null);
+      setConfirmTakeoverOpen(false);
+      autoStopTriggeredRef.current = null;
       setActiveSheet('none');
       setCancelStep('choose');
       setQuickSubOutId(null);
@@ -314,8 +359,20 @@ export function SumulaModal({
   const hasInvalidTeams = !mandante || !visitante || mandante.id === visitante.id;
   const mandanteDisplayName = mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`;
   const visitanteDisplayName = visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`;
-  const isReadOnly = nivelAcesso !== 'direcao' || sumula.encerrada || hasInvalidTeams;
+  const isOtherOperatorActive = Boolean(
+    open &&
+      nivelAcesso === 'direcao' &&
+      !sumula.encerrada &&
+      !hasInvalidTeams &&
+      sumula.operadorDispositivoId &&
+      sumula.operadorDispositivoId !== deviceId &&
+      typeof sumula.operadorAtivoEm === 'number' &&
+      nowMs - sumula.operadorAtivoEm <= SUMULA_OPERATOR_LOCK_TTL_MS
+  );
+  const isReadOnly =
+    nivelAcesso !== 'direcao' || sumula.encerrada || hasInvalidTeams || isOtherOperatorActive;
   const isRunning = sumula.cronometroIniciadoEm !== null && !sumula.encerrada;
+  const periodDurationSec = Math.max(5, sumula.duracaoTempoMin || duracaoDraft || 10) * 60;
   const undoStartRemainingSec = useMemo(() => {
     if (
       !sumula.ultimoInicioEm ||
@@ -330,16 +387,36 @@ export function SumulaModal({
   const isWithinUndoStartWindow = undoStartRemainingSec > 0;
 
   useEffect(() => {
-    if (!open || (!isRunning && !isWithinUndoStartWindow)) return;
+    if (!open || (!isRunning && !isWithinUndoStartWindow && !isOtherOperatorActive)) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [open, isRunning, isWithinUndoStartWindow]);
+  }, [open, isRunning, isWithinUndoStartWindow, isOtherOperatorActive]);
 
   const elapsedSeconds = useMemo(() => {
-    if (sumula.cronometroIniciadoEm === null) return sumula.segundosAcumulados;
-    const delta = Math.max(0, Math.floor((nowMs - sumula.cronometroIniciadoEm) / 1000));
-    return sumula.segundosAcumulados + delta;
-  }, [sumula.cronometroIniciadoEm, sumula.segundosAcumulados, nowMs]);
+    const rawElapsed =
+      sumula.cronometroIniciadoEm === null
+        ? sumula.segundosAcumulados
+        : sumula.segundosAcumulados +
+          Math.max(0, Math.floor((nowMs - sumula.cronometroIniciadoEm) / 1000));
+    if (isReadOnly && isRunning) {
+      if (sumula.periodoAtual === '1T' && sumula.acrescimosPeriodo !== '1T') {
+        return Math.min(rawElapsed, periodDurationSec);
+      }
+      if (sumula.periodoAtual === '2T' && sumula.acrescimosPeriodo !== '2T') {
+        return Math.min(rawElapsed, 2 * periodDurationSec);
+      }
+    }
+    return rawElapsed;
+  }, [
+    sumula.cronometroIniciadoEm,
+    sumula.segundosAcumulados,
+    sumula.periodoAtual,
+    sumula.acrescimosPeriodo,
+    nowMs,
+    isReadOnly,
+    isRunning,
+    periodDurationSec,
+  ]);
 
   const formattedClock = useMemo(() => {
     const mins = Math.floor(elapsedSeconds / 60);
@@ -625,23 +702,215 @@ export function SumulaModal({
         (sumula.escalacaoVisitanteIds.length > 0
           ? sumula.escalacaoVisitanteIds
           : [...titV, ...banV]),
+      ...(!isOtherOperatorActive && nivelAcesso === 'direcao' && !sumula.encerrada
+        ? {
+            operadorNome: formattedOperatorLabel,
+            operadorDispositivoId: deviceId,
+            operadorAtivoEm: Date.now(),
+          }
+        : {}),
       ...overrides,
     };
   };
 
-  const handleTimerStart = () => {
+  const lockRenewalRef = useRef({
+    buildDraftSumula,
+    onSaveSumula,
+    sumula,
+  });
+  lockRenewalRef.current = { buildDraftSumula, onSaveSumula, sumula };
+
+  // Reivindica e renova a trava de operador único a cada 10s sem marcar alterações não salvas
+  useEffect(() => {
+    if (!open || nivelAcesso !== 'direcao' || sumula.encerrada || hasInvalidTeams || isOtherOperatorActive) {
+      return;
+    }
+    const now = Date.now();
+    const needsClaim =
+      sumula.operadorDispositivoId !== deviceId ||
+      sumula.operadorNome !== formattedOperatorLabel ||
+      typeof sumula.operadorAtivoEm !== 'number' ||
+      now - sumula.operadorAtivoEm >= 10_000;
+    if (needsClaim) {
+      lockRenewalRef.current.onSaveSumula(
+        lockRenewalRef.current.buildDraftSumula({
+          operadorNome: formattedOperatorLabel,
+          operadorDispositivoId: deviceId,
+          operadorAtivoEm: now,
+        })
+      );
+    }
+    const intervalId = window.setInterval(() => {
+      const ref = lockRenewalRef.current;
+      if (ref.sumula.encerrada) return;
+      ref.onSaveSumula(
+        ref.buildDraftSumula({
+          operadorNome: formattedOperatorLabel,
+          operadorDispositivoId: deviceId,
+          operadorAtivoEm: Date.now(),
+        })
+      );
+    }, 10_000);
+    return () => window.clearInterval(intervalId);
+  }, [
+    open,
+    jogo.id,
+    nivelAcesso,
+    sumula.encerrada,
+    sumula.operadorDispositivoId,
+    sumula.operadorNome,
+    hasInvalidTeams,
+    isOtherOperatorActive,
+    deviceId,
+    formattedOperatorLabel,
+  ]);
+
+  const startSecondHalf = () => {
     if (isReadOnly) return;
     const now = Date.now();
-    const isFirstStart = sumula.periodoAtual === 'nao_iniciado';
+    const targetStartSecs = elapsedSeconds > periodDurationSec ? elapsedSeconds : periodDurationSec;
+    setAutoStopNotice(null);
     setIsDirty(true);
     onSaveSumula(
       buildDraftSumula({
-        periodoAtual: isFirstStart
-          ? '1T'
-          : sumula.periodoAtual === 'intervalo'
-          ? '2T'
-          : sumula.periodoAtual,
+        periodoAtual: '2T',
+        segundosAcumulados: targetStartSecs,
         cronometroIniciadoEm: now,
+        cronometroAtualizadoEm: now,
+        parada: false,
+        acrescimosPeriodo: sumula.acrescimosPeriodo === '2T' ? '2T' : null,
+        historico: appendHistorico(
+          sumula.historico,
+          'segundo_tempo',
+          'Iniciou o 2º tempo'
+        ),
+      })
+    );
+  };
+
+  // Fim de tempo automático apenas no aparelho operador ativo
+  useEffect(() => {
+    if (!open || isReadOnly || !isRunning) return;
+    if (
+      sumula.periodoAtual === '1T' &&
+      sumula.acrescimosPeriodo !== '1T' &&
+      elapsedSeconds >= periodDurationSec
+    ) {
+      const triggerKey = `${jogo.id}:1T:${sumula.cronometroIniciadoEm}`;
+      if (autoStopTriggeredRef.current === triggerKey) return;
+      autoStopTriggeredRef.current = triggerKey;
+      const now = Date.now();
+      setAutoStopNotice('1T');
+      onSaveSumula(
+        buildDraftSumula({
+          periodoAtual: 'intervalo',
+          segundosAcumulados: periodDurationSec,
+          cronometroIniciadoEm: null,
+          cronometroAtualizadoEm: now,
+          parada: false,
+          historico: appendHistorico(
+            sumula.historico,
+            'intervalo',
+            'Fim do 1º tempo (automático)'
+          ),
+        })
+      );
+      return;
+    }
+    if (
+      sumula.periodoAtual === '2T' &&
+      sumula.acrescimosPeriodo !== '2T' &&
+      elapsedSeconds >= 2 * periodDurationSec
+    ) {
+      const triggerKey = `${jogo.id}:2T:${sumula.cronometroIniciadoEm}`;
+      if (autoStopTriggeredRef.current === triggerKey) return;
+      autoStopTriggeredRef.current = triggerKey;
+      const now = Date.now();
+      setAutoStopNotice('2T');
+      onSaveSumula(
+        buildDraftSumula({
+          segundosAcumulados: 2 * periodDurationSec,
+          cronometroIniciadoEm: null,
+          cronometroAtualizadoEm: now,
+          parada: true,
+          historico: appendHistorico(
+            sumula.historico,
+            'parou',
+            'Tempo regulamentar encerrado (automático)'
+          ),
+        })
+      );
+    }
+  }, [
+    open,
+    isReadOnly,
+    isRunning,
+    sumula.periodoAtual,
+    sumula.acrescimosPeriodo,
+    sumula.cronometroIniciadoEm,
+    elapsedSeconds,
+    periodDurationSec,
+    jogo.id,
+  ]);
+
+  const handleStartAcrescimos = (periodo: '1T' | '2T') => {
+    if (isReadOnly) return;
+    const now = Date.now();
+    setAutoStopNotice(null);
+    setIsDirty(true);
+    onSaveSumula(
+      buildDraftSumula({
+        periodoAtual: periodo,
+        segundosAcumulados: elapsedSeconds,
+        cronometroIniciadoEm: now,
+        cronometroAtualizadoEm: now,
+        parada: false,
+        acrescimosPeriodo: periodo,
+        historico: appendHistorico(
+          sumula.historico,
+          'retomou',
+          `Acréscimos iniciados no ${periodo === '1T' ? '1º' : '2º'} tempo (${formattedClock})`
+        ),
+      })
+    );
+  };
+
+  const handleConfirmTakeover = () => {
+    if (nivelAcesso !== 'direcao' || sumula.encerrada || hasInvalidTeams) return;
+    const now = Date.now();
+    setConfirmTakeoverOpen(false);
+    onSaveSumula({
+      ...sumula,
+      arbitro: arbitroDraft,
+      local: localDraft,
+      duracaoTempoMin: duracaoDraft,
+      observacoesArbitro: obsDraft,
+      operadorNome: formattedOperatorLabel,
+      operadorDispositivoId: deviceId,
+      operadorAtivoEm: now,
+      historico: appendHistorico(
+        sumula.historico,
+        'retomou',
+        `Assumiu a operação da súmula (${formattedOperatorLabel})`
+      ),
+    });
+  };
+
+  const handleTimerStart = () => {
+    if (isReadOnly) return;
+    if (sumula.periodoAtual === 'intervalo') {
+      startSecondHalf();
+      return;
+    }
+    const now = Date.now();
+    const isFirstStart = sumula.periodoAtual === 'nao_iniciado';
+    setAutoStopNotice(null);
+    setIsDirty(true);
+    onSaveSumula(
+      buildDraftSumula({
+        periodoAtual: isFirstStart ? '1T' : sumula.periodoAtual,
+        cronometroIniciadoEm: now,
+        cronometroAtualizadoEm: now,
         parada: false,
         ultimoInicioEm: isFirstStart ? now : sumula.ultimoInicioEm ?? now,
         historico: appendHistorico(
@@ -657,11 +926,13 @@ export function SumulaModal({
 
   const handleTimerPause = () => {
     if (isReadOnly || sumula.cronometroIniciadoEm === null) return;
+    const now = Date.now();
     setIsDirty(true);
     onSaveSumula(
       buildDraftSumula({
         segundosAcumulados: elapsedSeconds,
         cronometroIniciadoEm: null,
+        cronometroAtualizadoEm: now,
         historico: appendHistorico(
           sumula.historico,
           'pausou',
@@ -673,11 +944,13 @@ export function SumulaModal({
 
   const handleTimerStop = () => {
     if (isReadOnly || sumula.periodoAtual === 'nao_iniciado') return;
+    const now = Date.now();
     setIsDirty(true);
     onSaveSumula(
       buildDraftSumula({
         segundosAcumulados: elapsedSeconds,
         cronometroIniciadoEm: null,
+        cronometroAtualizadoEm: now,
         parada: true,
         historico: appendHistorico(
           sumula.historico,
@@ -690,17 +963,19 @@ export function SumulaModal({
 
   const handleTimerResume = () => {
     if (isReadOnly) return;
+    if (sumula.periodoAtual === 'intervalo') {
+      startSecondHalf();
+      return;
+    }
     const now = Date.now();
+    setAutoStopNotice(null);
     setIsDirty(true);
     onSaveSumula(
       buildDraftSumula({
         periodoAtual:
-          sumula.periodoAtual === 'intervalo'
-            ? '2T'
-            : sumula.periodoAtual === 'nao_iniciado'
-            ? '1T'
-            : sumula.periodoAtual,
+          sumula.periodoAtual === 'nao_iniciado' ? '1T' : sumula.periodoAtual,
         cronometroIniciadoEm: now,
+        cronometroAtualizadoEm: now,
         parada: false,
         historico: appendHistorico(
           sumula.historico,
@@ -713,11 +988,14 @@ export function SumulaModal({
 
   const handleUndoStart = () => {
     if (isReadOnly || !isWithinUndoStartWindow) return;
+    setAutoStopNotice(null);
     const resetSumula = buildDraftSumula({
       periodoAtual: 'nao_iniciado',
       cronometroIniciadoEm: null,
+      cronometroAtualizadoEm: Date.now(),
       segundosAcumulados: 0,
       parada: false,
+      acrescimosPeriodo: null,
       ultimoInicioEm: null,
       historico: appendHistorico(
         sumula.historico,
@@ -737,11 +1015,14 @@ export function SumulaModal({
     if (isReadOnly) return;
     setIsDirty(true);
     if (periodo === 'intervalo') {
+      const now = Date.now();
+      setAutoStopNotice(null);
       onSaveSumula(
         buildDraftSumula({
           periodoAtual: 'intervalo',
           segundosAcumulados: elapsedSeconds,
           cronometroIniciadoEm: null,
+          cronometroAtualizadoEm: now,
           parada: false,
           historico: appendHistorico(
             sumula.historico,
@@ -751,26 +1032,15 @@ export function SumulaModal({
         })
       );
     } else if (periodo === '2T') {
-      const targetStartSecs = Math.max(elapsedSeconds, duracaoDraft * 60);
-      onSaveSumula(
-        buildDraftSumula({
-          periodoAtual: '2T',
-          segundosAcumulados: targetStartSecs,
-          cronometroIniciadoEm: Date.now(),
-          parada: false,
-          historico: appendHistorico(
-            sumula.historico,
-            'segundo_tempo',
-            'Iniciou o 2º tempo'
-          ),
-        })
-      );
+      startSecondHalf();
     } else if (periodo === '1T') {
       const now = Date.now();
+      setAutoStopNotice(null);
       onSaveSumula(
         buildDraftSumula({
           periodoAtual: '1T',
           cronometroIniciadoEm: now,
+          cronometroAtualizadoEm: now,
           parada: false,
           ultimoInicioEm: sumula.ultimoInicioEm ?? now,
         })
@@ -782,6 +1052,10 @@ export function SumulaModal({
     const payload = buildDraftSumula({
       segundosAcumulados: elapsedSeconds,
       cronometroIniciadoEm: sumula.cronometroIniciadoEm,
+      cronometroAtualizadoEm: Date.now(),
+      operadorNome: undefined,
+      operadorDispositivoId: undefined,
+      operadorAtivoEm: null,
       historico: appendHistorico(
         sumula.historico,
         'gravou',
@@ -793,7 +1067,7 @@ export function SumulaModal({
   };
 
   const handleAttemptTopClose = () => {
-    if (nivelAcesso === 'direcao' && !sumula.encerrada && isDirty) {
+    if (!isReadOnly && isDirty) {
       setActiveSheet('confirmar_saida');
       return;
     }
@@ -1257,105 +1531,75 @@ export function SumulaModal({
             </div>
           </div>
 
-          {/* Controles do Cronômetro (apenas Direção, bloqueado se times inválidos) */}
-          {nivelAcesso === 'direcao' && !hasInvalidTeams && (
+          {/* Controles do Cronômetro (apenas operador ativo da Direção, bloqueado se times inválidos ou outro dispositivo operando) */}
+          {!isReadOnly && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              {!sumula.encerrada ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {sumula.periodoAtual === 'nao_iniciado' ? (
-                    <button
-                      type="button"
-                      onClick={handleTimerStart}
-                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Iniciar</span>
-                    </button>
-                  ) : isRunning ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleTimerPause}
-                        className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Pause className="w-3.5 h-3.5" />
-                        <span>Pausar</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleTimerStop}
-                        className="min-h-[40px] px-3 py-1.5 rounded-xl bg-orange-500/20 border border-orange-400/60 hover:bg-orange-500/30 text-orange-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Square className="w-3.5 h-3.5" />
-                        <span>Parar</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleTimerResume}
-                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Retomar</span>
-                    </button>
-                  )}
-
-                  {isWithinUndoStartWindow && (
-                    <button
-                      type="button"
-                      onClick={handleUndoStart}
-                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-400/50 hover:bg-sky-500/30 text-sky-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Desfazer início ({undoStartRemainingSec}s)</span>
-                    </button>
-                  )}
-
+              <div className="flex flex-wrap items-center gap-1.5">
+                {sumula.periodoAtual === 'nao_iniciado' ? (
                   <button
                     type="button"
-                    onClick={() => handleSetPeriodo('intervalo')}
-                    className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
+                    onClick={handleTimerStart}
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    Intervalo
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Iniciar</span>
                   </button>
+                ) : isRunning ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleTimerPause}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Pause className="w-3.5 h-3.5" />
+                      <span>Pausar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleTimerStop}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-orange-500/20 border border-orange-400/60 hover:bg-orange-500/30 text-orange-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>Parar</span>
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => handleSetPeriodo('2T')}
-                    className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
+                    onClick={handleTimerResume}
+                    className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    2º Tempo
+                    <Play className="w-3.5 h-3.5" />
+                    <span>Retomar</span>
                   </button>
-                </div>
-              ) : (
+                )}
+
+                {isWithinUndoStartWindow && (
+                  <button
+                    type="button"
+                    onClick={handleUndoStart}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-sky-500/20 border border-sky-400/50 hover:bg-sky-500/30 text-sky-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Desfazer início ({undoStartRemainingSec}s)</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => {
-                    onReabrirSumula(jogo.id);
-                    if (baselineRef.current) {
-                      baselineRef.current = {
-                        ...baselineRef.current,
-                        jogoStatus: 'em_andamento',
-                        sumula: {
-                          ...baselineRef.current.sumula,
-                          encerrada: false,
-                          parada: true,
-                          cronometroIniciadoEm: null,
-                          periodoAtual:
-                            baselineRef.current.sumula.periodoAtual === 'encerrado'
-                              ? '2T'
-                              : baselineRef.current.sumula.periodoAtual,
-                        },
-                      };
-                    }
-                    setIsDirty(false);
-                  }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => handleSetPeriodo('intervalo')}
+                  className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reabrir súmula</span>
+                  Intervalo
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => handleSetPeriodo('2T')}
+                  className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold cursor-pointer"
+                >
+                  2º Tempo
+                </button>
+              </div>
 
               <div className="flex items-center gap-1.5">
                 <button
@@ -1369,6 +1613,103 @@ export function SumulaModal({
               </div>
             </div>
           )}
+
+          {nivelAcesso === 'direcao' && !hasInvalidTeams && sumula.encerrada && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onReabrirSumula(jogo.id);
+                  if (baselineRef.current) {
+                    baselineRef.current = {
+                      ...baselineRef.current,
+                      jogoStatus: 'em_andamento',
+                      sumula: {
+                        ...baselineRef.current.sumula,
+                        encerrada: false,
+                        parada: true,
+                        cronometroIniciadoEm: null,
+                        periodoAtual:
+                          baselineRef.current.sumula.periodoAtual === 'encerrado'
+                            ? '2T'
+                            : baselineRef.current.sumula.periodoAtual,
+                      },
+                    };
+                  }
+                  setIsDirty(false);
+                }}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reabrir súmula</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSheet('escalacao')}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-[#A3E635]" />
+                <span>Escalações</span>
+              </button>
+            </div>
+          )}
+
+          {!isReadOnly &&
+            (autoStopNotice === '1T' ||
+              (sumula.periodoAtual === 'intervalo' &&
+                !isRunning &&
+                elapsedSeconds === periodDurationSec &&
+                sumula.acrescimosPeriodo !== '1T')) && (
+              <div className="px-3 py-2 rounded-xl bg-sky-500/20 border border-sky-400/60 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-100">
+                <span className="font-bold">Fim do 1º tempo</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStartAcrescimos('1T')}
+                    className="min-h-[32px] px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                  >
+                    Acréscimos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={startSecondHalf}
+                    className="min-h-[32px] px-3 py-1 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[11px] font-extrabold cursor-pointer"
+                  >
+                    Iniciar 2º Tempo
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {!isReadOnly &&
+            (autoStopNotice === '2T' ||
+              (sumula.periodoAtual === '2T' &&
+                !isRunning &&
+                sumula.parada &&
+                elapsedSeconds >= 2 * periodDurationSec &&
+                sumula.acrescimosPeriodo !== '2T')) && (
+              <div className="px-3 py-2 rounded-xl bg-amber-500/20 border border-amber-400/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+                <span className="font-bold">
+                  Tempo regulamentar encerrado: toque em Finalizar partida
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStartAcrescimos('2T')}
+                    className="min-h-[32px] px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold cursor-pointer"
+                  >
+                    Acréscimos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheet('encerrar')}
+                    className="min-h-[32px] px-3 py-1 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[11px] font-extrabold cursor-pointer"
+                  >
+                    Finalizar partida
+                  </button>
+                </div>
+              </div>
+            )}
         </div>
       </header>
 
@@ -1426,7 +1767,61 @@ export function SumulaModal({
             </div>
           )}
 
-          {isReadOnly && !hasInvalidTeams && (
+          {isOtherOperatorActive && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/60 space-y-2.5 text-xs text-amber-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>
+                    <strong>
+                      Operando: {sumula.operadorNome || 'Outro dispositivo'}
+                      {typeof sumula.operadorAtivoEm === 'number'
+                        ? ` desde ${new Date(sumula.operadorAtivoEm).toLocaleTimeString('pt-BR', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ''}
+                    </strong>{' '}
+                    · Súmula em modo somente leitura neste aparelho para evitar conflito.
+                  </span>
+                </div>
+                {!confirmTakeoverOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmTakeoverOpen(true)}
+                    className="min-h-[34px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold shrink-0 cursor-pointer"
+                  >
+                    Assumir operação
+                  </button>
+                )}
+              </div>
+              {confirmTakeoverOpen && (
+                <div className="p-2.5 rounded-xl bg-[#071716]/85 border border-amber-400/40 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-amber-200">
+                    Confirmar assumir o comando da súmula neste aparelho? O outro aparelho passará para somente leitura.
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmTakeoverOpen(false)}
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#112E2B] text-slate-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmTakeover}
+                      className="min-h-[32px] px-3 py-1 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[11px] font-extrabold cursor-pointer"
+                    >
+                      Confirmar assumir
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isReadOnly && !hasInvalidTeams && !isOtherOperatorActive && (
             <div className="px-3.5 py-2.5 rounded-2xl bg-[#0C2422] border border-emerald-900/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
               <div className="flex items-center gap-2">
                 <Eye className="w-4 h-4 text-[#A3E635] shrink-0" />
@@ -2240,7 +2635,7 @@ export function SumulaModal({
                     e.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
                   }
                   onChange={(e) => {
-                    setDuracaoDraft(Math.max(5, Number(e.target.value) || 20));
+                    setDuracaoDraft(Math.max(5, Number(e.target.value) || 10));
                     setIsDirty(true);
                   }}
                   className="w-full min-h-[42px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white tabular-nums disabled:opacity-70"
@@ -2312,8 +2707,8 @@ export function SumulaModal({
         </div>
       </div>
 
-      {/* Barra de Ações Fixa no Rodapé da Súmula (Só Direção, com súmula aberta e times válidos) */}
-      {nivelAcesso === 'direcao' && !sumula.encerrada && !hasInvalidTeams && (
+      {/* Barra de Ações Fixa no Rodapé da Súmula (Só operador ativo da Direção, com súmula aberta e times válidos) */}
+      {!isReadOnly && (
         <footer className="shrink-0 bg-[#0C2422] border-t border-emerald-900/80 px-3 sm:px-6 py-2.5 shadow-[0_-8px_24px_rgba(0,0,0,0.35)]">
           <div className="max-w-4xl mx-auto grid grid-cols-2 sm:grid-cols-3 gap-2">
             <button
@@ -2765,8 +3160,12 @@ export function SumulaModal({
                     periodoAtual: 'encerrado',
                     segundosAcumulados: elapsedSeconds,
                     cronometroIniciadoEm: null,
+                    cronometroAtualizadoEm: Date.now(),
                     parada: false,
                     encerrada: true,
+                    operadorNome: undefined,
+                    operadorDispositivoId: undefined,
+                    operadorAtivoEm: null,
                     historico: appendHistorico(
                       sumula.historico,
                       'finalizou',
@@ -2815,7 +3214,17 @@ export function SumulaModal({
                   setIsDirty(false);
                   setActiveSheet('none');
                   if (base) {
-                    onRestoreBaseline(jogo.id, base.sumula, base.eventos, base.jogoStatus);
+                    onRestoreBaseline(
+                      jogo.id,
+                      {
+                        ...base.sumula,
+                        operadorNome: undefined,
+                        operadorDispositivoId: undefined,
+                        operadorAtivoEm: null,
+                      },
+                      base.eventos,
+                      base.jogoStatus
+                    );
                   } else {
                     onClose();
                   }
@@ -2926,10 +3335,15 @@ export function SumulaModal({
                       const zerada = buildDraftSumula({
                         periodoAtual: 'nao_iniciado',
                         cronometroIniciadoEm: null,
+                        cronometroAtualizadoEm: Date.now(),
                         segundosAcumulados: 0,
                         parada: false,
+                        acrescimosPeriodo: null,
                         ultimoInicioEm: null,
                         encerrada: false,
+                        operadorNome: undefined,
+                        operadorDispositivoId: undefined,
+                        operadorAtivoEm: null,
                         votacaoCraqueEncerrada: false,
                         craqueVencedorId: undefined,
                         penaltis: [],
@@ -3011,8 +3425,12 @@ export function SumulaModal({
                       const adiadaSumula = buildDraftSumula({
                         segundosAcumulados: elapsedSeconds,
                         cronometroIniciadoEm: null,
+                        cronometroAtualizadoEm: Date.now(),
                         parada: false,
                         encerrada: false,
+                        operadorNome: undefined,
+                        operadorDispositivoId: undefined,
+                        operadorAtivoEm: null,
                         motivoAdiamento: adiamentoMotivo.trim() || undefined,
                         novaDataAdiamento: adiamentoNovaData.trim() || undefined,
                         historico: appendHistorico(

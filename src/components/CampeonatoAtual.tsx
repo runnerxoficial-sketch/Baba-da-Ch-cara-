@@ -1072,11 +1072,7 @@ export function CampeonatoAtual({
                 <span>★ Em homenagem a Vinícius &quot;Bolt&quot; Moreira</span>
               </div>
             )}
-            <div className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-xs font-semibold text-emerald-900 dark:text-[#A3E635]">
-              <span>
-                Formato oficial: 5 times em turno e returno (20 jogos) + Final (Jogo 21) entre 1º e 2º colocados.
-              </span>
-            </div>
+
             {nivelAcesso !== 'direcao' && (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -1129,16 +1125,6 @@ export function CampeonatoAtual({
                 <span>Lançar Baba (4 Times)</span>
               </button>
             )}
-            {onOpenCapasDoAno && (
-              <button
-                type="button"
-                onClick={onOpenCapasDoAno}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trophy className="w-3.5 h-3.5" />
-                <span>Capas &amp; Artilharia</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setTelaoOpen(true)}
@@ -1146,14 +1132,6 @@ export function CampeonatoAtual({
             >
               <Monitor className="w-3.5 h-3.5" />
               <span>Modo Telão</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCopaSync(!showCopaSync)}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-700 dark:text-sky-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>{showCopaSync ? 'Ocultar Sync Copa Fácil' : 'Sincronização Copa Fácil'}</span>
             </button>
             {nivelAcesso === 'direcao' && (
               <button
@@ -1176,89 +1154,7 @@ export function CampeonatoAtual({
           </div>
         </div>
 
-        {/* Lista rápida dos 5 clubes oficiais (travado em 5 times) */}
-        <div className="flex flex-wrap items-center gap-2">
-          {times.slice(0, 5).map((t) => (
-            <span
-              key={t.id}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
-            >
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: t.corPrimaria }}
-              />
-              <span>{t.nomeTime}</span>
-              {t.sigla && (
-                <span className="font-mono text-[10px] text-slate-500 dark:text-[#A3E635]">
-                  ({t.sigla})
-                </span>
-              )}
-            </span>
-          ))}
-        </div>
 
-        {/* Bloco de Sincronização Copa Fácil */}
-        {showCopaSync && (
-          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-sky-500/40 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                  Sincronização Copa Fácil (12º Campeonato)
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Exporte a tabela formatada para colar no Copa Fácil ou atualize placares manualmente pela Diretoria.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleCopyCopaTabela}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {copiedCopaTabela ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedCopaTabela ? 'Tabela Copiada!' : 'Copiar Tabela (Texto)'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadCopaCsv}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-800 dark:text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
-                  <span>Exportar CSV</span>
-                </button>
-              </div>
-            </div>
-
-            {nivelAcesso === 'direcao' && (
-              <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-emerald-900/50">
-                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Colar / atualizar dados da tabela de jogos (ex.: &quot;Jogo 01: Peñarol 2 x 1 River Plate&quot; ou linhas CSV):
-                </label>
-                <textarea
-                  rows={3}
-                  value={copaPasteText}
-                  onChange={(e) => setCopaPasteText(e.target.value)}
-                  placeholder="Ex.: Jogo 01: Peñarol 2 x 1 River Plate&#10;Jogo 02: Boca Juniors 1 x 0 Independiente del Valle"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white font-mono"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={handleApplyCopaPaste}
-                    className="min-h-[38px] px-4 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold cursor-pointer"
-                  >
-                    Aplicar Dados na Tabela
-                  </button>
-                  {copaSyncMsg && (
-                    <span className="text-xs font-bold text-[#65A30D] dark:text-[#A3E635]">
-                      {copaSyncMsg}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
 
         {editingCamp && nivelAcesso === 'direcao' && (
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 space-y-3">
