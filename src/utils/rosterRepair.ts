@@ -1427,3 +1427,794 @@ export function hasMinimumRosterIntegrity(state: Pick<ClubStoreState, 'associado
     pct,
   };
 }
+
+export interface CalendarioOficialMudancaSabado {
+  jogoId: string;
+  confrontoLabel: string;
+  fase: Jogo['fase'];
+  deLabel: string;
+  paraLabel: string;
+}
+
+export interface CalendarioOficialDuplicadoUnido {
+  canonicalKey: string;
+  confrontoLabel: string;
+  fase: Jogo['fase'];
+  keptJogoId: string;
+  removedJogoIds: string[];
+  remappedSumulas: number;
+  remappedEventos: number;
+}
+
+export interface CalendarioOficialJogoCriado {
+  jogoId: string;
+  numeroJogo: number;
+  rodada: number;
+  fase: Jogo['fase'];
+  confrontoLabel: string;
+  horario: string;
+  dataIso: string;
+}
+
+export interface CalendarioOficialConflitoIdaVolta {
+  conflictKey: string;
+  jogoId: string;
+  confrontoLabel: string;
+  placarLabel: string;
+  statusAtual: Jogo['status'];
+  faseAtual: 'turno' | 'returno';
+  sabadoAtualLabel: string;
+  faseSugeridaPeloCalendario: 'turno' | 'returno';
+  sabadoDestinoLabel: string;
+  canSwapSafely: boolean;
+  blockedReason?: string;
+}
+
+export interface CalendarioOficialProtegidoNaoMovido {
+  jogoId: string;
+  confrontoLabel: string;
+  placarLabel: string;
+  statusAtual: Jogo['status'];
+  faseAtual: Jogo['fase'];
+  sabadoAtualLabel: string;
+  sabadoCalendarioLabel: string;
+  motivo: string;
+}
+
+export interface CalendarioOficialApplyResult {
+  nextState: ClubStoreState;
+  changed: boolean;
+  mudancasSabado: CalendarioOficialMudancaSabado[];
+  duplicadosUnidos: CalendarioOficialDuplicadoUnido[];
+  jogosCriados: CalendarioOficialJogoCriado[];
+  conflitosIdaVolta: CalendarioOficialConflitoIdaVolta[];
+  jaRealizadosNaoMovidos: CalendarioOficialProtegidoNaoMovido[];
+  confirmedConflictKeys: string[];
+}
+
+function isSumulaIniciadaStrict(sumula?: SumulaJogo): boolean {
+  if (!sumula) return false;
+  return Boolean(
+    sumula.encerrada ||
+      (sumula.periodoAtual && sumula.periodoAtual !== 'nao_iniciado') ||
+      (sumula.segundosAcumulados || 0) > 0 ||
+      sumula.cronometroIniciadoEm ||
+      (sumula.historico && sumula.historico.length > 0) ||
+      (sumula.penaltis && sumula.penaltis.length > 0)
+  );
+}
+
+function isJogoScheduleProtected(
+  jogo: Jogo,
+  sumula: SumulaJogo | undefined,
+  eventCount: number
+): boolean {
+  return (
+    jogo.status === 'finalizado' ||
+    jogo.status === 'em_andamento' ||
+    jogo.status === 'adiado' ||
+    jogo.status === 'cancelado' ||
+    isSumulaIniciadaStrict(sumula) ||
+    eventCount > 0 ||
+    jogo.placarMandante !== null ||
+    jogo.placarVisitante !== null
+  );
+}
+
+function formatSabadoHorarioLabel(jogo: Pick<Jogo, 'rodada' | 'dataIso' | 'horario' | 'rotuloData'>): string {
+  const iso = (jogo.dataIso || '').slice(0, 10);
+  const br = /^\d{4}-\d{2}-\d{2}$/.test(iso)
+    ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}`
+    : jogo.rotuloData || 'Sem data';
+  const hora = jogo.horario ? ` · ${jogo.horario}` : '';
+  const r = Number(jogo.rodada) || 0;
+  const prefix = r === 4 ? 'Final' : r > 0 ? `${r}º Sábado` : 'Sem rodada';
+  return `${prefix} (${br}${hora})`;
+}
+
+export function previewAplicarCalendarioOficialState(
+  state: ClubStoreState,
+  confirmedConflictKeys: string[] = []
+): CalendarioOficialApplyResult {
+  const times = Array.isArray(state.times) ? state.times : [];
+  const origJogos = Array.isArray(state.jogos) ? state.jogos : [];
+  const origSumulas = Array.isArray(state.sumulas) ? state.sumulas : [];
+  const origEventos = Array.isArray(state.eventos) ? state.eventos : [];
+  const origGols = Array.isArray(state.gols) ? state.gols : [];
+  const origVotosCraque = Array.isArray(state.votosCraque) ? state.votosCraque : [];
+
+  const teamMap = new Map(times.map((t) => [t.id, t]));
+  const seedTeamById = new Map(INITIAL_TIMES.map((t) => [t.id, t]));
+  const officialIdsSet = new Set(INITIAL_TIMES.map((t) => t.id));
+
+  const resolveTeamCanon = (teamId?: string): string => {
+    if (!teamId) return '';
+    const t = teamMap.get(teamId);
+    const resolved = resolveOfficialTeamIdByName(t?.nomeTime, t?.sigla);
+    if (resolved) return resolved;
+    if (officialIdsSet.has(teamId)) return teamId;
+    if (t?.nomeTime) return normalizeRosterName(t.nomeTime);
+    return teamId;
+  };
+
+  const resolveTargetTeamIdInState = (officialId: string): string => {
+    if (!officialId) return '';
+    if (teamMap.has(officialId)) return officialId;
+    const found = times.find((t) => resolveTeamCanon(t.id) === officialId);
+    return found ? found.id : officialId;
+  };
+
+  const pairKeyFor = (idA?: string, idB?: string): string => {
+    const ca = resolveTeamCanon(idA);
+    const cb = resolveTeamCanon(idB);
+    if (!ca || !cb) return '';
+    return [ca, cb].sort().join('::');
+  };
+
+  const teamNameFor = (id?: string): string => {
+    if (!id) return 'A definir';
+    const direct = teamMap.get(id) || seedTeamById.get(id);
+    if (direct?.nomeTime) return direct.nomeTime;
+    const canon = resolveTeamCanon(id);
+    return seedTeamById.get(canon)?.nomeTime || id;
+  };
+
+  const formatConfronto = (j: Pick<Jogo, 'timeMandanteId' | 'timeVisitanteId' | 'rotuloConfronto'>): string => {
+    if (!j.timeMandanteId || !j.timeVisitanteId) {
+      return j.rotuloConfronto || '1º Colocado × 2º Colocado';
+    }
+    return `${teamNameFor(j.timeMandanteId)} × ${teamNameFor(j.timeVisitanteId)}`;
+  };
+
+  const sumulaByJogo = new Map<string, SumulaJogo>();
+  for (const s of origSumulas) {
+    if (!sumulaByJogo.has(s.jogoId)) sumulaByJogo.set(s.jogoId, s);
+  }
+  const eventCountByJogo = new Map<string, number>();
+  for (const ev of origEventos) {
+    eventCountByJogo.set(ev.jogoId, (eventCountByJogo.get(ev.jogoId) || 0) + 1);
+  }
+
+  const formatPlacarLabel = (j: Jogo): string => {
+    let pm = j.placarMandante;
+    let pv = j.placarVisitante;
+    if ((pm === null || pv === null) && (eventCountByJogo.get(j.id) || 0) > 0) {
+      let gm = 0;
+      let gv = 0;
+      for (const ev of origEventos) {
+        if (ev.jogoId !== j.id) continue;
+        if (ev.tipo === 'gol' || ev.tipo === 'penalti_marcado') {
+          if (ev.timeId === j.timeMandanteId) gm += 1;
+          else if (ev.timeId === j.timeVisitanteId) gv += 1;
+        } else if (ev.tipo === 'gol_contra') {
+          if (ev.timeId === j.timeMandanteId) gv += 1;
+          else if (ev.timeId === j.timeVisitanteId) gm += 1;
+        }
+      }
+      pm = gm;
+      pv = gv;
+    }
+    const placarStr = pm !== null && pv !== null ? `${pm} × ${pv}` : 'sem placar';
+    return `${teamNameFor(j.timeMandanteId)} ${placarStr} ${teamNameFor(j.timeVisitanteId)}`;
+  };
+
+  const matchPriorityScore = (j: Jogo): number => {
+    const s = sumulaByJogo.get(j.id);
+    const evCount = eventCountByJogo.get(j.id) || 0;
+    const hasLinked = s || evCount > 0 ? 1 : 0;
+    const started = isSumulaIniciadaStrict(s) ? 1 : 0;
+    const statusW =
+      j.status === 'finalizado'
+        ? 4
+        : j.status === 'em_andamento'
+        ? 3
+        : j.status === 'adiado' || j.status === 'cancelado'
+        ? 2
+        : 1;
+    const hasScore = j.placarMandante !== null && j.placarVisitante !== null ? 1 : 0;
+    const validNum = j.numeroJogo && j.numeroJogo > 0 ? 1 : 0;
+    return hasLinked * 1000 + started * 500 + statusW * 100 + hasScore * 20 + validNum;
+  };
+
+  // 1) Group games by normalized pair + fase (or final) and merge duplicates
+  const grouped = new Map<string, Jogo[]>();
+  const unmatchedGames: Jogo[] = [];
+  for (const j of origJogos) {
+    if (j.fase === 'final' || j.id === 'jogo-21') {
+      const list = grouped.get('final::jogo-21') || [];
+      list.push(j);
+      grouped.set('final::jogo-21', list);
+      continue;
+    }
+    const pk = pairKeyFor(j.timeMandanteId, j.timeVisitanteId);
+    if (pk && (j.fase === 'turno' || j.fase === 'returno')) {
+      const key = `${pk}::${j.fase}`;
+      const list = grouped.get(key) || [];
+      list.push(j);
+      grouped.set(key, list);
+      continue;
+    }
+    unmatchedGames.push(j);
+  }
+
+  const duplicadosUnidos: CalendarioOficialDuplicadoUnido[] = [];
+  const idRemap = new Map<string, { targetId: string; swapped: boolean }>();
+  const slotByKey = new Map<string, Jogo>();
+  const extraProtectedFromSameGroup: Jogo[] = [];
+
+  for (const [groupKey, group] of grouped.entries()) {
+    if (group.length === 1) {
+      slotByKey.set(groupKey, group[0]);
+      continue;
+    }
+
+    const sorted = [...group].sort((a, b) => {
+      const diff = matchPriorityScore(b) - matchPriorityScore(a);
+      if (diff !== 0) return diff;
+      const numA = a.numeroJogo && a.numeroJogo > 0 ? a.numeroJogo : 9999;
+      const numB = b.numeroJogo && b.numeroJogo > 0 ? b.numeroJogo : 9999;
+      if (numA !== numB) return numA - numB;
+      return a.id.localeCompare(b.id);
+    });
+
+    const primary = sorted[0];
+    let merged: Jogo = { ...primary };
+    const removable: Jogo[] = [];
+
+    for (const candidate of sorted.slice(1)) {
+      const candProtected = isJogoScheduleProtected(
+        candidate,
+        sumulaByJogo.get(candidate.id),
+        eventCountByJogo.get(candidate.id) || 0
+      );
+      const primProtected = isJogoScheduleProtected(
+        merged,
+        sumulaByJogo.get(merged.id),
+        eventCountByJogo.get(merged.id) || 0
+      );
+      // Safety: never auto-delete a second realized game
+      if (candProtected && primProtected) {
+        extraProtectedFromSameGroup.push(candidate);
+        continue;
+      }
+
+      removable.push(candidate);
+      const swapped =
+        Boolean(candidate.timeMandanteId && candidate.timeVisitanteId) &&
+        resolveTeamCanon(candidate.timeMandanteId) === resolveTeamCanon(merged.timeVisitanteId) &&
+        resolveTeamCanon(candidate.timeVisitanteId) === resolveTeamCanon(merged.timeMandanteId);
+
+      idRemap.set(candidate.id, { targetId: merged.id, swapped });
+
+      const candPm = swapped ? candidate.placarVisitante : candidate.placarMandante;
+      const candPv = swapped ? candidate.placarMandante : candidate.placarVisitante;
+      if (
+        (merged.placarMandante === null || merged.placarVisitante === null) &&
+        candPm !== null &&
+        candPv !== null
+      ) {
+        merged = {
+          ...merged,
+          placarMandante: candPm,
+          placarVisitante: candPv,
+          status:
+            merged.status === 'agendado' && candidate.status !== 'agendado'
+              ? candidate.status
+              : merged.status,
+        };
+      }
+      if ((!merged.numeroJogo || merged.numeroJogo <= 0) && candidate.numeroJogo && candidate.numeroJogo > 0) {
+        merged = { ...merged, numeroJogo: candidate.numeroJogo };
+      }
+      if (!merged.observacoes && candidate.observacoes) {
+        merged = { ...merged, observacoes: candidate.observacoes };
+      }
+      if (candidate.finalDefinidaManualmente && !merged.finalDefinidaManualmente) {
+        merged = { ...merged, finalDefinidaManualmente: true };
+      }
+    }
+
+    slotByKey.set(groupKey, merged);
+    if (removable.length > 0) {
+      const remappedSumulas = origSumulas.filter((s) => removable.some((r) => r.id === s.jogoId)).length;
+      const remappedEventos = origEventos.filter((e) => removable.some((r) => r.id === e.jogoId)).length;
+      duplicadosUnidos.push({
+        canonicalKey: groupKey,
+        confrontoLabel: formatConfronto(merged),
+        fase: merged.fase,
+        keptJogoId: merged.id,
+        removedJogoIds: removable.map((r) => r.id),
+        remappedSumulas,
+        remappedEventos,
+      });
+    }
+  }
+
+  // Remap linked collections after duplicate merging
+  let nextSumulas = [...origSumulas];
+  let nextEventos = [...origEventos];
+  let nextGols = [...origGols];
+  let nextVotosCraque = [...origVotosCraque];
+
+  if (idRemap.size > 0) {
+    const mergedSumulaMap = new Map<string, SumulaJogo>();
+    for (const s of nextSumulas) {
+      const remap = idRemap.get(s.jogoId);
+      const targetId = remap ? remap.targetId : s.jogoId;
+      const normalizedS: SumulaJogo = remap
+        ? {
+            ...s,
+            jogoId: targetId,
+            escalacaoMandanteIds: remap.swapped ? s.escalacaoVisitanteIds : s.escalacaoMandanteIds,
+            escalacaoVisitanteIds: remap.swapped ? s.escalacaoMandanteIds : s.escalacaoVisitanteIds,
+            ...(s.titularesMandanteIds || s.titularesVisitanteIds
+              ? {
+                  titularesMandanteIds: remap.swapped
+                    ? s.titularesVisitanteIds
+                    : s.titularesMandanteIds,
+                  titularesVisitanteIds: remap.swapped
+                    ? s.titularesMandanteIds
+                    : s.titularesVisitanteIds,
+                }
+              : {}),
+            ...(s.bancoMandanteIds || s.bancoVisitanteIds
+              ? {
+                  bancoMandanteIds: remap.swapped ? s.bancoVisitanteIds : s.bancoMandanteIds,
+                  bancoVisitanteIds: remap.swapped ? s.bancoMandanteIds : s.bancoVisitanteIds,
+                }
+              : {}),
+          }
+        : s;
+      const existingS = mergedSumulaMap.get(targetId);
+      if (!existingS || (!isSumulaIniciadaStrict(existingS) && isSumulaIniciadaStrict(normalizedS))) {
+        mergedSumulaMap.set(targetId, normalizedS);
+      }
+    }
+    nextSumulas = Array.from(mergedSumulaMap.values());
+    nextEventos = nextEventos.map((ev) => {
+      const remap = idRemap.get(ev.jogoId);
+      return remap ? { ...ev, jogoId: remap.targetId } : ev;
+    });
+    nextGols = nextGols.map((g) => {
+      const remap = idRemap.get(g.jogoId);
+      return remap ? { ...g, jogoId: remap.targetId } : g;
+    });
+    nextVotosCraque = nextVotosCraque.map((v) => {
+      const remap = idRemap.get(v.jogoId);
+      return remap ? { ...v, jogoId: remap.targetId } : v;
+    });
+  }
+
+  // Refresh linked lookup maps after duplicate remapping
+  const nextSumulaByJogo = new Map<string, SumulaJogo>();
+  for (const s of nextSumulas) nextSumulaByJogo.set(s.jogoId, s);
+  const nextEventCountByJogo = new Map<string, number>();
+  for (const ev of nextEventos) {
+    nextEventCountByJogo.set(ev.jogoId, (nextEventCountByJogo.get(ev.jogoId) || 0) + 1);
+  }
+
+  // 2) Index official group seeds and detect Ida/Volta conflicts
+  const officialGroupSeeds = JOGOS_OFICIAIS_12_EDICAO.filter((j) => j.fase !== 'final');
+  const officialFinalSeed = JOGOS_OFICIAIS_12_EDICAO.find((j) => j.fase === 'final');
+  const officialByPairPhase = new Map<string, Jogo>();
+  const allPairKeys: string[] = [];
+
+  for (const seed of officialGroupSeeds) {
+    const pk = pairKeyFor(seed.timeMandanteId, seed.timeVisitanteId);
+    if (!pk) continue;
+    officialByPairPhase.set(`${pk}::${seed.fase}`, seed);
+    if (!allPairKeys.includes(pk)) allPairKeys.push(pk);
+  }
+
+  const confirmedSet = new Set(confirmedConflictKeys);
+  const activeConfirmedKeys: string[] = [];
+  const conflitosIdaVolta: CalendarioOficialConflitoIdaVolta[] = [];
+  const swappedProtectedIds = new Set<string>();
+
+  for (const pk of allPairKeys) {
+    const seedTurno = officialByPairPhase.get(`${pk}::turno`);
+    const seedReturno = officialByPairPhase.get(`${pk}::returno`);
+    if (!seedTurno || !seedReturno) continue;
+
+    for (const currentPhase of ['turno', 'returno'] as const) {
+      const key = `${pk}::${currentPhase}`;
+      const existing = slotByKey.get(key);
+      if (!existing) continue;
+      const isProt = isJogoScheduleProtected(
+        existing,
+        nextSumulaByJogo.get(existing.id),
+        nextEventCountByJogo.get(existing.id) || 0
+      );
+      if (!isProt) continue;
+
+      const sameSeed = currentPhase === 'turno' ? seedTurno : seedReturno;
+      const otherPhase: 'turno' | 'returno' = currentPhase === 'turno' ? 'returno' : 'turno';
+      const otherSeed = currentPhase === 'turno' ? seedReturno : seedTurno;
+
+      const curIso = (existing.dataIso || '').slice(0, 10);
+      const matchesSame =
+        existing.rodada === sameSeed.rodada || (Boolean(curIso) && curIso === sameSeed.dataIso);
+      const matchesOther =
+        existing.rodada === otherSeed.rodada || (Boolean(curIso) && curIso === otherSeed.dataIso);
+
+      if (!matchesSame && matchesOther) {
+        const otherKey = `${pk}::${otherPhase}`;
+        const otherExisting = slotByKey.get(otherKey);
+        const otherProtected = otherExisting
+          ? isJogoScheduleProtected(
+              otherExisting,
+              nextSumulaByJogo.get(otherExisting.id),
+              nextEventCountByJogo.get(otherExisting.id) || 0
+            )
+          : false;
+        const canSwapSafely = !otherProtected;
+        const conflictKey = `${pk}::${existing.id}`;
+
+        conflitosIdaVolta.push({
+          conflictKey,
+          jogoId: existing.id,
+          confrontoLabel: formatConfronto(existing),
+          placarLabel: formatPlacarLabel(existing),
+          statusAtual: existing.status,
+          faseAtual: currentPhase,
+          sabadoAtualLabel: formatSabadoHorarioLabel(existing),
+          faseSugeridaPeloCalendario: otherPhase,
+          sabadoDestinoLabel: formatSabadoHorarioLabel(otherSeed),
+          canSwapSafely,
+          blockedReason: canSwapSafely
+            ? undefined
+            : 'O jogo da outra fase também já possui placar, súmula iniciada ou eventos.',
+        });
+
+        if (canSwapSafely && confirmedSet.has(conflictKey)) {
+          activeConfirmedKeys.push(conflictKey);
+          const swappedExisting: Jogo = {
+            ...existing,
+            fase: otherPhase,
+            rodada: otherSeed.rodada,
+            dataIso: otherSeed.dataIso,
+            rotuloData: otherSeed.rotuloData,
+            horario: otherSeed.horario,
+            numeroJogo: otherSeed.numeroJogo,
+            ordem: otherSeed.ordem,
+          };
+          slotByKey.set(otherKey, swappedExisting);
+          swappedProtectedIds.add(swappedExisting.id);
+
+          if (otherExisting) {
+            slotByKey.set(key, {
+              ...otherExisting,
+              fase: currentPhase,
+              rodada: sameSeed.rodada,
+              dataIso: sameSeed.dataIso,
+              rotuloData: sameSeed.rotuloData,
+              horario: sameSeed.horario,
+              numeroJogo: sameSeed.numeroJogo,
+              ordem: sameSeed.ordem,
+            });
+          } else {
+            slotByKey.delete(key);
+          }
+        }
+      }
+    }
+  }
+
+  // 3) Apply Official Calendar to each of the 20 group slots + create missing ones
+  const usedIds = new Set<string>();
+  for (const j of slotByKey.values()) usedIds.add(j.id);
+  for (const j of extraProtectedFromSameGroup) usedIds.add(j.id);
+  for (const j of unmatchedGames) usedIds.add(j.id);
+
+  const mudancasSabado: CalendarioOficialMudancaSabado[] = [];
+  const jogosCriados: CalendarioOficialJogoCriado[] = [];
+  const jaRealizadosNaoMovidos: CalendarioOficialProtegidoNaoMovido[] = [];
+  const nextGroupGames: Jogo[] = [];
+
+  for (const seed of officialGroupSeeds) {
+    const pk = pairKeyFor(seed.timeMandanteId, seed.timeVisitanteId);
+    const key = `${pk}::${seed.fase}`;
+    const existing = slotByKey.get(key);
+
+    if (!existing) {
+      const targetId = usedIds.has(seed.id) ? `cal-${seed.id}` : seed.id;
+      usedIds.add(targetId);
+      const mandanteId = resolveTargetTeamIdInState(seed.timeMandanteId);
+      const visitanteId = resolveTargetTeamIdInState(seed.timeVisitanteId);
+      const created: Jogo = {
+        ...seed,
+        id: targetId,
+        campeonatoId: state.campeonatoAtual?.id || seed.campeonatoId,
+        timeMandanteId: mandanteId,
+        timeVisitanteId: visitanteId,
+        placarMandante: null,
+        placarVisitante: null,
+        status: 'agendado',
+      };
+      nextGroupGames.push(created);
+      jogosCriados.push({
+        jogoId: created.id,
+        numeroJogo: created.numeroJogo || seed.numeroJogo || 1,
+        rodada: created.rodada,
+        fase: created.fase,
+        confrontoLabel: formatConfronto(created),
+        horario: created.horario || seed.horario || '',
+        dataIso: created.dataIso || seed.dataIso || '',
+      });
+      continue;
+    }
+
+    const isProt = isJogoScheduleProtected(
+      existing,
+      nextSumulaByJogo.get(existing.id),
+      nextEventCountByJogo.get(existing.id) || 0
+    );
+
+    if (isProt) {
+      const scheduleDiffers =
+        existing.rodada !== seed.rodada ||
+        (existing.dataIso || '').slice(0, 10) !== (seed.dataIso || '').slice(0, 10) ||
+        (existing.horario || '') !== (seed.horario || '');
+
+      const unconfirmedConflict = conflitosIdaVolta.some(
+        (c) => c.jogoId === existing.id && !activeConfirmedKeys.includes(c.conflictKey)
+      );
+
+      if (scheduleDiffers && !unconfirmedConflict) {
+        jaRealizadosNaoMovidos.push({
+          jogoId: existing.id,
+          confrontoLabel: formatConfronto(existing),
+          placarLabel: formatPlacarLabel(existing),
+          statusAtual: existing.status,
+          faseAtual: existing.fase,
+          sabadoAtualLabel: formatSabadoHorarioLabel(existing),
+          sabadoCalendarioLabel: formatSabadoHorarioLabel(seed),
+          motivo: 'Já realizado: não será movido',
+        });
+      }
+
+      // Never change rodada, dataIso, horario or rotuloData on protected games.
+      // Only fix invalid numeroJogo === 0 if missing so "Jogo 00" never appears.
+      const safeNum =
+        existing.numeroJogo && existing.numeroJogo > 0 ? existing.numeroJogo : seed.numeroJogo;
+      const safeOrdem =
+        typeof existing.ordem === 'number' && existing.ordem > 0 ? existing.ordem : seed.ordem;
+      nextGroupGames.push(
+        safeNum !== existing.numeroJogo || safeOrdem !== existing.ordem
+          ? { ...existing, numeroJogo: safeNum, ordem: safeOrdem }
+          : existing
+      );
+      continue;
+    }
+
+    // Unplayed & unprotected ('agendado', no started súmula, no events, no score): apply official calendar
+    const deLabel = formatSabadoHorarioLabel(existing);
+    const paraLabel = formatSabadoHorarioLabel(seed);
+    const sabadoOrHorarioChanged =
+      existing.rodada !== seed.rodada ||
+      (existing.dataIso || '').slice(0, 10) !== (seed.dataIso || '').slice(0, 10) ||
+      (existing.horario || '') !== (seed.horario || '');
+
+    if (sabadoOrHorarioChanged) {
+      mudancasSabado.push({
+        jogoId: existing.id,
+        confrontoLabel: formatConfronto(existing),
+        fase: seed.fase,
+        deLabel,
+        paraLabel,
+      });
+    }
+
+    nextGroupGames.push({
+      ...existing,
+      rodada: seed.rodada,
+      dataIso: seed.dataIso,
+      rotuloData: seed.rotuloData,
+      horario: seed.horario,
+      numeroJogo: seed.numeroJogo,
+      ordem: seed.ordem,
+      fase: seed.fase,
+      local: existing.local || seed.local,
+    });
+  }
+
+  // 4) Handle Final (jogo-21)
+  const existingFinal = slotByKey.get('final::jogo-21');
+  const finalSeed: Jogo = officialFinalSeed || {
+    id: 'jogo-21',
+    campeonatoId: state.campeonatoAtual?.id || 'camp-12-libertadores-2026',
+    numeroJogo: 21,
+    ordem: 21,
+    fase: 'final',
+    rodada: 4,
+    timeMandanteId: '',
+    timeVisitanteId: '',
+    placarMandante: null,
+    placarVisitante: null,
+    horario: '18:00',
+    dataIso: '2026-12-19',
+    local: 'Chácara Alegria',
+    rotuloData: '19/12 (Sáb) · 18:00 · FINAL',
+    rotuloConfronto: '1º Colocado × 2º Colocado',
+    status: 'agendado',
+  };
+
+  let nextFinalGame: Jogo;
+  if (!existingFinal) {
+    const all20Finalized =
+      nextGroupGames.length === 20 && nextGroupGames.every((g) => g.status === 'finalizado');
+    let mandanteId = '';
+    let visitanteId = '';
+    let rotuloConfronto: string | undefined = '1º Colocado × 2º Colocado';
+    if (all20Finalized) {
+      const standings = calcularClassificacaoCompleta(
+        times,
+        nextGroupGames,
+        nextEventos,
+        nextSumulas
+      ).linhas;
+      if (standings.length >= 2) {
+        mandanteId = standings[0].time.id;
+        visitanteId = standings[1].time.id;
+        rotuloConfronto = undefined;
+      }
+    }
+    const targetFinalId = usedIds.has('jogo-21') ? 'cal-jogo-21' : 'jogo-21';
+    usedIds.add(targetFinalId);
+    nextFinalGame = {
+      ...finalSeed,
+      id: targetFinalId,
+      campeonatoId: state.campeonatoAtual?.id || finalSeed.campeonatoId,
+      timeMandanteId: mandanteId,
+      timeVisitanteId: visitanteId,
+      rotuloConfronto,
+      status: 'agendado',
+    };
+    jogosCriados.push({
+      jogoId: nextFinalGame.id,
+      numeroJogo: 21,
+      rodada: 4,
+      fase: 'final',
+      confrontoLabel: formatConfronto(nextFinalGame),
+      horario: nextFinalGame.horario || '18:00',
+      dataIso: nextFinalGame.dataIso || '2026-12-19',
+    });
+  } else {
+    const isFinalProt = isJogoScheduleProtected(
+      existingFinal,
+      nextSumulaByJogo.get(existingFinal.id),
+      nextEventCountByJogo.get(existingFinal.id) || 0
+    );
+    if (isFinalProt) {
+      const scheduleDiffers =
+        existingFinal.rodada !== 4 ||
+        (existingFinal.dataIso || '').slice(0, 10) !== '2026-12-19' ||
+        (existingFinal.horario || '') !== '18:00';
+      if (scheduleDiffers) {
+        jaRealizadosNaoMovidos.push({
+          jogoId: existingFinal.id,
+          confrontoLabel: formatConfronto(existingFinal),
+          placarLabel: formatPlacarLabel(existingFinal),
+          statusAtual: existingFinal.status,
+          faseAtual: 'final',
+          sabadoAtualLabel: formatSabadoHorarioLabel(existingFinal),
+          sabadoCalendarioLabel: formatSabadoHorarioLabel(finalSeed),
+          motivo: 'Já realizado: não será movido',
+        });
+      }
+      nextFinalGame =
+        !existingFinal.numeroJogo || existingFinal.numeroJogo <= 0
+          ? { ...existingFinal, numeroJogo: 21, ordem: existingFinal.ordem ?? 21 }
+          : existingFinal;
+    } else {
+      const scheduleDiffers =
+        existingFinal.rodada !== 4 ||
+        (existingFinal.dataIso || '').slice(0, 10) !== '2026-12-19' ||
+        (existingFinal.horario || '') !== '18:00';
+      if (scheduleDiffers) {
+        mudancasSabado.push({
+          jogoId: existingFinal.id,
+          confrontoLabel: formatConfronto(existingFinal),
+          fase: 'final',
+          deLabel: formatSabadoHorarioLabel(existingFinal),
+          paraLabel: formatSabadoHorarioLabel(finalSeed),
+        });
+      }
+      nextFinalGame = {
+        ...existingFinal,
+        rodada: 4,
+        dataIso: '2026-12-19',
+        rotuloData: '19/12 (Sáb) · 18:00 · FINAL',
+        horario: '18:00',
+        numeroJogo: 21,
+        ordem: 21,
+        fase: 'final',
+        local: existingFinal.local || finalSeed.local,
+      };
+    }
+  }
+
+  // Ensure no remaining extra games display "Jogo 00"
+  let maxNum = 21;
+  const combinedJogosRaw = [
+    ...nextGroupGames,
+    nextFinalGame,
+    ...extraProtectedFromSameGroup,
+    ...unmatchedGames,
+  ].map((j) => {
+    if (j.numeroJogo && j.numeroJogo > 0) {
+      maxNum = Math.max(maxNum, j.numeroJogo);
+      return j;
+    }
+    maxNum += 1;
+    return { ...j, numeroJogo: maxNum, ordem: j.ordem ?? maxNum };
+  });
+
+  const nextJogos = ordenarJogos(combinedJogosRaw);
+  const changed =
+    JSON.stringify(origJogos) !== JSON.stringify(nextJogos) ||
+    idRemap.size > 0 ||
+    duplicadosUnidos.length > 0 ||
+    jogosCriados.length > 0 ||
+    mudancasSabado.length > 0 ||
+    swappedProtectedIds.size > 0;
+
+  if (!changed) {
+    return {
+      nextState: state,
+      changed: false,
+      mudancasSabado: [],
+      duplicadosUnidos: [],
+      jogosCriados: [],
+      conflitosIdaVolta,
+      jaRealizadosNaoMovidos,
+      confirmedConflictKeys: activeConfirmedKeys,
+    };
+  }
+
+  return {
+    nextState: {
+      ...state,
+      jogos: nextJogos,
+      sumulas: nextSumulas,
+      eventos: nextEventos,
+      gols: nextGols,
+      votosCraque: nextVotosCraque,
+    },
+    changed: true,
+    mudancasSabado,
+    duplicadosUnidos,
+    jogosCriados,
+    conflitosIdaVolta,
+    jaRealizadosNaoMovidos,
+    confirmedConflictKeys: activeConfirmedKeys,
+  };
+}
+
+export function aplicarCalendarioOficialState(
+  state: ClubStoreState,
+  confirmedConflictKeys: string[] = []
+): CalendarioOficialApplyResult {
+  return previewAplicarCalendarioOficialState(state, confirmedConflictKeys);
+}
+

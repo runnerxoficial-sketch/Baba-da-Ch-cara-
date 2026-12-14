@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Calendar,
   Check,
   CheckCircle2,
   Cloud,
@@ -83,11 +84,13 @@ import {
 } from '../utils/tournamentEngine';
 import {
   APP_BUILD_VERSION_LABEL,
+  CalendarioOficialApplyResult,
   diagnosticarElencos,
   downloadStoreBackupJson,
   formatTimeHHMM,
   FullRepairExecutionResult,
   normalizeRosterName,
+  previewAplicarCalendarioOficialState,
   repararElencosState,
   resolveOfficialTeamIdByName,
   RosterDiagnosisReport,
@@ -420,6 +423,17 @@ export function CampeonatoAtual({
   const [rosterRepairResult, setRosterRepairResult] = useState<RosterRepairResult | null>(null);
   const [applyingRosterRepair, setApplyingRosterRepair] = useState(false);
   const [rosterFeedback, setRosterFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [calOficialModalOpen, setCalOficialModalOpen] = useState(false);
+  const [calOficialConfirmIds, setCalOficialConfirmIds] = useState<string[]>([]);
+  const [calOficialPreview, setCalOficialPreview] = useState<CalendarioOficialApplyResult | null>(
+    null
+  );
+  const [applyingCalOficial, setApplyingCalOficial] = useState(false);
+  const [calOficialFeedback, setCalOficialFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   const [runningFullRepair, setRunningFullRepair] = useState(false);
   const [fullRepairReport, setFullRepairReport] = useState<{
@@ -2025,6 +2039,19 @@ export function CampeonatoAtual({
                           <span>{runningFullRepair ? 'Reparando…' : 'Reparar tudo'}</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCalOficialConfirmIds([]);
+                          setCalOficialFeedback(null);
+                          setCalOficialPreview(previewAplicarCalendarioOficialState(fullStore, []));
+                          setCalOficialModalOpen(true);
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-700 dark:text-sky-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                        <span>Aplicar calendário oficial</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -3683,6 +3710,309 @@ export function CampeonatoAtual({
                   </button>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {calOficialModalOpen && calOficialPreview && fullStore && (
+        <div
+          className="fixed inset-0 z-[88] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/70 rounded-t-3xl sm:rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-emerald-900/60 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-sky-500" />
+                  <span>Aplicar Calendário Oficial (12º Campeonato)</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Prévia segura: só jogos agendados sem eventos ou súmula iniciada mudam de sábado/horário; placares, súmulas e eventos são preservados.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCalOficialModalOpen(false)}
+                className="min-h-[36px] min-w-[36px] rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#112E2B] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+              {!calOficialPreview.changed &&
+              calOficialPreview.conflitosIdaVolta.length === 0 &&
+              calOficialPreview.jaRealizadosNaoMovidos.length === 0 ? (
+                <div className="p-4 rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635] font-bold">
+                  Todos os jogos já estão alinhados com o calendário oficial (1ª rodada: 7 jogos · 2ª rodada: 7 jogos · 3ª rodada: 6 jogos + Final).
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/30">
+                      <p className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300">
+                        Mudam de sábado
+                      </p>
+                      <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white">
+                        {calOficialPreview.mudancasSabado.length}
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-amber-400/15 border border-amber-400/40">
+                      <p className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">
+                        Duplicados unidos
+                      </p>
+                      <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white">
+                        {calOficialPreview.duplicadosUnidos.length}
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                      <p className="text-[10px] font-bold uppercase text-emerald-700 dark:text-[#A3E635]">
+                        Jogos criados
+                      </p>
+                      <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white">
+                        {calOficialPreview.jogosCriados.length}
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/30">
+                      <p className="text-[10px] font-bold uppercase text-red-600 dark:text-red-400">
+                        Protegidos / Ida-Volta
+                      </p>
+                      <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white">
+                        {calOficialPreview.jaRealizadosNaoMovidos.length +
+                          calOficialPreview.conflitosIdaVolta.length}
+                      </p>
+                    </div>
+                  </div>
+
+                  {calOficialPreview.conflitosIdaVolta.length > 0 && (
+                    <div className="space-y-2 p-3.5 rounded-xl bg-red-500/10 border border-red-500/40">
+                      <p className="font-extrabold text-red-600 dark:text-red-300 flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>
+                          Conflitos de Ida / Volta detectados (confirme individualmente antes de trocar):
+                        </span>
+                      </p>
+                      {calOficialPreview.conflitosIdaVolta.map((c) => {
+                        const checked = calOficialConfirmIds.includes(c.conflictKey);
+                        return (
+                          <div
+                            key={c.conflictKey}
+                            className="p-3 rounded-xl bg-white dark:bg-[#071716]/90 border border-red-500/30 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {c.placarLabel}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-500 text-[10px] font-bold uppercase">
+                                {c.statusAtual} · {c.faseAtual.toUpperCase()}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                              Atual: <strong>{c.sabadoAtualLabel}</strong> ({c.faseAtual}) · Calendário indica{' '}
+                              <strong>{c.faseSugeridaPeloCalendario.toUpperCase()}</strong> em{' '}
+                              <strong>{c.sabadoDestinoLabel}</strong>.
+                            </p>
+                            {c.canSwapSafely ? (
+                              <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const nextIds = e.target.checked
+                                      ? [...calOficialConfirmIds, c.conflictKey]
+                                      : calOficialConfirmIds.filter((id) => id !== c.conflictKey);
+                                    setCalOficialConfirmIds(nextIds);
+                                    setCalOficialPreview(
+                                      previewAplicarCalendarioOficialState(fullStore, nextIds)
+                                    );
+                                  }}
+                                  className="w-4 h-4 accent-[#A3E635]"
+                                />
+                                <span className="font-bold text-slate-800 dark:text-slate-100">
+                                  Confirmar troca individual: mover resultado de{' '}
+                                  {c.faseAtual.toUpperCase()} para {c.faseSugeridaPeloCalendario.toUpperCase()}
+                                </span>
+                              </label>
+                            ) : (
+                              <p className="text-[11px] font-semibold text-red-500">
+                                Troca bloqueada automaticamente: {c.blockedReason}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {calOficialPreview.jaRealizadosNaoMovidos.length > 0 && (
+                    <div className="space-y-2 p-3.5 rounded-xl bg-amber-400/10 border border-amber-400/40">
+                      <p className="font-extrabold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                        <Shield className="w-4 h-4 shrink-0" />
+                        <span>Jogos já realizados protegidos (não serão movidos automaticamente):</span>
+                      </p>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {calOficialPreview.jaRealizadosNaoMovidos.map((p) => (
+                          <div
+                            key={p.jogoId}
+                            className="p-2.5 rounded-lg bg-white dark:bg-[#071716]/85 border border-amber-400/30 space-y-0.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {p.placarLabel}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                {p.motivo}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                              Sábado atual mantido: <strong>{p.sabadoAtualLabel}</strong> · Previsto no calendário:{' '}
+                              {p.sabadoCalendarioLabel} ({p.faseAtual})
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {calOficialPreview.mudancasSabado.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="font-extrabold text-slate-900 dark:text-white">
+                        Jogos agendados que mudam de sábado / horário ({calOficialPreview.mudancasSabado.length}):
+                      </p>
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                        {calOficialPreview.mudancasSabado.map((m) => (
+                          <div
+                            key={m.jogoId}
+                            className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {m.confrontoLabel} ({m.fase.toUpperCase()})
+                            </span>
+                            <span className="font-mono text-[11px] text-sky-600 dark:text-sky-300">
+                              {m.deLabel} → <strong>{m.paraLabel}</strong>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {calOficialPreview.duplicadosUnidos.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="font-extrabold text-slate-900 dark:text-white">
+                        Duplicados do mesmo confronto e fase que serão unidos ({calOficialPreview.duplicadosUnidos.length}):
+                      </p>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {calOficialPreview.duplicadosUnidos.map((d) => (
+                          <div
+                            key={d.canonicalKey}
+                            className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 space-y-0.5"
+                          >
+                            <p className="font-bold text-slate-900 dark:text-white">
+                              {d.confrontoLabel} ({d.fase.toUpperCase()})
+                            </p>
+                            <p className="text-[11px] font-mono text-[#65A30D] dark:text-[#A3E635]">
+                              Mantido: {d.keptJogoId} · Removido(s): {d.removedJogoIds.join(', ')} (
+                              {d.remappedSumulas} súmula(s), {d.remappedEventos} evento(s) preservados)
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {calOficialPreview.jogosCriados.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="font-extrabold text-slate-900 dark:text-white">
+                        Jogos faltantes que serão criados como agendados ({calOficialPreview.jogosCriados.length}):
+                      </p>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {calOficialPreview.jogosCriados.map((c) => (
+                          <div
+                            key={c.jogoId}
+                            className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              Jogo {String(c.numeroJogo).padStart(2, '0')} · {c.confrontoLabel} ({c.fase.toUpperCase()})
+                            </span>
+                            <span className="font-mono text-[11px] text-[#65A30D] dark:text-[#A3E635]">
+                              {c.rodada === 4 ? 'Final' : `${c.rodada}º Sábado`} · {c.dataIso.slice(8, 10)}/{c.dataIso.slice(5, 7)} {c.horario}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {calOficialFeedback && (
+                <div
+                  className={`p-3 rounded-xl border font-bold ${
+                    calOficialFeedback.ok
+                      ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-emerald-900 dark:text-[#A3E635]'
+                      : 'bg-red-500/10 border-red-500/40 text-red-500'
+                  }`}
+                >
+                  {calOficialFeedback.text}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-4 border-t border-slate-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadStoreBackupJson(fullStore, 'baba_antes_calendario_oficial')
+                }
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Baixar cópia (JSON)</span>
+              </button>
+
+              {calOficialPreview.changed && onApplyCleanedStore && (
+                <button
+                  type="button"
+                  disabled={applyingCalOficial}
+                  onClick={async () => {
+                    setApplyingCalOficial(true);
+                    setCalOficialFeedback(null);
+                    try {
+                      downloadStoreBackupJson(fullStore, 'baba_antes_calendario_oficial');
+                      const applied = previewAplicarCalendarioOficialState(
+                        fullStore,
+                        calOficialConfirmIds
+                      );
+                      const pub = await onApplyCleanedStore(applied.nextState);
+                      if (pub.ok) {
+                        setCalOficialFeedback({
+                          ok: true,
+                          text: `✅ Calendário oficial aplicado (${applied.mudancasSabado.length} movido(s), ${applied.duplicadosUnidos.length} duplicado(s) unido(s), ${applied.jogosCriados.length} criado(s)) e publicado com confirmação do servidor!`,
+                        });
+                        setCalOficialConfirmIds([]);
+                        setCalOficialPreview(
+                          previewAplicarCalendarioOficialState(applied.nextState, [])
+                        );
+                      } else {
+                        setCalOficialFeedback({
+                          ok: false,
+                          text: `❌ Alteração local aplicada, mas falhou ao publicar no servidor: ${pub.message}`,
+                        });
+                      }
+                    } finally {
+                      setApplyingCalOficial(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-60 text-[#071716] text-xs font-extrabold cursor-pointer"
+                >
+                  {applyingCalOficial
+                    ? 'Salvando e publicando...'
+                    : 'Confirmar, baixar JSON e publicar'}
+                </button>
+              )}
             </div>
           </div>
         </div>
