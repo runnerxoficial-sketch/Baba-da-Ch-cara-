@@ -556,7 +556,7 @@ export function AssociadoPerfilModal({
             </div>
           )}
 
-          {(suspensaoAtiva || processosAtleta.length > 0) && (
+          {nivelAcesso !== 'visitante' && (suspensaoAtiva || processosAtleta.length > 0) && (
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
@@ -581,16 +581,18 @@ export function AssociadoPerfilModal({
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {proc.decisaoComissao || proc.descricao}
                     </p>
-                    {proc.geraMulta && (proc.valorMulta || 0) > 0 && (
-                      <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
-                        Multa {formatBRL(proc.valorMulta || 0)} ·{' '}
-                        {proc.statusMulta === 'pago'
-                          ? 'Pago'
-                          : proc.statusMulta === 'isento'
-                          ? 'Isenta'
-                          : 'Pendente no Financeiro'}
-                      </p>
-                    )}
+                    {(isDirecao || currentUserId === associado.id) &&
+                      proc.geraMulta &&
+                      (proc.valorMulta || 0) > 0 && (
+                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                          Multa {formatBRL(proc.valorMulta || 0)} ·{' '}
+                          {proc.statusMulta === 'pago'
+                            ? 'Pago'
+                            : proc.statusMulta === 'isento'
+                            ? 'Isenta'
+                            : 'Pendente no Financeiro'}
+                        </p>
+                      )}
                   </div>
                 ))}
               </div>

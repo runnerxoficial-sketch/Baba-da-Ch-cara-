@@ -26,11 +26,19 @@ import {
   VotoCapitaoRodada,
 } from '../types/club';
 import { calcularArtilhariaDoAno } from '../utils/capasArtilharia';
+import { compartilharImagemArtilheiros } from '../utils/compartilharImagem';
+import {
+  buildTextoArtilheirosWhatsApp,
+  compartilharTextoWhatsApp,
+  copiarTextoSeguro,
+} from '../utils/whatsappShare';
 import {
   calcularDisciplina,
   calcularEstatisticasJogadores,
   calcularTitulosEParticipacoesJogador,
+  RODADA_SELECAO_CAMPEONATO,
 } from '../utils/tournamentEngine';
+import { ShareMenuButton } from './ShareMenuButton';
 
 interface RankingsTabProps {
   associados: Associado[];
@@ -114,12 +122,12 @@ export function RankingsTab({
   const votosCraqueRodadaRecebidos = useMemo(() => {
     const counts = new Map<string, number>();
     for (const v of votosCapitaes) {
-      if (v.melhorJogadorId) {
+      if (v.rodada >= 1 && v.rodada < RODADA_SELECAO_CAMPEONATO && v.melhorJogadorId) {
         counts.set(v.melhorJogadorId, (counts.get(v.melhorJogadorId) || 0) + 1);
       }
     }
     for (const r of revelacoesRodada) {
-      if (r.revelada && r.votosPorJogador) {
+      if (r.rodada >= 1 && r.rodada < RODADA_SELECAO_CAMPEONATO && r.revelada && r.votosPorJogador) {
         for (const [pid, qtd] of Object.entries(r.votosPorJogador)) {
           if (!counts.has(pid) && qtd > 0) {
             counts.set(pid, qtd);
@@ -192,6 +200,38 @@ export function RankingsTab({
         } · ${item.eventosDisputados} part.`,
       }));
   }, [escopo, statsMap, artilhariaAno]);
+
+  const top5ArtilheirosShare = useMemo(() => {
+    if (escopo === 'atual') {
+      return Object.values(statsMap)
+        .filter((s) => s.gols > 0)
+        .sort(
+          (a, b) =>
+            b.gols - a.gols ||
+            b.assistencias - a.assistencias ||
+            b.mediaGols - a.mediaGols ||
+            a.associado.nome.localeCompare(b.associado.nome, 'pt-BR')
+        )
+        .slice(0, 5)
+        .map((s) => ({
+          associado: s.associado,
+          time: s.associado.timeId ? teamMap.get(s.associado.timeId) : undefined,
+          gols: s.gols,
+          assistencias: s.assistencias,
+          jogos: s.jogos,
+        }));
+    }
+    return artilhariaAno
+      .filter((item) => item.totalGols > 0)
+      .slice(0, 5)
+      .map((item) => ({
+        associado: item.associado,
+        time: item.associado.timeId ? teamMap.get(item.associado.timeId) : undefined,
+        gols: item.totalGols,
+        assistencias: statsMap[item.associado.id]?.assistencias ?? 0,
+        jogos: item.eventosDisputados,
+      }));
+  }, [escopo, statsMap, artilhariaAno, teamMap]);
 
   const rankingCraques = useMemo(() => {
     return associados
@@ -395,14 +435,64 @@ export function RankingsTab({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* 1. Artilharia */}
         <section className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
               <span>Artilharia ({escopo === 'atual' ? campeonato.rotuloEdicao : `${campeonato.ano} Geral`})</span>
             </h3>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              Top {rankingArtilharia.length}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                Top {rankingArtilharia.length}
+              </span>
+              <ShareMenuButton
+                compact
+                label="Compartilhar Top 5"
+                disabledReason={
+                  top5ArtilheirosShare.length === 0 ? 'Sem gols registrados ainda' : undefined
+                }
+                onShareImage={() => {
+                  const subtitulo =
+                    escopo === 'atual'
+                      ? `${campeonato.rotuloEdicao} · ${campeonato.tema}`
+                      : `Temporada ${campeonato.ano} (Geral)`;
+                  const texto = buildTextoArtilheirosWhatsApp({
+                    campeonato,
+                    subtitulo,
+                    items: top5ArtilheirosShare,
+                  });
+                  return compartilharImagemArtilheiros({
+                    campeonato,
+                    subtitulo,
+                    items: top5ArtilheirosShare,
+                    shareText: texto,
+                  });
+                }}
+                onShareText={() => {
+                  const subtitulo =
+                    escopo === 'atual'
+                      ? `${campeonato.rotuloEdicao} · ${campeonato.tema}`
+                      : `Temporada ${campeonato.ano} (Geral)`;
+                  const texto = buildTextoArtilheirosWhatsApp({
+                    campeonato,
+                    subtitulo,
+                    items: top5ArtilheirosShare,
+                  });
+                  return compartilharTextoWhatsApp('Top 5 Artilharia — Baba da Chácara', texto);
+                }}
+                onCopyText={() => {
+                  const subtitulo =
+                    escopo === 'atual'
+                      ? `${campeonato.rotuloEdicao} · ${campeonato.tema}`
+                      : `Temporada ${campeonato.ano} (Geral)`;
+                  const texto = buildTextoArtilheirosWhatsApp({
+                    campeonato,
+                    subtitulo,
+                    items: top5ArtilheirosShare,
+                  });
+                  return copiarTextoSeguro(texto);
+                }}
+              />
+            </div>
           </div>
 
           {rankingArtilharia.length === 0 ? (

@@ -1,4 +1,4 @@
-export type NivelAcesso = 'convidado' | 'associado' | 'direcao';
+export type NivelAcesso = 'visitante' | 'associado' | 'direcao';
 
 export type AmbienteApp = 'baba' | 'campeonatos';
 
@@ -436,6 +436,7 @@ export interface Jogo {
   motivoAdiamento?: string;
   novaDataAdiamento?: string;
   observacoes?: string;
+  finalDefinidaManualmente?: boolean;
 }
 
 export interface CampeaoElencoItem {
@@ -800,6 +801,7 @@ export interface ClubStoreState {
   ausenciasDia?: Record<string, string[]>;
   rodada1SeedVersion?: number;
   rodada2SyncVersion?: number;
+  rodada3FinalSyncVersion?: number;
 }
 
 export interface GuestVoteInviteContext {

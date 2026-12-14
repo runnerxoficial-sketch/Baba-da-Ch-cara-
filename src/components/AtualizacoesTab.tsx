@@ -1,3 +1,4 @@
+// REGRA PERMANENTE: Sempre que novas funcionalidades, ajustes ou correções entrarem no app, adicione uma entrada clara para os associados no topo de ATUALIZACOES_LIST.
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -36,6 +37,50 @@ interface AtualizacaoItem {
 }
 
 const ATUALIZACOES_LIST: AtualizacaoItem[] = [
+  {
+    id: 'fix-votacao-selecao-campeonato-isolada',
+    tipo: 'correcao',
+    data: 'Dez/2026',
+    titulo: 'Seleção do Campeonato fechada por padrão e isolada do Melhor da Rodada do dia',
+    descricao:
+      'A votação da Seleção do Campeonato agora permanece fechada até ser aberta pelo Presidente, separada visualmente da votação diária (que inicia no dia mais recente). Os prêmios de Melhor da Rodada não somam votos da Seleção do Campeonato, e a Diretoria pode mover votos de capitães lançados por engano para a rodada correta.',
+    rotuloBotao: 'Abrir Votação por Dia',
+    destino: { tab: 'campeonato', campSubTab: 'votacao' },
+    icon: 'vote',
+  },
+  {
+    id: 'upd-compartilhar-png-whatsapp',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Compartilhar cards PNG (1080×1350) e resumos para WhatsApp',
+    descricao:
+      'Agora é possível gerar imagens prontas para Instagram/Stories e textos formatados para WhatsApp direto nas telas de Time da Rodada, MVP, Top 5 Artilheiros, Tabela da Rodada e Boletim Disciplinar.',
+    rotuloBotao: 'Ver Rankings & Cards',
+    destino: { tab: 'campeonato', campSubTab: 'rankings' },
+    icon: 'award',
+  },
+  {
+    id: 'upd-rodada3-final-dinamica',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: '3ª Rodada (19/12) conferida e Grande Final preenchida automaticamente',
+    descricao:
+      'Todos os jogos do 3º Sábado (19/12/2026) foram organizados em sequência com horários atualizados, mantendo as súmulas anteriores intactas. A Grande Final passa a exibir 1º x 2º colocados automaticamente após o encerramento dos 20 jogos da 1ª fase.',
+    rotuloBotao: 'Ver Tabela & Jogos',
+    destino: { tab: 'campeonato', campSubTab: 'tabela' },
+    icon: 'trophy',
+  },
+  {
+    id: 'upd-perfis-visitante-associado',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Novos perfis de acesso: Visitante (somente leitura) e Associado identificado',
+    descricao:
+      'Visitantes entram direto para acompanhar Campeonato, Calendário e Atualizações em modo leitura sem expor dados pessoais ou financeiros. Associados oficiais entram identificando o próprio nome no elenco para votar com segurança.',
+    rotuloBotao: 'Ver Classificação',
+    destino: { tab: 'campeonato', campSubTab: 'classificacao' },
+    icon: 'shield',
+  },
   {
     id: 'upd-dois-ambientes-regras',
     tipo: 'atualizacao',

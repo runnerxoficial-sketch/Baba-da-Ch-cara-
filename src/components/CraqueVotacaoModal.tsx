@@ -22,6 +22,7 @@ interface CraqueVotacaoModalProps {
   associados: Associado[];
   votosJogo: VotoCraque[];
   nivelAcesso: NivelAcesso;
+  loggedAssociado?: Associado | null;
   onRegistrarVoto: (
     eleitorId: string,
     candidatoId: string
@@ -40,6 +41,7 @@ export function CraqueVotacaoModal({
   associados,
   votosJogo,
   nivelAcesso,
+  loggedAssociado,
   onRegistrarVoto,
   onEncerrarVotacao,
   onUpdatePrazo,
@@ -62,9 +64,12 @@ export function CraqueVotacaoModal({
     setCandidatoId('');
     setServerVotesOverride(null);
     setRefreshError('');
+    if (nivelAcesso === 'associado' && loggedAssociado) {
+      setEleitorId(loggedAssociado.id);
+    }
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);
     return () => window.clearInterval(id);
-  }, [open, jogo.id]);
+  }, [open, jogo.id, nivelAcesso, loggedAssociado]);
 
   const effectiveVotosJogo = useMemo(() => {
     const map = new Map<string, VotoCraque>();
@@ -127,17 +132,27 @@ export function CraqueVotacaoModal({
     }
   };
 
+  const effectiveEleitorId =
+    nivelAcesso === 'associado' ? loggedAssociado?.id || '' : eleitorId;
+
   const handleVotar = async () => {
     if (submitting) return;
+    if (nivelAcesso === 'visitante') {
+      setFeedback({
+        type: 'error',
+        text: 'Entre como Associado para votar no Craque do Jogo.',
+      });
+      return;
+    }
     if (!votacaoAberta) {
       setFeedback({ type: 'error', text: 'O prazo desta votação já encerrou.' });
       return;
     }
-    if (!eleitorId || !candidatoId) {
+    if (!effectiveEleitorId || !candidatoId) {
       setFeedback({ type: 'error', text: 'Selecione quem está votando e o jogador escolhido.' });
       return;
     }
-    const jaVotou = effectiveVotosJogo.some((v) => v.eleitorAssociadoId === eleitorId);
+    const jaVotou = effectiveVotosJogo.some((v) => v.eleitorAssociadoId === effectiveEleitorId);
     if (jaVotou) {
       setFeedback({ type: 'error', text: 'Este associado já registrou voto nesta partida.' });
       return;
@@ -146,7 +161,7 @@ export function CraqueVotacaoModal({
     setSubmitting(true);
     setFeedback({ type: 'idle', text: '' });
     try {
-      const result = await onRegistrarVoto(eleitorId, candidatoId);
+      const result = await onRegistrarVoto(effectiveEleitorId, candidatoId);
       if (result && result.ok === false) {
         setFeedback({
           type: 'error',
@@ -250,34 +265,60 @@ export function CraqueVotacaoModal({
             </div>
           )}
 
-          {votacaoAberta && (
+          {votacaoAberta && nivelAcesso === 'visitante' && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+              <span>
+                Modo Visitante: apenas associados identificados e a Direção podem registrar voto para Craque do Jogo.
+              </span>
+            </div>
+          )}
+
+          {votacaoAberta && nivelAcesso !== 'visitante' && (
             <div className="space-y-3 bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 rounded-2xl p-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Quem está votando? (1 voto por associado)
-                </label>
-                <select
-                  value={eleitorId}
-                  onChange={(e) => {
-                    setEleitorId(e.target.value);
-                    setFeedback({ type: 'idle', text: '' });
-                  }}
-                  className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-sm text-slate-900 dark:text-white"
-                >
-                  <option value="">Selecione seu nome...</option>
-                  {associados
-                    .slice()
-                    .sort((a, b) => a.nome.localeCompare(b.nome))
-                    .map((a) => {
-                      const votou = effectiveVotosJogo.some((v) => v.eleitorAssociadoId === a.id);
-                      return (
-                        <option key={a.id} value={a.id} disabled={votou}>
-                          {a.nome} {votou ? '✓ (já votou)' : ''}
-                        </option>
-                      );
-                    })}
-                </select>
-              </div>
+              {isDirecao ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Quem está votando? (1 voto por associado)
+                  </label>
+                  <select
+                    value={eleitorId}
+                    onChange={(e) => {
+                      setEleitorId(e.target.value);
+                      setFeedback({ type: 'idle', text: '' });
+                    }}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-sm text-slate-900 dark:text-white"
+                  >
+                    <option value="">Selecione seu nome...</option>
+                    {associados
+                      .slice()
+                      .sort((a, b) => a.nome.localeCompare(b.nome))
+                      .map((a) => {
+                        const votou = effectiveVotosJogo.some((v) => v.eleitorAssociadoId === a.id);
+                        return (
+                          <option key={a.id} value={a.id} disabled={votou}>
+                            {a.nome} {votou ? '✓ (já votou)' : ''}
+                          </option>
+                        );
+                      })}
+                  </select>
+                </div>
+              ) : (
+                <div className="px-3 py-2 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2">
+                  <span>
+                    Votando como:{' '}
+                    <strong className="text-[#65A30D] dark:text-[#A3E635]">
+                      {loggedAssociado?.apelido || loggedAssociado?.nome || 'Associado'}
+                    </strong>
+                  </span>
+                  {effectiveEleitorId &&
+                    effectiveVotosJogo.some((v) => v.eleitorAssociadoId === effectiveEleitorId) && (
+                      <span className="text-[11px] font-bold text-emerald-600 dark:text-[#A3E635]">
+                        ✓ Já votou
+                      </span>
+                    )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">

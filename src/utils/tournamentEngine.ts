@@ -12,6 +12,7 @@ import {
   JogoEvento,
   LinhaEscalacaoItem,
   ResultadoCurto,
+  RevelacaoRodada,
   StatusClassificacao,
   SumulaJogo,
   TimeCampeonato,
@@ -33,6 +34,9 @@ export function chaveCanonicaJogo(
   }
   const fase = jogo.fase || 'turno';
   const rodada = Math.trunc(Number(jogo.rodada) || 1);
+  if (fase === 'final') {
+    return `final::${rodada}`;
+  }
   const teams = [String(jogo.timeMandanteId || ''), String(jogo.timeVisitanteId || '')].sort();
   return `${fase}::${rodada}::${teams[0]}::${teams[1]}`;
 }
@@ -138,6 +142,7 @@ export function limparJogosDuplicadosState(state: ClubStoreState): DuplicateMatc
     // Fill missing score/metadata on kept match from duplicates (respecting inverted orientation!)
     for (const dup of removed) {
       const swapped =
+        Boolean(dup.timeMandanteId && dup.timeVisitanteId) &&
         dup.timeMandanteId === mergedWinner.timeVisitanteId &&
         dup.timeVisitanteId === mergedWinner.timeMandanteId;
       idRemap.set(dup.id, { targetId: mergedWinner.id, swapped });
@@ -167,6 +172,9 @@ export function limparJogosDuplicadosState(state: ClubStoreState): DuplicateMatc
       }
       if (!mergedWinner.observacoes && dup.observacoes) {
         mergedWinner = { ...mergedWinner, observacoes: dup.observacoes };
+      }
+      if (dup.finalDefinidaManualmente && !mergedWinner.finalDefinidaManualmente) {
+        mergedWinner = { ...mergedWinner, finalDefinidaManualmente: true };
       }
     }
 
@@ -2445,6 +2453,64 @@ export function calcularAlertaFinalDia15Min(params: {
     regraCumprida: todosJogosEncerrados && abaixoDe15.length === 0,
   };
 }
+
+function isPrazoEncerradoLocal(
+  prazo: { encerraEm?: string | null; encerrada?: boolean } | undefined,
+  nowMs: number
+): boolean {
+  if (!prazo) return false;
+  if (prazo.encerrada) return true;
+  if (!prazo.encerraEm) return false;
+  const targetMs = Date.parse(prazo.encerraEm);
+  return !Number.isNaN(targetMs) && targetMs <= nowMs;
+}
+
+export function computeMelhoresDaRodadaPorJogador(params: {
+  jogos: Jogo[];
+  revelacoesRodada?: RevelacaoRodada[];
+  votosCapitaes?: VotoCapitaoRodada[];
+  selecaoPrazos?: Record<number, { encerraEm?: string | null; encerrada?: boolean }>;
+  associados: Associado[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  nowMs?: number;
+}): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const now = params.nowMs ?? Date.now();
+  const dynamicRounds = Array.from(
+    new Set([
+      ...getRodadasCampeonato(params.jogos),
+      ...(params.revelacoesRodada || []).map((r) => r.rodada),
+      ...(params.votosCapitaes || []).map((v) => v.rodada),
+    ])
+  )
+    .filter((r) => Number.isInteger(r) && r >= 1 && r < RODADA_SELECAO_CAMPEONATO)
+    .sort((a, b) => a - b);
+
+  for (const r of dynamicRounds) {
+    const rev = (params.revelacoesRodada || []).find((x) => x.rodada === r && x.revelada);
+    let winnerId = rev?.melhorJogadorId;
+    if (!winnerId) {
+      const closed = isPrazoEncerradoLocal(params.selecaoPrazos?.[r], now);
+      const rVotes = (params.votosCapitaes || []).filter((v) => v.rodada === r);
+      if (closed && rVotes.length > 0) {
+        winnerId = calcularResultadoSelecaoLivre({
+          rodada: r,
+          votos: rVotes,
+          associados: params.associados,
+          jogos: params.jogos,
+          eventos: params.eventos,
+          sumulas: params.sumulas,
+        }).melhorJogadorId;
+      }
+    }
+    if (winnerId) {
+      counts[winnerId] = (counts[winnerId] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
 
 
 

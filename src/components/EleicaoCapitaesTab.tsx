@@ -409,12 +409,19 @@ export function EleicaoCapitaesTab({
         )}
       </div>
 
-      {/* Aviso explícito caso convidado tente acessar */}
-      {nivelAcesso === 'convidado' ? (
+      {/* Aviso explícito caso visitante ou não oficial tente acessar */}
+      {nivelAcesso === 'visitante' ? (
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-800 dark:text-amber-200 font-semibold flex items-center gap-2.5">
           <ShieldCheck className="w-4 h-4 shrink-0" />
           <span>
-            Perfil Convidado: esta votação de capitães é exclusiva para Associados Oficiais do Baba da Chácara.
+            Perfil Visitante: esta votação de capitães é exclusiva para Associados Oficiais do Baba da Chácara.
+          </span>
+        </div>
+      ) : nivelAcesso === 'associado' && !loggedIsOficial ? (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-800 dark:text-amber-200 font-semibold flex items-center gap-2.5">
+          <ShieldCheck className="w-4 h-4 shrink-0" />
+          <span>
+            Seu cadastro está marcado como Convidado do Campeonato. Apenas Associados Oficiais ativos podem votar nesta eleição.
           </span>
         </div>
       ) : (
@@ -431,7 +438,7 @@ export function EleicaoCapitaesTab({
               </span>
             </div>
 
-            {!loggedIsOficial && (
+            {!loggedIsOficial && isDiretoria && (
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Identifique-se (somente Associados Oficiais ativos):

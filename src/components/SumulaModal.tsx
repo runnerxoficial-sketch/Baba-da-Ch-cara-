@@ -93,6 +93,7 @@ interface SumulaModalProps {
   open: boolean;
   onClose: () => void;
   nivelAcesso: NivelAcesso;
+  loggedAssociado?: Associado | null;
   operadorNome: string;
   operadorId?: string;
   campeonato: Campeonato;
@@ -208,6 +209,7 @@ export function SumulaModal({
   open,
   onClose,
   nivelAcesso,
+  loggedAssociado = null,
   operadorNome,
   operadorId,
   campeonato,
@@ -356,9 +358,15 @@ export function SumulaModal({
     isDirty,
   ]);
 
+  const isFinalAguardandoDefinicao =
+    jogo.fase === 'final' && !mandante && !visitante && Boolean(jogo.rotuloConfronto);
   const hasInvalidTeams = !mandante || !visitante || mandante.id === visitante.id;
-  const mandanteDisplayName = mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`;
-  const visitanteDisplayName = visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`;
+  const mandanteDisplayName =
+    mandante?.nomeTime ||
+    (isFinalAguardandoDefinicao ? '1º Colocado' : `Time não encontrado (${jogo.timeMandanteId})`);
+  const visitanteDisplayName =
+    visitante?.nomeTime ||
+    (isFinalAguardandoDefinicao ? '2º Colocado' : `Time não encontrado (${jogo.timeVisitanteId})`);
   const isOtherOperatorActive = Boolean(
     open &&
       nivelAcesso === 'direcao' &&
@@ -1722,7 +1730,9 @@ export function SumulaModal({
                 <AlertTriangle className="w-5 h-5 text-red-300 shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <p className="font-extrabold text-sm text-white">
-                    {!mandante
+                    {isFinalAguardandoDefinicao
+                      ? 'Final ainda sem times definidos — aguardando definição de 1º e 2º colocados'
+                      : !mandante
                       ? `Time não encontrado (${jogo.timeMandanteId})`
                       : !visitante
                       ? `Time não encontrado (${jogo.timeVisitanteId})`
@@ -3473,6 +3483,7 @@ export function SumulaModal({
         associados={associados}
         votosJogo={votosJogo}
         nivelAcesso={nivelAcesso}
+        loggedAssociado={loggedAssociado}
         onRegistrarVoto={(eleitorId, candidatoId) =>
           onRegistrarVotoCraque(jogo.id, eleitorId, candidatoId)
         }

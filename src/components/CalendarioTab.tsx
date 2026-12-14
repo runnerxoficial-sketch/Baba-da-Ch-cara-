@@ -26,6 +26,7 @@ import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoContr
 
 interface CalendarioTabProps {
   nivelAcesso: NivelAcesso;
+  loggedAssociado?: Associado | null;
   eventos: CalendarioEvento[];
   associados: Associado[];
   calendarioPresencas: CalendarioPresencaRegistro[];
@@ -103,6 +104,7 @@ function getWeekdayName(iso: string): string {
 
 export function CalendarioTab({
   nivelAcesso,
+  loggedAssociado = null,
   eventos,
   associados,
   calendarioPresencas,
@@ -842,8 +844,8 @@ export function CalendarioTab({
               onChangePrazo={(next) => onUpdatePresencaPrazo?.(selectedIso, next)}
             />
 
-            {/* Marcação rápida para Associado/Diretoria ou gestão completa para Diretoria */}
-            {nivelAcesso !== 'convidado' && !isDirecao && (
+            {/* Marcação rápida para Associado identificado (somente próprio nome) ou Diretoria */}
+            {nivelAcesso === 'associado' && loggedAssociado && (
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2">
                 {!statusPrazoPresenca.aberta ? (
                   <p className="text-xs font-semibold text-amber-600 dark:text-amber-300">
@@ -851,24 +853,12 @@ export function CalendarioTab({
                   </p>
                 ) : (
                   <>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                      Marcar sua presença neste dia:
-                    </label>
-                    <select
-                      value={quickPlayerId}
-                      onChange={(e) => setQuickPlayerId(e.target.value)}
-                      className="w-full min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
-                    >
-                      <option value="">Selecione seu nome...</option>
-                      {associados
-                        .filter((a) => a.status === 'ativo' && a.aprovado !== false)
-                        .sort((a, b) => a.nome.localeCompare(b.nome))
-                        .map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.nome} {a.ehGoleiro ? '(G)' : ''}
-                          </option>
-                        ))}
-                    </select>
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      Marcar sua presença neste dia:{' '}
+                      <span className="text-[#65A30D] dark:text-[#A3E635]">
+                        {loggedAssociado.apelido || loggedAssociado.nome}
+                      </span>
+                    </div>
                     <div className="grid grid-cols-3 gap-1.5">
                       {(
                         [
@@ -880,9 +870,10 @@ export function CalendarioTab({
                         <button
                           key={btn.id}
                           type="button"
-                          disabled={!quickPlayerId}
-                          onClick={() => onRegistrarPresencaData(selectedIso, quickPlayerId, btn.id)}
-                          className={`min-h-[36px] rounded-xl text-[11px] font-bold disabled:opacity-40 cursor-pointer ${btn.cls}`}
+                          onClick={() =>
+                            onRegistrarPresencaData(selectedIso, loggedAssociado.id, btn.id)
+                          }
+                          className={`min-h-[36px] rounded-xl text-[11px] font-bold cursor-pointer ${btn.cls}`}
                         >
                           {btn.label}
                         </button>

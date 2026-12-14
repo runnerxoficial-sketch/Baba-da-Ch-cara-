@@ -65,6 +65,7 @@ import {
   INITIAL_STATE,
   RODADA_1_SEED_VERSION,
   RODADA_2_SYNC_VERSION,
+  RODADA_3_FINAL_SYNC_VERSION,
 } from './data/initialData';
 import {
   auth,
@@ -85,6 +86,8 @@ import {
   getAllVotacaoRounds,
   getOfflineQueueCount,
   mergeAssociadosContacts,
+  moveVotosRodadaByDirector,
+  MoveVotoResult,
   PublicPublishResult,
   PublicSyncFeedback,
   pushCredencialAcessoToFirestore,
@@ -127,6 +130,7 @@ import {
   formatTimeHHMM,
   FullRepairExecutionResult,
   normalizeRosterName,
+  reconciliarRodada3EFinal,
 } from './utils/rosterRepair';
 import {
   AmbienteApp,
@@ -180,11 +184,13 @@ import {
   ordenarJogos,
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
+  computeMelhoresDaRodadaPorJogador,
   getJogadoresQueAtuaramNaRodada,
   getRodadasCampeonato,
   getRosterPlayersForTeam,
   limparJogosDuplicadosState,
   resolveCanonicalJogoId,
+  RODADA_SELECAO_CAMPEONATO,
 } from './utils/tournamentEngine';
 
 const STORAGE_KEY_V2 = 'baba_chacara_store_v2';
@@ -532,6 +538,8 @@ function hydrateStore(
       typeof parsed.rodada1SeedVersion === 'number' ? parsed.rodada1SeedVersion : 0,
     rodada2SyncVersion:
       typeof parsed.rodada2SyncVersion === 'number' ? parsed.rodada2SyncVersion : 0,
+    rodada3FinalSyncVersion:
+      typeof parsed.rodada3FinalSyncVersion === 'number' ? parsed.rodada3FinalSyncVersion : 0,
   };
 
   const withRound1 = applyRodada1SeedIfMissing({
@@ -550,9 +558,10 @@ function hydrateStore(
       // Ignora cota
     }
   }
+  const reconciled = reconciliarRodada3EFinal(deduped.nextState);
   return {
-    ...deduped.nextState,
-    jogos: ordenarJogos(deduped.nextState.jogos),
+    ...reconciled.nextState,
+    jogos: ordenarJogos(reconciled.nextState.jogos),
   };
 }
 
@@ -575,9 +584,20 @@ export default function App() {
     try {
       const raw = localStorage.getItem(SESSION_STORAGE_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as AccessSession;
-      if (parsed && (parsed.tipo === 'convidado' || parsed.tipo === 'associado' || parsed.tipo === 'direcao')) {
-        return parsed;
+      const parsed = JSON.parse(raw) as { tipo?: string; associadoId?: string };
+      const normalizedTipo: NivelAcesso | null =
+        parsed?.tipo === 'convidado'
+          ? 'visitante'
+          : parsed?.tipo === 'visitante' ||
+            parsed?.tipo === 'associado' ||
+            parsed?.tipo === 'direcao'
+          ? parsed.tipo
+          : null;
+      if (normalizedTipo) {
+        return {
+          tipo: normalizedTipo,
+          ...(parsed.associadoId ? { associadoId: parsed.associadoId } : {}),
+        };
       }
       return null;
     } catch {
@@ -588,7 +608,7 @@ export default function App() {
   const initialProfileHint = useMemo<NivelAcesso | null>(() => {
     if (typeof window === 'undefined') return null;
     const p = new URLSearchParams(window.location.search).get('perfil')?.toLowerCase();
-    if (p === 'convidado') return 'convidado';
+    if (p === 'convidado' || p === 'visitante') return 'visitante';
     if (p === 'associado') return 'associado';
     if (p === 'diretoria' || p === 'direcao') return 'direcao';
     return null;
@@ -606,11 +626,16 @@ export default function App() {
     return { token, nome, rodada };
   }, []);
 
-  const [activeTab, setActiveTab] = useState<TabId>(() =>
-    guestInviteContext || (initialProfileHint === 'convidado' && !session)
-      ? 'campeonato'
-      : 'inicio'
-  );
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    if (guestInviteContext) return 'campeonato';
+    if (
+      session &&
+      (session.tipo === 'direcao' || (session.tipo === 'associado' && Boolean(session.associadoId)))
+    ) {
+      return 'inicio';
+    }
+    return 'campeonato';
+  });
   const [campSubTab, setCampSubTab] = useState<CampeonatoSubTab>(() =>
     guestInviteContext ? 'votacao' : 'classificacao'
   );
@@ -737,7 +762,7 @@ export default function App() {
 
   const loggedAssociado = useMemo(
     () =>
-      session?.tipo !== 'convidado' && session?.associadoId
+      session?.tipo !== 'visitante' && session?.associadoId
         ? store.associados.find((a) => a.id === session.associadoId) ?? null
         : null,
     [store.associados, session]
@@ -762,23 +787,30 @@ export default function App() {
   // Acesso completo ao Financeiro liberado no Modo Diretoria
   const isGestorFinanceiro = isDiretoriaAtiva;
 
-  const hasExplicitSession = useMemo(
+  const associadoValido = useMemo(
     () =>
       Boolean(
-        session &&
-          (session.tipo !== 'direcao' || (loggedAssociado && isYuriDirecao(loggedAssociado)))
+        session?.tipo === 'associado' &&
+          loggedAssociado &&
+          loggedAssociado.status === 'ativo' &&
+          loggedAssociado.aprovado !== false
       ),
     [session, loggedAssociado]
   );
 
+  const hasExplicitSession = useMemo(
+    () => Boolean(isDiretoriaAtiva || associadoValido),
+    [isDiretoriaAtiva, associadoValido]
+  );
+
   const nivelAcesso: NivelAcesso = isDiretoriaAtiva
     ? 'direcao'
-    : session?.tipo === 'convidado' || (!hasExplicitSession && initialProfileHint === 'convidado')
-    ? 'convidado'
-    : 'associado';
+    : associadoValido
+    ? 'associado'
+    : 'visitante';
 
   const visibleNavItems = useMemo(() => {
-    if (nivelAcesso === 'convidado') {
+    if (nivelAcesso === 'visitante') {
       return NAV_ITEMS.filter(
         (i) => i.id === 'campeonato' || i.id === 'calendario' || i.id === 'atualizacoes'
       );
@@ -788,7 +820,7 @@ export default function App() {
 
   useEffect(() => {
     if (
-      nivelAcesso === 'convidado' &&
+      nivelAcesso === 'visitante' &&
       activeTab !== 'campeonato' &&
       activeTab !== 'calendario' &&
       activeTab !== 'atualizacoes'
@@ -1016,6 +1048,10 @@ export default function App() {
               typeof safePayload.rodada2SyncVersion === 'number'
                 ? safePayload.rodada2SyncVersion
                 : 0,
+            rodada3FinalSyncVersion:
+              typeof safePayload.rodada3FinalSyncVersion === 'number'
+                ? safePayload.rodada3FinalSyncVersion
+                : 0,
             disciplinaScopeVersion:
               typeof safePayload.disciplinaScopeVersion === 'number'
                 ? safePayload.disciplinaScopeVersion
@@ -1045,7 +1081,8 @@ export default function App() {
       });
       if (
         ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION ||
-          (payload.rodada2SyncVersion ?? 0) < RODADA_2_SYNC_VERSION) &&
+          (payload.rodada2SyncVersion ?? 0) < RODADA_2_SYNC_VERSION ||
+          (payload.rodada3FinalSyncVersion ?? 0) < RODADA_3_FINAL_SYNC_VERSION) &&
         !meta?.fromCache
       ) {
         setNeedsRemoteRodada1Publish(true);
@@ -1128,6 +1165,68 @@ export default function App() {
       unsubAuth();
     };
   }, []);
+
+  // Sincroniza solicitações pendentes de auto-cadastro enviadas para a Diretoria
+  useEffect(() => {
+    let active = true;
+    const loadPendentesRelay = async () => {
+      try {
+        const res = await fetch('/api/associados/pendentes');
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          ok?: boolean;
+          pendentes?: Array<{
+            id: string;
+            nome: string;
+            apelido: string;
+            posicao?: Associado['posicao'];
+            ehGoleiro?: boolean;
+          }>;
+        };
+        const lista = Array.isArray(json?.pendentes) ? json.pendentes : [];
+        if (!active || lista.length === 0) return;
+        setStore((prev) => {
+          const existingIds = new Set(prev.associados.map((a) => a.id));
+          const existingNames = new Set(
+            prev.associados.map((a) => normalizeRosterName(a.nome)).filter(Boolean)
+          );
+          const toAdd: Associado[] = [];
+          for (const p of lista) {
+            if (existingIds.has(p.id) || existingNames.has(normalizeRosterName(p.nome))) {
+              continue;
+            }
+            toAdd.push({
+              id: p.id,
+              nome: p.nome,
+              apelido: p.apelido || p.nome.split(/\s+/)[0] || p.nome,
+              telefone: '',
+              email: '',
+              posicao: p.posicao || 'Linha',
+              ehGoleiro: Boolean(p.ehGoleiro || p.posicao === 'Goleiro'),
+              numeroCamisa: 0,
+              status: 'pendente',
+              statusClinico: 'ativo',
+              aprovado: false,
+              ehAssociadoOficial: true,
+              perfil: 'associado',
+              dataEntrada: getTodayIsoLocal(),
+            });
+          }
+          if (toAdd.length === 0) return prev;
+          return {
+            ...prev,
+            associados: [...toAdd, ...prev.associados],
+          };
+        });
+      } catch {
+        // ignore offline/relay unavailable
+      }
+    };
+    void loadPendentesRelay();
+    return () => {
+      active = false;
+    };
+  }, [isDiretoriaAtiva]);
 
   // Reenvia automaticamente alterações pendentes quando a Diretoria estiver online e autenticada no Firestore
   useEffect(() => {
@@ -1871,9 +1970,12 @@ export default function App() {
     const mandanteOk = store.times.some((t) => t.id === jogo.timeMandanteId);
     const visitanteOk = store.times.some((t) => t.id === jogo.timeVisitanteId);
     if (!mandanteOk || !visitanteOk || jogo.timeMandanteId === jogo.timeVisitanteId) {
+      const isFinalAguardando = jogo.fase === 'final' && !mandanteOk && !visitanteOk;
       setPublicSyncFeedback({
         status: 'error',
-        message: !mandanteOk || !visitanteOk
+        message: isFinalAguardando
+          ? 'A Grande Final ainda aguarda a definição do 1º e 2º colocados.'
+          : !mandanteOk || !visitanteOk
           ? `Time não encontrado (${!mandanteOk ? jogo.timeMandanteId : jogo.timeVisitanteId}). Clique em "Reparar tudo" antes de abrir a súmula.`
           : `Confronto inválido (${jogo.timeMandanteId} × ${jogo.timeVisitanteId}). Clique em "Reparar tudo" antes de abrir a súmula.`,
       });
@@ -2417,48 +2519,28 @@ export default function App() {
     [disciplina.suspensos]
   );
 
-  // Contagem de títulos "Melhor da Rodada" acumulados (rodadas reveladas ou encerradas com votos)
-  const melhoresPorJogador = useMemo(() => {
-    const counts: Record<string, number> = {};
-    const now = Date.now();
-    const dynamicRounds = Array.from(
-      new Set([
-        ...getRodadasCampeonato(store.jogos),
-        ...(store.revelacoesRodada || []).map((r) => r.rodada),
-        ...(store.votosCapitaes || []).map((v) => v.rodada),
-      ])
-    ).sort((a, b) => a - b);
-    for (const r of dynamicRounds) {
-      const rev = (store.revelacoesRodada || []).find((x) => x.rodada === r && x.revelada);
-      let winnerId = rev?.melhorJogadorId;
-      if (!winnerId) {
-        const status = getStatusPrazoVotacao(store.selecaoPrazos?.[r], now);
-        const rVotes = (store.votosCapitaes || []).filter((v) => v.rodada === r);
-        if (!status.aberta && rVotes.length > 0) {
-          winnerId = calcularResultadoSelecaoLivre({
-            rodada: r,
-            votos: rVotes,
-            associados: store.associados,
-            jogos: store.jogos,
-            eventos: store.eventos,
-            sumulas: store.sumulas,
-          }).melhorJogadorId;
-        }
-      }
-      if (winnerId) {
-        counts[winnerId] = (counts[winnerId] || 0) + 1;
-      }
-    }
-    return counts;
-  }, [
-    store.revelacoesRodada,
-    store.selecaoPrazos,
-    store.votosCapitaes,
-    store.associados,
-    store.jogos,
-    store.eventos,
-    store.sumulas,
-  ]);
+  // Contagem de títulos "Melhor da Rodada" acumulados (apenas rodadas diárias 1..49, excluindo Seleção do Campeonato rod. 50)
+  const melhoresPorJogador = useMemo(
+    () =>
+      computeMelhoresDaRodadaPorJogador({
+        jogos: store.jogos,
+        revelacoesRodada: store.revelacoesRodada,
+        votosCapitaes: store.votosCapitaes,
+        selecaoPrazos: store.selecaoPrazos,
+        associados: store.associados,
+        eventos: store.eventos,
+        sumulas: store.sumulas,
+      }),
+    [
+      store.revelacoesRodada,
+      store.selecaoPrazos,
+      store.votosCapitaes,
+      store.associados,
+      store.jogos,
+      store.eventos,
+      store.sumulas,
+    ]
+  );
 
   const statsMap = useMemo(
     () =>
@@ -2701,23 +2783,24 @@ export default function App() {
   ) => {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore(
-      (prev) => ({
-        ...prev,
-        classificacaoImportada: null,
-        jogos: prev.jogos.map((j) =>
-          j.id === jogoId
-            ? {
-                ...j,
-                placarMandante,
-                placarVisitante,
-                status: 'finalizado',
-              }
-            : j
-        ),
-        sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
-          ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaFinal : s))
-          : [...prev.sumulas, sumulaFinal],
-      }),
+      (prev) =>
+        reconciliarRodada3EFinal({
+          ...prev,
+          classificacaoImportada: null,
+          jogos: prev.jogos.map((j) =>
+            j.id === jogoId
+              ? {
+                  ...j,
+                  placarMandante,
+                  placarVisitante,
+                  status: 'finalizado',
+                }
+              : j
+          ),
+          sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
+            ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaFinal : s))
+            : [...prev.sumulas, sumulaFinal],
+        }).nextState,
       true
     );
   };
@@ -2727,36 +2810,37 @@ export default function App() {
     const autorNome =
       loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente;
     void commitSumulaStore(
-      (prev) => ({
-        ...prev,
-        classificacaoImportada: null,
-        jogos: prev.jogos.map((j) =>
-          j.id === jogoId ? { ...j, status: 'em_andamento' } : j
-        ),
-        sumulas: prev.sumulas.map((s) =>
-          s.jogoId === jogoId
-            ? {
-                ...s,
-                encerrada: false,
-                periodoAtual: s.periodoAtual === 'encerrado' ? '2T' : s.periodoAtual,
-                parada: true,
-                cronometroIniciadoEm: null,
-                cronometroAtualizadoEm: Date.now(),
-                historico: [
-                  ...(s.historico ?? []),
-                  {
-                    id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                    acao: 'reabriu' as const,
-                    descricao: 'Súmula reaberta pela Direção',
-                    autorNome,
-                    autorId: loggedAssociado?.id,
-                    dataHora: new Date().toISOString(),
-                  },
-                ].slice(-60),
-              }
-            : s
-        ),
-      }),
+      (prev) =>
+        reconciliarRodada3EFinal({
+          ...prev,
+          classificacaoImportada: null,
+          jogos: prev.jogos.map((j) =>
+            j.id === jogoId ? { ...j, status: 'em_andamento' } : j
+          ),
+          sumulas: prev.sumulas.map((s) =>
+            s.jogoId === jogoId
+              ? {
+                  ...s,
+                  encerrada: false,
+                  periodoAtual: s.periodoAtual === 'encerrado' ? '2T' : s.periodoAtual,
+                  parada: true,
+                  cronometroIniciadoEm: null,
+                  cronometroAtualizadoEm: Date.now(),
+                  historico: [
+                    ...(s.historico ?? []),
+                    {
+                      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      acao: 'reabriu' as const,
+                      descricao: 'Súmula reaberta pela Direção',
+                      autorNome,
+                      autorId: loggedAssociado?.id,
+                      dataHora: new Date().toISOString(),
+                    },
+                  ].slice(-60),
+                }
+              : s
+          ),
+        }).nextState,
       true
     );
   };
@@ -2780,11 +2864,77 @@ export default function App() {
     });
   };
 
+  const handleRegisterPendenteAssociado = async (payload: {
+    nome: string;
+    apelido: string;
+    telefone: string;
+    posicao: Associado['posicao'];
+  }): Promise<{ ok: boolean; message: string }> => {
+    const nome = payload.nome.trim();
+    if (nome.length < 2) {
+      return { ok: false, message: 'Informe seu nome completo.' };
+    }
+    const apelido = payload.apelido.trim() || nome.split(/\s+/)[0] || nome;
+    const telefone = normalizarCelular(payload.telefone || '');
+    let novoId = `assoc-pend-${Date.now()}`;
+    try {
+      const res = await fetch('/api/associados/pendentes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nome,
+          apelido,
+          posicao: payload.posicao,
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { pendente?: { id?: string } };
+        if (json?.pendente?.id) {
+          novoId = json.pendente.id;
+        }
+      }
+    } catch {
+      // mantém gravação local mesmo offline
+    }
+
+    const novoPendente: Associado = {
+      id: novoId,
+      nome,
+      apelido,
+      telefone,
+      email: '',
+      posicao: payload.posicao || 'Linha',
+      ehGoleiro: payload.posicao === 'Goleiro',
+      numeroCamisa: 0,
+      status: 'pendente',
+      statusClinico: 'ativo',
+      aprovado: false,
+      ehAssociadoOficial: true,
+      perfil: 'associado',
+      dataEntrada: getTodayIsoLocal(),
+    };
+    setStore((prev) => ({
+      ...prev,
+      associados: prev.associados.some((a) => a.id === novoPendente.id)
+        ? prev.associados
+        : [novoPendente, ...prev.associados],
+    }));
+    return {
+      ok: true,
+      message:
+        'Solicitação enviada! A Direção vai aprovar seu nome antes de liberar seu acesso de associado.',
+    };
+  };
+
   const handleRegistrarCalendarioPresenca = (
     dataIso: string,
     associadoId: string,
     resposta: RespostaPresenca
   ) => {
+    if (nivelAcesso === 'visitante') return;
+    if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== associadoId)) {
+      return;
+    }
     const registro: CalendarioPresencaRegistro = {
       id: `${dataIso}_${associadoId}`,
       dataIso,
@@ -2807,6 +2957,12 @@ export default function App() {
     eleitorAssociadoId: string,
     candidatoAssociadoId: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    if (nivelAcesso === 'visitante') {
+      return { ok: false, error: 'Entre como Associado para votar no Craque.' };
+    }
+    if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== eleitorAssociadoId)) {
+      return { ok: false, error: 'Só é permitido votar com o seu próprio cadastro.' };
+    }
     const voto: VotoCraque = {
       id: `${jogoId}_${eleitorAssociadoId}`,
       jogoId,
@@ -3049,6 +3205,53 @@ export default function App() {
     }));
     void handleRefreshVotosSelecao();
     return { ok: true };
+  };
+
+  const handleMoveVotosCapitaes = async (
+    votos: VotoCapitaoRodada[],
+    targetRodada: number
+  ): Promise<MoveVotoResult> => {
+    if (!isYuri) {
+      return {
+        ok: false,
+        movedVotes: [],
+        skipped: [],
+        auditRegistros: [],
+        error: 'Apenas o Presidente pode mover votos entre rodadas.',
+      };
+    }
+    const res = await moveVotosRodadaByDirector({
+      votos,
+      targetRodada,
+      movidoPorNome:
+        loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente,
+      movidoPorUid: firebaseUser?.uid,
+    });
+    if (!res.ok) {
+      return res;
+    }
+
+    const movedEleitorSet = new Set(res.movedVotes.map((m) => m.eleitorId));
+    setStore((prev) => {
+      const remaining = (prev.votosCapitaes || []).filter((v) => {
+        if (v.rodada !== RODADA_SELECAO_CAMPEONATO) return true;
+        const safeId = (v.eleitorId || v.capitaoAssociadoId || v.id || '')
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 96);
+        return !movedEleitorSet.has(safeId);
+      });
+      return {
+        ...prev,
+        votosCapitaes: [...remaining, ...res.movedVotes],
+        anulacoesVoto:
+          res.auditRegistros.length > 0
+            ? [...res.auditRegistros, ...(prev.anulacoesVoto || [])].slice(0, 200)
+            : prev.anulacoesVoto,
+      };
+    });
+    void handleRefreshVotosSelecao();
+    return res;
   };
 
   const handleToggleMostrarVotosIndividuais = (rodada: number, show: boolean) => {
@@ -3661,7 +3864,7 @@ export default function App() {
         </div>
 
         <nav aria-label="Navegação lateral" className="flex-1 px-3 py-4 space-y-2.5 overflow-y-auto">
-          {nivelAcesso !== 'convidado' && (
+          {nivelAcesso !== 'visitante' && (
             <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 grid grid-cols-2 gap-1">
               {(
                 [
@@ -3698,7 +3901,7 @@ export default function App() {
           )}
 
           <div className="space-y-1">
-            {(nivelAcesso !== 'convidado'
+            {(nivelAcesso !== 'visitante'
               ? visibleNavItems.filter((item) => item.id !== 'campeonato')
               : visibleNavItems
             ).map((item) => {
@@ -3727,11 +3930,9 @@ export default function App() {
             <div>
               <p className="font-bold text-slate-800 dark:text-white truncate">
                 {!hasExplicitSession
-                  ? 'Consulta Livre'
+                  ? 'Visitante'
                   : loggedAssociado
                   ? loggedAssociado.apelido || loggedAssociado.nome
-                  : nivelAcesso === 'convidado'
-                  ? 'Acesso Convidado'
                   : 'Acesso Associado'}
               </p>
               <p className="text-slate-500 dark:text-slate-400">
@@ -3739,9 +3940,7 @@ export default function App() {
                   ? 'Visualização pública · Sem login'
                   : nivelAcesso === 'direcao'
                   ? 'Diretoria / Súmula'
-                  : nivelAcesso === 'convidado'
-                  ? 'Campeonato e Calendário'
-                  : 'Associado (Consulta)'}
+                  : 'Associado autenticado'}
               </p>
             </div>
             <button
@@ -3756,7 +3955,7 @@ export default function App() {
               ) : (
                 <>
                   <LogIn className="w-3.5 h-3.5" />
-                  <span>Entrar · Direção / Súmula</span>
+                  <span>Sou associado</span>
                 </>
               )}
             </button>
@@ -3932,21 +4131,19 @@ export default function App() {
                 onClick={() =>
                   hasExplicitSession ? setAuthModalOpen(true) : setLoginModalOpen(true)
                 }
-                aria-label={hasExplicitSession ? 'Perfil de Acesso' : 'Entrar (Direção / Súmula)'}
+                aria-label={hasExplicitSession ? 'Perfil de Acesso' : 'Sou associado'}
                 title={
                   !hasExplicitSession
-                    ? 'Visualização pública livre · Clique para entrar como Direção / Súmula'
+                    ? 'Visitante · Clique para entrar como Associado ou Direção'
                     : loggedAssociado
                     ? loggedAssociado.nome
-                    : nivelAcesso === 'convidado'
-                    ? 'Convidado'
                     : 'Associado'
                 }
                 className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
                   nivelAcesso === 'direcao'
                     ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-[#65A30D] dark:text-[#A3E635]'
                     : !hasExplicitSession
-                    ? 'bg-[#A3E635]/15 border-[#A3E635]/40 text-[#65A30D] dark:text-[#A3E635] hover:bg-[#A3E635]/25'
+                    ? 'bg-slate-100 dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 hover:border-[#A3E635]/50 hover:text-[#65A30D] dark:hover:text-[#A3E635]'
                     : 'bg-slate-100 dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
                 }`}
               >
@@ -3959,14 +4156,12 @@ export default function App() {
                 )}
                 <span className="hidden sm:inline max-w-[165px] truncate">
                   {!hasExplicitSession
-                    ? 'Entrar (Direção / Súmula)'
+                    ? 'Sou associado'
                     : nivelAcesso === 'direcao'
                     ? loggedAssociado?.apelido || 'Diretoria'
-                    : nivelAcesso === 'convidado'
-                    ? 'Convidado'
-                    : 'Associado'}
+                    : loggedAssociado?.apelido || loggedAssociado?.nome || 'Associado'}
                 </span>
-                {!hasExplicitSession && <span className="sm:hidden">Entrar</span>}
+                {!hasExplicitSession && <span className="sm:hidden">Sou associado</span>}
               </button>
 
               <button
@@ -4190,7 +4385,7 @@ export default function App() {
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.16 }}
             >
-              {activeTab === 'inicio' && nivelAcesso !== 'convidado' && (
+              {activeTab === 'inicio' && nivelAcesso !== 'visitante' && (
                 <HubInicio
                   nivelAcesso={nivelAcesso}
                   currentUser={loggedAssociado}
@@ -4226,6 +4421,13 @@ export default function App() {
                   capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
                   onApproveAssociado={(id: string) => {
                     if (!isDiretoriaAtiva) return;
+                    if (id.startsWith('assoc-pend-')) {
+                      void fetch('/api/associados/pendentes/clear', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ id }),
+                      }).catch(() => {});
+                    }
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -4331,7 +4533,7 @@ export default function App() {
                           updated?.status === 'finalizado' &&
                           updated.placarMandante !== null &&
                           updated.placarVisitante !== null;
-                        return {
+                        return reconciliarRodada3EFinal({
                           ...prev,
                           classificacaoImportada: null,
                           jogos: nextJogos,
@@ -4348,7 +4550,7 @@ export default function App() {
                                   : s
                               )
                             : prev.sumulas,
-                        };
+                        }).nextState;
                       },
                       false,
                       true
@@ -4381,7 +4583,7 @@ export default function App() {
                           )
                           .map((j) => j.id)
                       );
-                      return {
+                      return reconciliarRodada3EFinal({
                         ...prev,
                         classificacaoImportada:
                           updates.length > 0 ? null : prev.classificacaoImportada,
@@ -4403,7 +4605,7 @@ export default function App() {
                         campeonatoAtual: campPatch
                           ? { ...prev.campeonatoAtual, ...campPatch }
                           : prev.campeonatoAtual,
-                      };
+                      }).nextState;
                     });
                   }}
                   onRegenerarTabela={() => {
@@ -4438,6 +4640,7 @@ export default function App() {
                   onOpenDiagnostico={isDiretoriaAtiva ? () => setDiagModalOpen(true) : undefined}
                   onUpdateSelecaoPrazo={handleUpdateSelecaoPrazo}
                   onAnnulVotoCapitao={handleAnnulVotoCapitao}
+                  onMoveVotosRodada={handleMoveVotosCapitaes}
                   onToggleMostrarVotosIndividuais={handleToggleMostrarVotosIndividuais}
                   onRevealRodada={handleRevealRodada}
                   onHideRevealRodada={handleHideRevealRodada}
@@ -4581,6 +4784,7 @@ export default function App() {
               {activeTab === 'calendario' && (
                 <CalendarioTab
                   nivelAcesso={nivelAcesso}
+                  loggedAssociado={loggedAssociado}
                   eventos={store.calendario}
                   associados={store.associados}
                   calendarioPresencas={store.calendarioPresencas || []}
@@ -4608,7 +4812,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'pagamentos' && nivelAcesso !== 'convidado' && (
+              {activeTab === 'pagamentos' && nivelAcesso !== 'visitante' && (
                 <FinanceiroTab
                   nivelAcesso={nivelAcesso}
                   isYuri={isYuri}
@@ -4691,7 +4895,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'clube' && nivelAcesso !== 'convidado' && (
+              {activeTab === 'clube' && nivelAcesso !== 'visitante' && (
                 <div className="space-y-5">
                   {/* Banner de Acesso Rápido ao Memorial Bolt */}
                   {clubeSubTab !== 'memorial' && (
@@ -4783,6 +4987,13 @@ export default function App() {
                       onUpdateAssociado={(id: string, patch: Partial<Associado>) => {
                         if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) {
                           return;
+                        }
+                        if (id.startsWith('assoc-pend-') && patch.aprovado) {
+                          void fetch('/api/associados/pendentes/clear', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ id }),
+                          }).catch(() => {});
                         }
                         commitStore(
                           (prev) => ({
@@ -5034,6 +5245,7 @@ export default function App() {
           open={Boolean(activeSumulaJogo)}
           onClose={closeSumula}
           nivelAcesso={nivelAcesso}
+          loggedAssociado={loggedAssociado}
           operadorNome={
             loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente
           }
@@ -5115,6 +5327,13 @@ export default function App() {
         onResetOrSetUserPassword={handleResetOrSetUserPassword}
         onUpdateAssociado={(id, patch) => {
           if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) return;
+          if (id.startsWith('assoc-pend-') && patch.aprovado) {
+            void fetch('/api/associados/pendentes/clear', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id }),
+            }).catch(() => {});
+          }
           commitStore(
             (prev) => ({
               ...prev,
@@ -5142,7 +5361,7 @@ export default function App() {
         onLogoutAccount={() => {
           setHasFirestoreDiretoriaAuth(false);
           setSession(null);
-          setActiveTab('inicio');
+          setActiveTab('campeonato');
         }}
         onResetOrSetUserPassword={handleResetOrSetUserPassword}
         onUpdatePasswordHash={(associadoId, senhaHash) => {
@@ -5168,6 +5387,7 @@ export default function App() {
           credenciaisAcesso={credenciaisAcesso}
           initialProfileHint={initialProfileHint}
           onClose={() => setLoginModalOpen(false)}
+          onRegisterPendenteAssociado={handleRegisterPendenteAssociado}
           onLoginSuccess={(nextSession) => {
             setSession(nextSession);
             setLoginModalOpen(false);
@@ -5176,7 +5396,7 @@ export default function App() {
             } else {
               setHasFirestoreDiretoriaAuth(false);
             }
-            if (nextSession.tipo === 'convidado') {
+            if (nextSession.tipo === 'visitante') {
               setActiveTab('campeonato');
             }
           }}
@@ -5206,7 +5426,7 @@ export default function App() {
         }
         onOpenDiagnostico={isDiretoriaAtiva ? () => setDiagModalOpen(true) : undefined}
         onOpenMemorial={
-          nivelAcesso !== 'convidado'
+          nivelAcesso !== 'visitante'
             ? () => {
                 setClubeSubTab('memorial');
                 setActiveTab('clube');

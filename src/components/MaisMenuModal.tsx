@@ -157,7 +157,7 @@ export function MaisMenuModal({
             </div>
           )}
 
-          {onOpenMemorial && nivelAcesso !== 'convidado' && (
+          {onOpenMemorial && nivelAcesso !== 'visitante' && (
             <button
               type="button"
               onClick={() => {

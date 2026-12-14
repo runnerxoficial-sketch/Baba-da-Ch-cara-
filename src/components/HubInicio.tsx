@@ -765,9 +765,9 @@ export function HubInicio({
               </span>
             </div>
 
-            {nextJogo.rotuloConfronto ? (
+            {nextJogo.rotuloConfronto || (!nextJogo.timeMandanteId && !nextJogo.timeVisitanteId) ? (
               <div className="py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 text-center font-display text-sm font-bold text-[#65A30D] dark:text-[#A3E635]">
-                {nextJogo.rotuloConfronto}
+                {nextJogo.rotuloConfronto || '1º Colocado × 2º Colocado'}
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2 py-2 px-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50">
@@ -800,13 +800,17 @@ export function HubInicio({
                 <Calendar className="w-3.5 h-3.5" />
                 {nextJogo.rotuloData}
               </span>
-              <button
-                type="button"
-                onClick={() => onOpenSumula(nextJogo.id)}
-                className="font-semibold text-[#65A30D] dark:text-[#A3E635] hover:underline cursor-pointer"
-              >
-                Abrir súmula →
-              </button>
+              {nextJogo.fase === 'final' && (!nextJogo.timeMandanteId || !nextJogo.timeVisitanteId) ? (
+                <span className="font-semibold text-slate-400">Aguardando 1º e 2º</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onOpenSumula(nextJogo.id)}
+                  className="font-semibold text-[#65A30D] dark:text-[#A3E635] hover:underline cursor-pointer"
+                >
+                  Abrir súmula →
+                </button>
+              )}
             </div>
           </div>
         )}

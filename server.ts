@@ -610,6 +610,82 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Relay de auto-cadastro pendente de Associados (aprovação pela Diretoria)
+  interface RelayPendingAssociado {
+    id: string;
+    nome: string;
+    apelido: string;
+    posicao: 'Goleiro' | 'Zagueiro' | 'Meia' | 'Atacante' | 'Linha';
+    ehGoleiro: boolean;
+    criadoEm: string;
+  }
+  const PENDENTES_RELAY_FILE = path.resolve(__dirname, '.baba_pendentes_associados.json');
+  const loadPendentesRelay = (): RelayPendingAssociado[] => {
+    try {
+      if (fs.existsSync(PENDENTES_RELAY_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(PENDENTES_RELAY_FILE, 'utf-8'));
+        return Array.isArray(parsed) ? parsed : [];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  };
+  const savePendentesRelay = (items: RelayPendingAssociado[]) => {
+    try {
+      fs.writeFileSync(PENDENTES_RELAY_FILE, JSON.stringify(items.slice(-100)), 'utf-8');
+    } catch {
+      // ignore
+    }
+  };
+  let pendentesAssociadosRelay: RelayPendingAssociado[] = loadPendentesRelay();
+
+  app.get('/api/associados/pendentes', (_req, res) => {
+    res.json({ ok: true, pendentes: pendentesAssociadosRelay });
+  });
+
+  app.post('/api/associados/pendentes', (req, res) => {
+    const nomeRaw = typeof req.body?.nome === 'string' ? req.body.nome.trim() : '';
+    const apelidoRaw = typeof req.body?.apelido === 'string' ? req.body.apelido.trim() : '';
+    const posicaoRaw = typeof req.body?.posicao === 'string' ? req.body.posicao.trim() : 'Linha';
+    if (nomeRaw.length < 2) {
+      res.status(400).json({ ok: false, message: 'Informe seu nome completo.' });
+      return;
+    }
+    const validPos: Array<RelayPendingAssociado['posicao']> = [
+      'Goleiro',
+      'Zagueiro',
+      'Meia',
+      'Atacante',
+      'Linha',
+    ];
+    const posicao = validPos.includes(posicaoRaw as RelayPendingAssociado['posicao'])
+      ? (posicaoRaw as RelayPendingAssociado['posicao'])
+      : 'Linha';
+    const item: RelayPendingAssociado = {
+      id: `assoc-pend-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      nome: nomeRaw.slice(0, 80),
+      apelido: (apelidoRaw || nomeRaw.split(/\s+/)[0] || nomeRaw).slice(0, 40),
+      posicao,
+      ehGoleiro: posicao === 'Goleiro',
+      criadoEm: new Date().toISOString(),
+    };
+    pendentesAssociadosRelay = [item, ...pendentesAssociadosRelay].slice(0, 100);
+    savePendentesRelay(pendentesAssociadosRelay);
+    res.json({ ok: true, pendente: item });
+  });
+
+  app.post('/api/associados/pendentes/clear', (req, res) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    if (!id) {
+      res.status(400).json({ ok: false, message: 'ID inválido.' });
+      return;
+    }
+    pendentesAssociadosRelay = pendentesAssociadosRelay.filter((p) => p.id !== id);
+    savePendentesRelay(pendentesAssociadosRelay);
+    res.json({ ok: true });
+  });
+
   const httpServer = http.createServer(app);
 
   if (!IS_PROD) {

@@ -2,6 +2,8 @@ import {
   INITIAL_ASSOCIADOS,
   INITIAL_ELENCO_JOGADORES,
   INITIAL_TIMES,
+  JOGOS_OFICIAIS_12_EDICAO,
+  RODADA_3_FINAL_SYNC_VERSION,
 } from '../data/initialData';
 import {
   Associado,
@@ -9,12 +11,17 @@ import {
   ClubStoreState,
   ElencoJogador,
   EscalacaoTime,
+  Jogo,
   JogoEvento,
   PresencaRegistro,
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
-import { limparJogosDuplicadosState } from './tournamentEngine';
+import {
+  calcularClassificacaoCompleta,
+  limparJogosDuplicadosState,
+  ordenarJogos,
+} from './tournamentEngine';
 
 export const APP_BUILD_TIME_ISO: string =
   typeof __APP_BUILD_TIME__ !== 'undefined' && __APP_BUILD_TIME__
@@ -948,6 +955,381 @@ export function normalizarIdsDeTimes(state: ClubStoreState): TeamIdNormalization
   };
 }
 
+export interface Rodada3FinalReconcileResult {
+  nextState: ClubStoreState;
+  changed: boolean;
+  changedGamesCount: number;
+  removedExtraRound3Count: number;
+  finalUpdated: boolean;
+}
+
+const PROTECTED_R1_R2_IDS = new Set([
+  'jogo-01',
+  'jogo-02',
+  'jogo-03',
+  'jogo-04',
+  'jogo-05',
+  'jogo-06',
+  'jogo-07',
+  'jogo-08',
+  'jogo-09',
+  'jogo-10',
+  'jogo-11',
+  'jogo-12',
+  'jogo-13',
+  'jogo-14',
+]);
+
+export function reconciliarRodada3EFinal(state: ClubStoreState): Rodada3FinalReconcileResult {
+  if (state.campeonatoAtual?.id && state.campeonatoAtual.id !== 'camp-12-libertadores-2026') {
+    return {
+      nextState: state,
+      changed: false,
+      changedGamesCount: 0,
+      removedExtraRound3Count: 0,
+      finalUpdated: false,
+    };
+  }
+
+  const origJogos = Array.isArray(state.jogos) ? state.jogos : [];
+  const sumulaById = new Set((state.sumulas || []).map((s) => s.jogoId));
+  const eventCountById = new Map<string, number>();
+  for (const ev of state.eventos || []) {
+    eventCountById.set(ev.jogoId, (eventCountById.get(ev.jogoId) || 0) + 1);
+  }
+
+  const canonicalR3Seeds = JOGOS_OFICIAIS_12_EDICAO.filter((j) =>
+    /^jogo-(1[5-9]|20)$/.test(j.id)
+  );
+  const canonicalFinalSeed = JOGOS_OFICIAIS_12_EDICAO.find((j) => j.id === 'jogo-21');
+
+  const isProtectedR1R2 = (j: Jogo): boolean =>
+    PROTECTED_R1_R2_IDS.has(j.id) ||
+    ((Number(j.rodada) === 1 || Number(j.rodada) === 2) &&
+      j.fase !== 'final' &&
+      !/^jogo-(1[5-9]|2[01])$/.test(j.id));
+
+  const protectedGames: Jogo[] = [];
+  const otherGames: Jogo[] = [];
+  const r3Pool: Jogo[] = [];
+  const finalPool: Jogo[] = [];
+
+  for (const j of origJogos) {
+    if (isProtectedR1R2(j)) {
+      protectedGames.push(j);
+      continue;
+    }
+    if (j.manualExtra) {
+      otherGames.push(j);
+      continue;
+    }
+    if (j.fase === 'final' || j.id === 'jogo-21' || Number(j.rodada) === 4) {
+      finalPool.push(j);
+      continue;
+    }
+    if (
+      /^jogo-(1[5-9]|20)$/.test(j.id) ||
+      Number(j.rodada) === 3 ||
+      j.fase === 'returno'
+    ) {
+      r3Pool.push(j);
+      continue;
+    }
+    otherGames.push(j);
+  }
+
+  const pairKey = (a?: string, b?: string) => [a || '', b || ''].sort().join('::');
+  const candidateRank = (j: Jogo, targetId: string) => {
+    const linked = sumulaById.has(j.id) || (eventCountById.get(j.id) || 0) > 0 ? 1 : 0;
+    const statusW = j.status === 'finalizado' ? 3 : j.status === 'em_andamento' ? 2 : 1;
+    const hasScore = j.placarMandante !== null && j.placarVisitante !== null ? 1 : 0;
+    const exactId = j.id === targetId ? 1 : 0;
+    return linked * 100 + statusW * 20 + hasScore * 5 + exactId;
+  };
+
+  const usedR3Ids = new Set<string>();
+  const idRemap = new Map<string, { targetId: string; swapped: boolean }>();
+  const reconciledR3: Jogo[] = [];
+
+  for (const seed of canonicalR3Seeds) {
+    const seedPair = pairKey(seed.timeMandanteId, seed.timeVisitanteId);
+    const matching = r3Pool.filter(
+      (j) =>
+        !usedR3Ids.has(j.id) &&
+        (j.id === seed.id ||
+          (j.timeMandanteId &&
+            j.timeVisitanteId &&
+            pairKey(j.timeMandanteId, j.timeVisitanteId) === seedPair))
+    );
+    matching.forEach((m) => usedR3Ids.add(m.id));
+
+    const sorted = [...matching].sort(
+      (a, b) => candidateRank(b, seed.id) - candidateRank(a, seed.id)
+    );
+    const best = sorted[0];
+    const bestSwapped = Boolean(
+      best &&
+        best.timeMandanteId === seed.timeVisitanteId &&
+        best.timeVisitanteId === seed.timeMandanteId
+    );
+
+    if (best && (best.id !== seed.id || bestSwapped)) {
+      idRemap.set(best.id, { targetId: seed.id, swapped: bestSwapped });
+    }
+    for (const dup of sorted.slice(1)) {
+      const dupSwapped =
+        dup.timeMandanteId === seed.timeVisitanteId &&
+        dup.timeVisitanteId === seed.timeMandanteId;
+      idRemap.set(dup.id, { targetId: seed.id, swapped: dupSwapped });
+    }
+
+    const bestScoreM = best ? (bestSwapped ? best.placarVisitante : best.placarMandante) : null;
+    const bestScoreV = best ? (bestSwapped ? best.placarMandante : best.placarVisitante) : null;
+
+    reconciledR3.push({
+      ...seed,
+      ...(best?.motivoAdiamento ? { motivoAdiamento: best.motivoAdiamento } : {}),
+      ...(best?.novaDataAdiamento ? { novaDataAdiamento: best.novaDataAdiamento } : {}),
+      ...(best?.observacoes ? { observacoes: best.observacoes } : {}),
+      placarMandante: best ? bestScoreM : seed.placarMandante,
+      placarVisitante: best ? bestScoreV : seed.placarVisitante,
+      status: best?.status || seed.status,
+    });
+  }
+
+  let removedExtraRound3Count = Math.max(0, usedR3Ids.size - canonicalR3Seeds.length);
+  const leftoverR3 = r3Pool.filter((j) => !usedR3Ids.has(j.id));
+  for (const extra of leftoverR3) {
+    const isUnplayedTrash =
+      extra.status === 'agendado' &&
+      extra.placarMandante === null &&
+      extra.placarVisitante === null;
+    if (isUnplayedTrash) {
+      removedExtraRound3Count += 1;
+    } else {
+      otherGames.push(extra);
+    }
+  }
+
+  // Deduplica eventuais múltiplas finais não-manuais
+  const sortedFinalPool = [...finalPool].sort((a, b) => {
+    const manDiff = (b.finalDefinidaManualmente ? 1 : 0) - (a.finalDefinidaManualmente ? 1 : 0);
+    if (manDiff !== 0) return manDiff;
+    return candidateRank(b, 'jogo-21') - candidateRank(a, 'jogo-21');
+  });
+  const bestFinal = sortedFinalPool[0];
+  if (bestFinal && bestFinal.id !== 'jogo-21') {
+    idRemap.set(bestFinal.id, { targetId: 'jogo-21', swapped: false });
+  }
+  for (const dupFinal of sortedFinalPool.slice(1)) {
+    const dupSwapped = Boolean(
+      bestFinal &&
+        bestFinal.timeMandanteId &&
+        bestFinal.timeVisitanteId &&
+        dupFinal.timeMandanteId === bestFinal.timeVisitanteId &&
+        dupFinal.timeVisitanteId === bestFinal.timeMandanteId
+    );
+    idRemap.set(dupFinal.id, { targetId: 'jogo-21', swapped: dupSwapped });
+  }
+
+  // Remapeia súmulas, eventos, gols e votos caso IDs tenham sido unificados
+  let nextSumulas = state.sumulas || [];
+  let nextEventos = state.eventos || [];
+  let nextGols = state.gols || [];
+  let nextVotosCraque = state.votosCraque || [];
+
+  if (idRemap.size > 0) {
+    const sumulaByJogo = new Map<string, SumulaJogo>();
+    for (const s of nextSumulas) {
+      const remap = idRemap.get(s.jogoId);
+      const targetId = remap ? remap.targetId : s.jogoId;
+      const mapped: SumulaJogo = remap
+        ? {
+            ...s,
+            jogoId: targetId,
+            escalacaoMandanteIds: remap.swapped
+              ? s.escalacaoVisitanteIds
+              : s.escalacaoMandanteIds,
+            escalacaoVisitanteIds: remap.swapped
+              ? s.escalacaoMandanteIds
+              : s.escalacaoVisitanteIds,
+            ...(s.titularesMandanteIds || s.titularesVisitanteIds
+              ? {
+                  titularesMandanteIds: remap.swapped
+                    ? s.titularesVisitanteIds
+                    : s.titularesMandanteIds,
+                  titularesVisitanteIds: remap.swapped
+                    ? s.titularesMandanteIds
+                    : s.titularesVisitanteIds,
+                }
+              : {}),
+            ...(s.bancoMandanteIds || s.bancoVisitanteIds
+              ? {
+                  bancoMandanteIds: remap.swapped
+                    ? s.bancoVisitanteIds
+                    : s.bancoMandanteIds,
+                  bancoVisitanteIds: remap.swapped
+                    ? s.bancoMandanteIds
+                    : s.bancoVisitanteIds,
+                }
+              : {}),
+          }
+        : s;
+      const existing = sumulaByJogo.get(targetId);
+      if (!existing || (!existing.encerrada && mapped.encerrada)) {
+        sumulaByJogo.set(targetId, mapped);
+      }
+    }
+    nextSumulas = Array.from(sumulaByJogo.values());
+    nextEventos = nextEventos.map((ev) => {
+      const remap = idRemap.get(ev.jogoId);
+      return remap ? { ...ev, jogoId: remap.targetId } : ev;
+    });
+    nextGols = nextGols.map((g) => {
+      const remap = idRemap.get(g.jogoId);
+      return remap ? { ...g, jogoId: remap.targetId } : g;
+    });
+    nextVotosCraque = nextVotosCraque.map((v) => {
+      const remap = idRemap.get(v.jogoId);
+      return remap ? { ...v, jogoId: remap.targetId } : v;
+    });
+  }
+
+  const groupGamesForStanding = [...protectedGames, ...reconciledR3, ...otherGames].filter(
+    (j) => j.fase !== 'final' && /^jogo-(0[1-9]|1\d|20)$/.test(j.id)
+  );
+  const all20Finalized =
+    groupGamesForStanding.length === 20 &&
+    groupGamesForStanding.every((j) => j.status === 'finalizado');
+
+  const baseFinal: Jogo = canonicalFinalSeed || {
+    id: 'jogo-21',
+    campeonatoId: state.campeonatoAtual?.id || 'camp-12-libertadores-2026',
+    numeroJogo: 21,
+    ordem: 21,
+    fase: 'final',
+    rodada: 4,
+    timeMandanteId: '',
+    timeVisitanteId: '',
+    placarMandante: null,
+    placarVisitante: null,
+    horario: '18:00',
+    dataIso: '2026-12-19',
+    local: 'Chácara Alegria',
+    rotuloData: '19/12 (Sáb) · 18:00 · FINAL',
+    rotuloConfronto: '1º Colocado × 2º Colocado',
+    status: 'agendado',
+  };
+
+  let nextFinal: Jogo;
+  const preserveManualOrStartedFinal = Boolean(
+    bestFinal &&
+      (bestFinal.finalDefinidaManualmente ||
+        bestFinal.status === 'finalizado' ||
+        bestFinal.status === 'em_andamento')
+  );
+
+  if (preserveManualOrStartedFinal && bestFinal) {
+    nextFinal = {
+      ...baseFinal,
+      ...bestFinal,
+      id: 'jogo-21',
+      numeroJogo: 21,
+      ordem: bestFinal.ordem ?? 21,
+      fase: 'final',
+      rodada: 4,
+    };
+  } else if (all20Finalized) {
+    const standings = calcularClassificacaoCompleta(
+      state.times || [],
+      [...protectedGames, ...reconciledR3, ...otherGames],
+      nextEventos,
+      nextSumulas
+    ).linhas;
+    if (standings.length >= 2) {
+      nextFinal = {
+        ...baseFinal,
+        ...(bestFinal?.observacoes ? { observacoes: bestFinal.observacoes } : {}),
+        timeMandanteId: standings[0].time.id,
+        timeVisitanteId: standings[1].time.id,
+        rotuloConfronto: undefined,
+        status: bestFinal?.status === 'adiado' || bestFinal?.status === 'cancelado' ? bestFinal.status : 'agendado',
+        finalDefinidaManualmente: false,
+      };
+    } else {
+      nextFinal = {
+        ...baseFinal,
+        timeMandanteId: '',
+        timeVisitanteId: '',
+        rotuloConfronto: '1º Colocado × 2º Colocado',
+        status: 'agendado',
+        finalDefinidaManualmente: false,
+      };
+    }
+  } else {
+    nextFinal = {
+      ...baseFinal,
+      ...(bestFinal?.observacoes ? { observacoes: bestFinal.observacoes } : {}),
+      timeMandanteId: '',
+      timeVisitanteId: '',
+      placarMandante: null,
+      placarVisitante: null,
+      rotuloConfronto: '1º Colocado × 2º Colocado',
+      status: 'agendado',
+      finalDefinidaManualmente: false,
+    };
+  }
+
+  const nextJogos = ordenarJogos([
+    ...protectedGames,
+    ...reconciledR3,
+    ...otherGames,
+    nextFinal,
+  ]);
+
+  const origById = new Map(origJogos.map((j) => [j.id, j]));
+  let changedGamesCount = removedExtraRound3Count;
+  for (const nj of nextJogos) {
+    if (isProtectedR1R2(nj)) continue;
+    const oj = origById.get(nj.id);
+    if (!oj || JSON.stringify(oj) !== JSON.stringify(nj)) {
+      changedGamesCount += 1;
+    }
+  }
+
+  const finalOrig = origById.get('jogo-21') || finalPool[0];
+  const finalUpdated = !finalOrig || JSON.stringify(finalOrig) !== JSON.stringify(nextFinal);
+  const needsVersionBump = (state.rodada3FinalSyncVersion ?? 0) < RODADA_3_FINAL_SYNC_VERSION;
+  const changed = changedGamesCount > 0 || idRemap.size > 0;
+
+  if (!changed && !needsVersionBump) {
+    return {
+      nextState: state,
+      changed: false,
+      changedGamesCount: 0,
+      removedExtraRound3Count: 0,
+      finalUpdated: false,
+    };
+  }
+
+  return {
+    nextState: {
+      ...state,
+      jogos: nextJogos,
+      sumulas: nextSumulas,
+      eventos: nextEventos,
+      gols: nextGols,
+      votosCraque: nextVotosCraque,
+      ...(changed ? { classificacaoImportada: null } : {}),
+      rodada3FinalSyncVersion: RODADA_3_FINAL_SYNC_VERSION,
+    },
+    changed,
+    changedGamesCount,
+    removedExtraRound3Count,
+    finalUpdated,
+  };
+}
+
 export interface FullRepairSnapshotCounts {
   timesCount: number;
   jogosCount: number;
@@ -964,6 +1346,7 @@ export interface FullRepairExecutionResult {
   normReport: TeamIdNormalizationResult;
   dupRemovedCount: number;
   rosterReport: RosterRepairResult;
+  rodada3FinalReport: Rodada3FinalReconcileResult;
 }
 
 function captureSnapshotCounts(state: ClubStoreState): FullRepairSnapshotCounts {
@@ -991,7 +1374,8 @@ export function executarReparoCompletoState(state: ClubStoreState): FullRepairEx
   const before = captureSnapshotCounts(state);
   const normReport = normalizarIdsDeTimes(state);
   const dupResult = limparJogosDuplicadosState(normReport.nextState);
-  const rosterReport = repararElencosState(dupResult.nextState);
+  const rodada3FinalReport = reconciliarRodada3EFinal(dupResult.nextState);
+  const rosterReport = repararElencosState(rodada3FinalReport.nextState);
   const nextState = rosterReport.nextState;
   const after = captureSnapshotCounts(nextState);
   return {
@@ -1001,6 +1385,7 @@ export function executarReparoCompletoState(state: ClubStoreState): FullRepairEx
     normReport,
     dupRemovedCount: dupResult.removedCount,
     rosterReport,
+    rodada3FinalReport,
   };
 }
 

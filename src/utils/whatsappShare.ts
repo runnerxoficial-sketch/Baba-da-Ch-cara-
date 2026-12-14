@@ -459,3 +459,171 @@ export function buildTextoSumulaWhatsApp(params: {
     ...(golsLinhas.length > 0 ? ['', '*Gols:*', ...golsLinhas] : []),
   ].join('\n');
 }
+
+export async function copiarTextoSeguro(texto: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(texto);
+      return true;
+    } catch {
+      // Fallback textarea abaixo
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = texto;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function compartilharTextoWhatsApp(
+  titulo: string,
+  texto: string
+): Promise<{ shared: boolean; copied: boolean }> {
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title: titulo, text: texto });
+      return { shared: true, copied: false };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { shared: false, copied: false };
+      }
+      // Fallback para cópia local
+    }
+  }
+  const copied = await copiarTextoSeguro(texto);
+  return { shared: false, copied };
+}
+
+export function buildTextoTimeDaRodadaWhatsApp(params: {
+  campeonato: Campeonato;
+  tituloRodada: string;
+  dataLabel?: string;
+  melhorJogador?: Associado | null;
+  melhorVotos?: number;
+  goleiro?: Associado | null;
+  linha: Array<{ associado: Associado; zona: string }>;
+  times: TimeCampeonato[];
+}): string {
+  const { campeonato, tituloRodada, dataLabel, melhorJogador, melhorVotos, goleiro, linha, times } =
+    params;
+  const teamMap = new Map(times.map((t) => [t.id, t]));
+  const formatPlayer = (a: Associado, prefix: string) => {
+    const tNome = a.timeId ? teamMap.get(a.timeId)?.sigla || teamMap.get(a.timeId)?.nomeTime : '';
+    return `${prefix} *${a.apelido || a.nome}*${tNome ? ` (${tNome})` : ''}`;
+  };
+
+  return [
+    `⭐ *${tituloRodada.toUpperCase()} — BABA DA CHÁCARA*`,
+    `📌 ${campeonato.rotuloEdicao} · ${campeonato.tema}${dataLabel ? ` · ${dataLabel}` : ''}`,
+    '',
+    ...(melhorJogador
+      ? [
+          `🏆 *Melhor Jogador:* ${melhorJogador.apelido || melhorJogador.nome}${
+            typeof melhorVotos === 'number' && melhorVotos > 0 ? ` (${melhorVotos} voto(s))` : ''
+          }`,
+          '',
+        ]
+      : []),
+    ...(goleiro ? [formatPlayer(goleiro, '🧤 GOL:')] : []),
+    ...linha.map((l) => formatPlayer(l.associado, `⚽ ${l.zona}:`)),
+  ].join('\n');
+}
+
+export function buildTextoMvpWhatsApp(params: {
+  campeonato: Campeonato;
+  tituloRodada: string;
+  dataLabel?: string;
+  melhorJogador: Associado;
+  time?: TimeCampeonato;
+  votos?: number;
+}): string {
+  const { campeonato, tituloRodada, dataLabel, melhorJogador, time, votos } = params;
+  return [
+    `⭐ *MELHOR JOGADOR — BABA DA CHÁCARA*`,
+    `📌 ${tituloRodada}${dataLabel ? ` (${dataLabel})` : ''} · ${campeonato.rotuloEdicao}`,
+    '',
+    `🏆 *#${String(melhorJogador.numeroCamisa ?? 0).padStart(2, '0')} ${
+      melhorJogador.apelido || melhorJogador.nome
+    }*`,
+    `🛡️ ${time?.nomeTime || 'Baba da Chácara'}`,
+    ...(typeof votos === 'number' && votos > 0 ? [`🗳️ ${votos} voto(s) na eleição oficial`] : []),
+  ].join('\n');
+}
+
+export function buildTextoArtilheirosWhatsApp(params: {
+  campeonato: Campeonato;
+  subtitulo: string;
+  items: Array<{
+    associado: Associado;
+    time?: TimeCampeonato;
+    gols: number;
+    assistencias: number;
+    jogos: number;
+  }>;
+}): string {
+  const { campeonato, subtitulo, items } = params;
+  const lines = items.slice(0, 5).map((item, idx) => {
+    const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}º`;
+    const timeTag = item.time?.sigla || item.time?.nomeTime || '';
+    return `${medal} *${item.associado.apelido || item.associado.nome}*${
+      timeTag ? ` (${timeTag})` : ''
+    } — *${item.gols}G* · ${item.assistencias}A (${item.jogos}J)`;
+  });
+  return [
+    `⚽ *TOP 5 ARTILHARIA — BABA DA CHÁCARA*`,
+    `📌 ${campeonato.rotuloEdicao} · ${subtitulo}`,
+    '',
+    ...lines,
+  ].join('\n');
+}
+
+export function buildTextoDisciplinaWhatsApp(params: {
+  campeonato: Campeonato;
+  suspensos: Array<{
+    associado: Associado;
+    motivoSuspensao?: string;
+    vermelhos: number;
+    amarelosAtivos: number;
+  }>;
+  pendurados: Array<{
+    associado: Associado;
+    amarelosAtivos: number;
+  }>;
+  limiteAmarelos: number;
+}): string {
+  const { campeonato, suspensos, pendurados, limiteAmarelos } = params;
+  return [
+    `⚖️ *BOLETIM DISCIPLINAR — BABA DA CHÁCARA*`,
+    `📌 ${campeonato.rotuloEdicao} · ${campeonato.tema}`,
+    '',
+    `🟥 *Suspensos (${suspensos.length}):*`,
+    ...(suspensos.length === 0
+      ? ['Nenhum atleta suspenso no momento.']
+      : suspensos.map(
+          (s) =>
+            `• *${s.associado.apelido || s.associado.nome}* — ${
+              s.motivoSuspensao || 'Suspenso na competição'
+            }`
+        )),
+    '',
+    `🟨 *Pendurados (${pendurados.length}):*`,
+    ...(pendurados.length === 0
+      ? ['Nenhum atleta pendurado no momento.']
+      : pendurados.map(
+          (p) =>
+            `• *${p.associado.apelido || p.associado.nome}* (${p.amarelosAtivos}/${limiteAmarelos} amarelos)`
+        )),
+  ].join('\n');
+}
+

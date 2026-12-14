@@ -220,6 +220,7 @@ export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filt
 
 export const RODADA_1_SEED_VERSION = 3;
 export const RODADA_2_SYNC_VERSION = 1;
+export const RODADA_3_FINAL_SYNC_VERSION = 1;
 
 const teamRosterIds = (teamId: string): string[] =>
   INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId).map((a) => a.id);
@@ -589,8 +590,8 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     ordem: 21,
     fase: 'final',
     rodada: 4,
-    timeMandanteId: 'time-boca',
-    timeVisitanteId: 'time-cruzeiro',
+    timeMandanteId: '',
+    timeVisitanteId: '',
     placarMandante: null,
     placarVisitante: null,
     horario: '18:00',
@@ -628,8 +629,9 @@ export function gerarTabelaTurnoReturno(times: TimeCampeonato[], campeonatoId: s
     }
     const resolvedJogos = JOGOS_OFICIAIS_12_EDICAO.filter(
       (j) =>
-        matchedOfficialIdBySourceId.has(j.timeMandanteId) &&
-        matchedOfficialIdBySourceId.has(j.timeVisitanteId)
+        j.fase === 'final' ||
+        (matchedOfficialIdBySourceId.has(j.timeMandanteId) &&
+          matchedOfficialIdBySourceId.has(j.timeVisitanteId))
     ).map((j) => ({
       ...j,
       timeMandanteId: matchedOfficialIdBySourceId.get(j.timeMandanteId) || j.timeMandanteId,
@@ -1291,6 +1293,7 @@ export const INITIAL_STATE: ClubStoreState = {
   ausenciasDia: {},
   rodada1SeedVersion: RODADA_1_SEED_VERSION,
   rodada2SyncVersion: RODADA_2_SYNC_VERSION,
+  rodada3FinalSyncVersion: RODADA_3_FINAL_SYNC_VERSION,
 };
 
 export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [

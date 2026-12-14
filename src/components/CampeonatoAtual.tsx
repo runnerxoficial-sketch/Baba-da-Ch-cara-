@@ -95,11 +95,22 @@ import {
 } from '../utils/rosterRepair';
 import {
   buildTextoClassificacaoWhatsApp,
+  buildTextoDisciplinaWhatsApp,
+  buildTextoMvpWhatsApp,
   buildTextoRodadaWhatsApp,
+  buildTextoTimeDaRodadaWhatsApp,
   compartilharClassificacaoWhatsApp,
-  compartilharRodadaWhatsApp,
+  compartilharTextoWhatsApp,
+  copiarTextoSeguro,
 } from '../utils/whatsappShare';
 import {
+  compartilharImagemDisciplina,
+  compartilharImagemMvp,
+  compartilharImagemTabelaRodada,
+  compartilharImagemTimeDaRodada,
+} from '../utils/compartilharImagem';
+import {
+  MoveVotoResult,
   PublicPublishResult,
   PublicSyncFeedback,
   SubmitVoteFirestoreResult,
@@ -110,6 +121,7 @@ import { InscricaoCampeonatosTab } from './InscricaoCampeonatosTab';
 import { ModoTelaoModal } from './ModoTelaoModal';
 import { RankingsTab } from './RankingsTab';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
+import { ShareMenuButton } from './ShareMenuButton';
 import { SimuladorCampeonato } from './SimuladorCampeonato';
 import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
@@ -187,6 +199,10 @@ interface CampeonatoAtualProps {
     voto: VotoCapitaoRodada,
     motivo: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onMoveVotosRodada?: (
+    votos: VotoCapitaoRodada[],
+    targetRodada: number
+  ) => Promise<MoveVotoResult>;
   onToggleMostrarVotosIndividuais: (rodada: number, show: boolean) => void;
   onRevealRodada: (revelacao: RevelacaoRodada) => void;
   onHideRevealRodada: (rodada: number) => void;
@@ -301,6 +317,7 @@ export function CampeonatoAtual({
   onConnectDirecao,
   onUpdateSelecaoPrazo,
   onAnnulVotoCapitao,
+  onMoveVotosRodada,
   onToggleMostrarVotosIndividuais,
   onRevealRodada,
   onHideRevealRodada,
@@ -389,7 +406,6 @@ export function CampeonatoAtual({
   const [modoTabela, setModoTabela] = useState<'oficial' | 'simulador'>('oficial');
   const [telaoOpen, setTelaoOpen] = useState(false);
   const [shareClassMsg, setShareClassMsg] = useState<string | null>(null);
-  const [shareRodadaMsg, setShareRodadaMsg] = useState<{ rodada: number; msg: string } | null>(null);
   const [editingRegCamp, setEditingRegCamp] = useState(false);
   const [regCampDraft, setRegCampDraft] = useState(regulamentoCampeonato);
   const diasDeVotacao = useMemo(() => getDiasDeVotacao(jogos), [jogos]);
@@ -608,11 +624,23 @@ export function CampeonatoAtual({
 
   const handleSubmitJogoForm = (abrirSumulaLimpa = false) => {
     if (!jogoFormModal) return;
-    if (!jogoFormModal.timeMandanteId || !jogoFormModal.timeVisitanteId) {
+    const isFinalJogo = jogoFormModal.fase === 'final';
+    const hasEmptyFinalTeam =
+      isFinalJogo && (!jogoFormModal.timeMandanteId || !jogoFormModal.timeVisitanteId);
+
+    if (!isFinalJogo && (!jogoFormModal.timeMandanteId || !jogoFormModal.timeVisitanteId)) {
       setJogoFormModal({ ...jogoFormModal, error: 'Selecione os dois times do confronto.' });
       return;
     }
+    if (hasEmptyFinalTeam && (jogoFormModal.timeMandanteId || jogoFormModal.timeVisitanteId)) {
+      setJogoFormModal({
+        ...jogoFormModal,
+        error: 'Na Final, selecione os dois times ou deixe ambos como "A definir (automático)".',
+      });
+      return;
+    }
     if (
+      !hasEmptyFinalTeam &&
       jogoFormModal.timeMandanteId === jogoFormModal.timeVisitanteId &&
       !jogoFormModal.rotuloConfronto.trim()
     ) {
@@ -626,6 +654,15 @@ export function CampeonatoAtual({
       jogoFormModal.dataIso,
       jogoFormModal.horario
     );
+    const resolvedRotuloConfronto = hasEmptyFinalTeam
+      ? jogoFormModal.rotuloConfronto.trim() || '1º Colocado × 2º Colocado'
+      : isFinalJogo
+      ? undefined
+      : jogoFormModal.rotuloConfronto.trim() || undefined;
+    const finalPatch = isFinalJogo
+      ? { finalDefinidaManualmente: !hasEmptyFinalTeam }
+      : {};
+
     if (jogoFormModal.mode === 'create') {
       onCreateJogo?.(
         {
@@ -640,9 +677,10 @@ export function CampeonatoAtual({
           placarMandante: null,
           placarVisitante: null,
           status: jogoFormModal.status,
-          rotuloConfronto: jogoFormModal.rotuloConfronto.trim() || undefined,
+          rotuloConfronto: resolvedRotuloConfronto,
+          ...finalPatch,
         },
-        abrirSumulaLimpa
+        abrirSumulaLimpa && !hasEmptyFinalTeam
       );
       setJogoFormModal(null);
       return;
@@ -658,11 +696,12 @@ export function CampeonatoAtual({
         horario: jogoFormModal.horario.trim() || '16:00',
         local: jogoFormModal.local.trim() || campeonato.localPadrao,
         status: jogoFormModal.status,
-        rotuloConfronto: jogoFormModal.rotuloConfronto.trim() || undefined,
+        rotuloConfronto: resolvedRotuloConfronto,
+        ...finalPatch,
       });
       const editedId = jogoFormModal.jogoId;
       setJogoFormModal(null);
-      if (abrirSumulaLimpa) {
+      if (abrirSumulaLimpa && !hasEmptyFinalTeam) {
         onOpenSumula(editedId);
       }
     }
@@ -848,51 +887,6 @@ export function CampeonatoAtual({
     } catch {
       setShareClassMsg('Erro ao copiar texto.');
       setTimeout(() => setShareClassMsg(null), 3500);
-    }
-  };
-
-  const handleShareRodada = async (
-    rodadaNumero: number,
-    tituloRodada: string,
-    listaJogos: Jogo[]
-  ) => {
-    const res = await compartilharRodadaWhatsApp({
-      campeonato,
-      rodadaNumero,
-      tituloRodada,
-      jogos: listaJogos,
-      times,
-      eventos,
-      sumulas,
-    });
-    setShareRodadaMsg({
-      rodada: rodadaNumero,
-      msg: res.shared ? 'Card compartilhado!' : res.downloaded ? 'PNG salvo!' : 'Falha ao gerar PNG',
-    });
-    setTimeout(() => setShareRodadaMsg(null), 3500);
-  };
-
-  const handleCopyRodadaTexto = async (
-    rodadaNumero: number,
-    tituloRodada: string,
-    listaJogos: Jogo[]
-  ) => {
-    try {
-      await navigator.clipboard.writeText(
-        buildTextoRodadaWhatsApp({
-          campeonato,
-          tituloRodada,
-          jogos: listaJogos,
-          times,
-          eventos,
-          sumulas,
-        })
-      );
-      setShareRodadaMsg({ rodada: rodadaNumero, msg: 'Resumo copiado!' });
-      setTimeout(() => setShareRodadaMsg(null), 3500);
-    } catch {
-      setShareRodadaMsg({ rodada: rodadaNumero, msg: 'Erro ao copiar.' });
-      setTimeout(() => setShareRodadaMsg(null), 3500);
     }
   };
 
@@ -1874,7 +1868,11 @@ export function CampeonatoAtual({
               {finalJogo && (() => {
                 const finalMandante = teamMap.get(finalJogo.timeMandanteId);
                 const finalVisitante = teamMap.get(finalJogo.timeVisitanteId);
-                const finalIsPlaceholder = Boolean(finalJogo.rotuloConfronto);
+                const finalAguardandoDefinicao =
+                  finalJogo.fase === 'final' &&
+                  (!finalJogo.timeMandanteId || !finalJogo.timeVisitanteId);
+                const finalIsPlaceholder =
+                  finalAguardandoDefinicao || Boolean(finalJogo.rotuloConfronto);
                 const finalInvalid =
                   !finalIsPlaceholder &&
                   (!finalMandante || !finalVisitante || finalMandante.id === finalVisitante.id);
@@ -1886,8 +1884,8 @@ export function CampeonatoAtual({
                         Grande Final · Jogo 21
                       </span>
                       <h3 className="font-display text-lg font-bold">
-                        {finalJogo.rotuloConfronto
-                          ? finalJogo.rotuloConfronto
+                        {finalIsPlaceholder
+                          ? finalJogo.rotuloConfronto || '1º Colocado × 2º Colocado'
                           : `${finalMandante?.nomeTime || `Time não encontrado (${finalJogo.timeMandanteId})`} × ${finalVisitante?.nomeTime || `Time não encontrado (${finalJogo.timeVisitanteId})`}`}
                       </h3>
                       <p className="text-xs text-slate-300">
@@ -1903,6 +1901,7 @@ export function CampeonatoAtual({
                               timeMandanteId: classificacao[0].time.id,
                               timeVisitanteId: classificacao[1].time.id,
                               rotuloConfronto: '',
+                              finalDefinidaManualmente: true,
                             })
                           }
                           className="min-h-[40px] px-3 py-2 rounded-xl bg-[#071716] border border-emerald-800 text-xs font-semibold text-slate-200 cursor-pointer"
@@ -1922,11 +1921,11 @@ export function CampeonatoAtual({
                       )}
                       <button
                         type="button"
-                        disabled={finalInvalid}
+                        disabled={finalAguardandoDefinicao || finalInvalid}
                         onClick={() => onOpenSumula(finalJogo.id)}
                         className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                       >
-                        Abrir Súmula da Final
+                        {finalAguardandoDefinicao ? 'Aguardando 1º e 2º' : 'Abrir Súmula da Final'}
                       </button>
                     </div>
                   </div>
@@ -2081,11 +2080,6 @@ export function CampeonatoAtual({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {shareRodadaMsg && shareRodadaMsg.rodada === grupo.rodada && (
-                              <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
-                                {shareRodadaMsg.msg}
-                              </span>
-                            )}
                             {nivelAcesso === 'direcao' && onToggleAusenciaDia && (
                               <button
                                 type="button"
@@ -2108,22 +2102,54 @@ export function CampeonatoAtual({
                                 </span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handleShareRodada(grupo.rodada, grupo.titulo, lista)}
-                              className="min-h-[34px] px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Share2 className="w-3.5 h-3.5" />
-                              <span>Compartilhar rodada</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyRodadaTexto(grupo.rodada, grupo.titulo, lista)}
-                              className="min-h-[34px] px-2.5 py-1 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copiar texto</span>
-                            </button>
+                            <ShareMenuButton
+                              compact
+                              label="Compartilhar rodada"
+                              onShareImage={() => {
+                                const texto = buildTextoRodadaWhatsApp({
+                                  campeonato,
+                                  tituloRodada: grupo.titulo,
+                                  jogos: lista,
+                                  times,
+                                  eventos,
+                                  sumulas,
+                                });
+                                return compartilharImagemTabelaRodada({
+                                  campeonato,
+                                  tituloRodada: grupo.titulo,
+                                  jogos: lista,
+                                  times,
+                                  eventos,
+                                  sumulas,
+                                  shareText: texto,
+                                });
+                              }}
+                              onShareText={() => {
+                                const texto = buildTextoRodadaWhatsApp({
+                                  campeonato,
+                                  tituloRodada: grupo.titulo,
+                                  jogos: lista,
+                                  times,
+                                  eventos,
+                                  sumulas,
+                                });
+                                return compartilharTextoWhatsApp(
+                                  `${grupo.titulo} — Baba da Chácara`,
+                                  texto
+                                );
+                              }}
+                              onCopyText={() => {
+                                const texto = buildTextoRodadaWhatsApp({
+                                  campeonato,
+                                  tituloRodada: grupo.titulo,
+                                  jogos: lista,
+                                  times,
+                                  eventos,
+                                  sumulas,
+                                });
+                                return copiarTextoSeguro(texto);
+                              }}
+                            />
                           </div>
                         </div>
 
@@ -2245,7 +2271,10 @@ export function CampeonatoAtual({
                               (jogo.status === 'em_andamento' ||
                                 Boolean(sum && sum.periodoAtual !== 'nao_iniciado' && !sum.encerrada));
                             const isHalfTime = Boolean(isInProgress && sum?.periodoAtual === 'intervalo');
-                            const isFinalPlaceholder = jogo.fase === 'final' && Boolean(jogo.rotuloConfronto);
+                            const isFinalPlaceholder =
+                              jogo.fase === 'final' &&
+                              ((!jogo.timeMandanteId || !jogo.timeVisitanteId) ||
+                                Boolean(jogo.rotuloConfronto));
                             const hasInvalidTeams =
                               !isFinalPlaceholder &&
                               (!mandante || !visitante || mandante.id === visitante.id);
@@ -2305,7 +2334,7 @@ export function CampeonatoAtual({
 
                                 {isFinalPlaceholder ? (
                                   <div className="py-2 px-3 rounded-xl bg-slate-100 dark:bg-[#071716] text-center font-display text-sm font-bold text-[#65A30D] dark:text-[#A3E635]">
-                                    {jogo.rotuloConfronto}
+                                    {jogo.rotuloConfronto || '1º Colocado × 2º Colocado'}
                                   </div>
                                 ) : (
                                   <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
@@ -2465,13 +2494,15 @@ export function CampeonatoAtual({
                                     )}
                                     <button
                                       type="button"
-                                      disabled={hasInvalidTeams}
+                                      disabled={isFinalPlaceholder || hasInvalidTeams}
                                       onClick={() => onOpenSumula(jogo.id)}
                                       className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-45 disabled:cursor-not-allowed text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                                     >
                                       <Play className="w-3.5 h-3.5" />
                                       <span>
-                                        {sum?.encerrada || jogo.status === 'finalizado'
+                                        {isFinalPlaceholder
+                                          ? 'Aguardando 1º e 2º'
+                                          : sum?.encerrada || jogo.status === 'finalizado'
                                           ? 'Ver Súmula'
                                           : sum
                                           ? 'Abrir Súmula'
@@ -2888,15 +2919,53 @@ export function CampeonatoAtual({
                 Cartões vermelhos e amarelos desta competição (como o cartão de 1ª rodada do Alex) são cumpridos exclusivamente nos jogos do Campeonato / Copa Vinícius Moreira.
               </p>
             </div>
-            {onOpenDisciplinaAnual && (
-              <button
-                type="button"
-                onClick={onOpenDisciplinaAnual}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] border border-emerald-900/50 hover:border-[#A3E635] text-slate-800 dark:text-[#A3E635] text-xs font-extrabold shrink-0 cursor-pointer"
-              >
-                Disciplina Anual do Baba →
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <ShareMenuButton
+                label="Compartilhar boletim"
+                onShareImage={() => {
+                  const texto = buildTextoDisciplinaWhatsApp({
+                    campeonato,
+                    suspensos: disciplina.suspensos,
+                    pendurados: disciplina.pendurados,
+                    limiteAmarelos: disciplinaConfig.amarelosParaSuspensao,
+                  });
+                  return compartilharImagemDisciplina({
+                    campeonato,
+                    suspensos: disciplina.suspensos,
+                    pendurados: disciplina.pendurados,
+                    limiteAmarelos: disciplinaConfig.amarelosParaSuspensao,
+                    shareText: texto,
+                  });
+                }}
+                onShareText={() => {
+                  const texto = buildTextoDisciplinaWhatsApp({
+                    campeonato,
+                    suspensos: disciplina.suspensos,
+                    pendurados: disciplina.pendurados,
+                    limiteAmarelos: disciplinaConfig.amarelosParaSuspensao,
+                  });
+                  return compartilharTextoWhatsApp('Boletim Disciplinar — Baba da Chácara', texto);
+                }}
+                onCopyText={() => {
+                  const texto = buildTextoDisciplinaWhatsApp({
+                    campeonato,
+                    suspensos: disciplina.suspensos,
+                    pendurados: disciplina.pendurados,
+                    limiteAmarelos: disciplinaConfig.amarelosParaSuspensao,
+                  });
+                  return copiarTextoSeguro(texto);
+                }}
+              />
+              {onOpenDisciplinaAnual && (
+                <button
+                  type="button"
+                  onClick={onOpenDisciplinaAnual}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 dark:bg-[#071716] border border-emerald-900/50 hover:border-[#A3E635] text-slate-800 dark:text-[#A3E635] text-xs font-extrabold shrink-0 cursor-pointer"
+                >
+                  Disciplina Anual do Baba →
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -3161,29 +3230,192 @@ export function CampeonatoAtual({
             }
           : null;
 
+        const tituloDiaShare = activeDiaInfo
+          ? `Seleção do Dia — ${activeDiaInfo.tituloCompleto}`
+          : `Seleção da ${activeRodada}ª Rodada`;
+        const dataDiaShare = activeDiaInfo?.dataFormatada;
+        const goleiroObj = effectiveReveal?.goleiroId
+          ? assocMap.get(effectiveReveal.goleiroId) ?? null
+          : null;
+        const linhaSlotsShare = effectiveReveal
+          ? (effectiveReveal.linhaEscalacao && effectiveReveal.linhaEscalacao.length === 6
+              ? effectiveReveal.linhaEscalacao
+              : effectiveReveal.linhaIds.slice(0, 6).map((id, idx) => ({
+                  associadoId: id,
+                  zona: (idx < 2 ? 'ZAG' : idx < 4 ? 'MEI' : 'ATA') as 'ZAG' | 'MEI' | 'ATA',
+                }))
+            )
+              .map((item) => {
+                const assoc = assocMap.get(item.associadoId);
+                return assoc ? { associado: assoc, zona: item.zona } : null;
+              })
+              .filter(
+                (entry): entry is { associado: Associado; zona: 'ZAG' | 'MEI' | 'ATA' } =>
+                  Boolean(entry)
+              )
+          : [];
+        const melhorJogadorObj = effectiveReveal?.melhorJogadorId
+          ? assocMap.get(effectiveReveal.melhorJogadorId) ?? null
+          : null;
+        const melhorTeamObj = melhorJogadorObj?.timeId
+          ? teamMap.get(melhorJogadorObj.timeId)
+          : undefined;
+        const melhorStatsObj = melhorJogadorObj ? statsMap[melhorJogadorObj.id] : undefined;
+        const melhorVotosQtd = melhorJogadorObj
+          ? effectiveReveal?.melhorJogadorVotos ??
+            effectiveReveal?.votosPorJogador?.[melhorJogadorObj.id]
+          : undefined;
+
         return (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
-              {availableRounds.map((r) => {
-                const diaObj = diasDeVotacao.find((d) => d.rodadaRef === r);
-                const btnLabel = diaObj
-                  ? diaObj.tituloCompleto
-                  : `Rodada ${r}`;
-                return (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setRodadaSelecao(r)}
-                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                      activeRodada === r
-                        ? 'bg-[#A3E635] text-[#071716]'
-                        : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {btnLabel}
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {availableRounds.map((r) => {
+                  const diaObj = diasDeVotacao.find((d) => d.rodadaRef === r);
+                  const btnLabel = diaObj
+                    ? diaObj.tituloCompleto
+                    : `Rodada ${r}`;
+                  return (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setRodadaSelecao(r)}
+                      className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                        activeRodada === r
+                          ? 'bg-[#A3E635] text-[#071716]'
+                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {btnLabel}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <ShareMenuButton
+                  compact
+                  label="Compartilhar Time"
+                  disabledReason={
+                    !effectiveReveal?.revelada
+                      ? 'Disponível após encerrar e publicar a votação'
+                      : !goleiroObj || linhaSlotsShare.length !== 6
+                      ? 'Escalação completa ainda não definida'
+                      : undefined
+                  }
+                  onShareImage={() => {
+                    const texto = buildTextoTimeDaRodadaWhatsApp({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      melhorJogador: melhorJogadorObj,
+                      melhorVotos: melhorVotosQtd,
+                      goleiro: goleiroObj,
+                      linha: linhaSlotsShare,
+                      times,
+                    });
+                    return compartilharImagemTimeDaRodada({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      goleiro: goleiroObj,
+                      linha: linhaSlotsShare,
+                      melhorJogadorId: melhorJogadorObj?.id,
+                      votosPorJogador: effectiveReveal?.votosPorJogador,
+                      times,
+                      shareText: texto,
+                    });
+                  }}
+                  onShareText={() => {
+                    const texto = buildTextoTimeDaRodadaWhatsApp({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      melhorJogador: melhorJogadorObj,
+                      melhorVotos: melhorVotosQtd,
+                      goleiro: goleiroObj,
+                      linha: linhaSlotsShare,
+                      times,
+                    });
+                    return compartilharTextoWhatsApp(`${tituloDiaShare} — Baba da Chácara`, texto);
+                  }}
+                  onCopyText={() => {
+                    const texto = buildTextoTimeDaRodadaWhatsApp({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      melhorJogador: melhorJogadorObj,
+                      melhorVotos: melhorVotosQtd,
+                      goleiro: goleiroObj,
+                      linha: linhaSlotsShare,
+                      times,
+                    });
+                    return copiarTextoSeguro(texto);
+                  }}
+                />
+                <ShareMenuButton
+                  compact
+                  label="Compartilhar MVP"
+                  disabledReason={
+                    !effectiveReveal?.revelada || !melhorJogadorObj
+                      ? 'Disponível após encerrar e publicar o MVP'
+                      : undefined
+                  }
+                  onShareImage={() => {
+                    if (!melhorJogadorObj) {
+                      return Promise.resolve({ shared: false, downloaded: false });
+                    }
+                    const texto = buildTextoMvpWhatsApp({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      melhorJogador: melhorJogadorObj,
+                      time: melhorTeamObj,
+                      votos: melhorVotosQtd,
+                    });
+                    return compartilharImagemMvp({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      melhorJogador: melhorJogadorObj,
+                      time: melhorTeamObj,
+                      votos: melhorVotosQtd,
+                      gols: melhorStatsObj?.gols,
+                      assistencias: melhorStatsObj?.assistencias,
+                      shareText: texto,
+                    });
+                  }}
+                  onShareText={() => {
+                    if (!melhorJogadorObj) {
+                      return Promise.resolve({ shared: false, copied: false });
+                    }
+                    const texto = buildTextoMvpWhatsApp({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      melhorJogador: melhorJogadorObj,
+                      time: melhorTeamObj,
+                      votos: melhorVotosQtd,
+                    });
+                    return compartilharTextoWhatsApp(
+                      `Melhor Jogador — ${tituloDiaShare}`,
+                      texto
+                    );
+                  }}
+                  onCopyText={() => {
+                    if (!melhorJogadorObj) return Promise.resolve(false);
+                    const texto = buildTextoMvpWhatsApp({
+                      campeonato,
+                      tituloRodada: tituloDiaShare,
+                      dataLabel: dataDiaShare,
+                      melhorJogador: melhorJogadorObj,
+                      time: melhorTeamObj,
+                      votos: melhorVotosQtd,
+                    });
+                    return copiarTextoSeguro(texto);
+                  }}
+                />
+              </div>
             </div>
             <SelecaoRodadaSvg
               rodada={activeRodada}
@@ -3233,6 +3465,7 @@ export function CampeonatoAtual({
           onConnectDirecao={onConnectDirecao}
           onUpdateSelecaoPrazo={onUpdateSelecaoPrazo}
           onAnnulVotoCapitao={onAnnulVotoCapitao}
+          onMoveVotosRodada={onMoveVotosRodada}
           onToggleMostrarVotosIndividuais={onToggleMostrarVotosIndividuais}
           onRevealRodada={onRevealRodada}
           onHideRevealRodada={onHideRevealRodada}
@@ -3658,6 +3891,9 @@ export function CampeonatoAtual({
                     }
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white font-bold"
                   >
+                    {jogoFormModal.fase === 'final' && (
+                      <option value="">A definir (automático: 1º × 2º)</option>
+                    )}
                     {times.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.nomeTime}
@@ -3675,6 +3911,9 @@ export function CampeonatoAtual({
                     }
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white font-bold"
                   >
+                    {jogoFormModal.fase === 'final' && (
+                      <option value="">A definir (automático: 1º × 2º)</option>
+                    )}
                     {times.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.nomeTime}

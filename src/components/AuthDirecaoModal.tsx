@@ -120,12 +120,12 @@ export function AuthDirecaoModal({
     : isDefaultPasswordHash(targetUser?.senhaHash);
 
   const perfilLabel = !hasExplicitSession
-    ? 'Consulta Livre (sem login)'
+    ? 'Visitante (sem login)'
     : nivelAcesso === 'direcao'
     ? 'Diretoria / Súmula'
     : nivelAcesso === 'associado'
     ? 'Associado'
-    : 'Convidado';
+    : 'Visitante';
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -208,7 +208,7 @@ export function AuthDirecaoModal({
     }
   };
 
-  const handleCopyQuickLink = async (perfil: 'convidado' | 'associado' | 'diretoria') => {
+  const handleCopyQuickLink = async (perfil: 'visitante' | 'associado' | 'diretoria') => {
     const url = `${window.location.origin}/?perfil=${perfil}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -276,11 +276,11 @@ export function AuthDirecaoModal({
             </div>
             <p className="text-slate-500 dark:text-slate-400">
               {!hasExplicitSession
-                ? 'Você está em visualização pública livre (somente leitura). Resultados, classificação, rodadas, calendário e regras ficam abertos para consulta sem login.'
-                : nivelAcesso === 'convidado'
-                ? 'Acesso limitado às abas Campeonato e Calendário.'
+                ? 'Você está no perfil Visitante (somente leitura). Campeonato, Calendário e Atualizações ficam abertos sem login.'
+                : nivelAcesso === 'visitante'
+                ? 'Acesso limitado às abas Campeonato, Calendário e Atualizações.'
                 : nivelAcesso === 'associado'
-                ? 'Acesso às abas Início, Campeonato, Calendário, Financeiro (seus pagamentos) e Clube (somente leitura).'
+                ? 'Acesso identificado ao seu perfil, presença, votação, Clube e aos seus próprios pagamentos.'
                 : 'Acesso completo à súmula, placares, calendário anual, clube e pagamentos.'}
             </p>
             {!hasExplicitSession && onOpenLoginModal && (
@@ -368,7 +368,7 @@ export function AuthDirecaoModal({
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
-                    { id: 'convidado', label: 'Convidado' },
+                    { id: 'visitante', label: 'Visitante' },
                     { id: 'associado', label: 'Associado' },
                     { id: 'diretoria', label: 'Diretoria' },
                   ] as const

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRightLeft,
   Ban,
   Check,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   Eye,
   EyeOff,
   Link2,
+  Lock,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -37,6 +39,7 @@ import {
   VotoCapitaoRodada,
   ZonaCampo,
 } from '../types/club';
+import { getTodayIsoLocal } from '../utils/financeiroHelpers';
 import { ADMIN_NOME, getCapitaesObrigatoriosDosTimes } from '../utils/phoneAuth';
 import {
   calcularEstatisticasJogadores,
@@ -52,6 +55,7 @@ import {
   checkDirectVoteExistsOnServer,
   forceFetchVotosRodadaFromServer,
   getVotosRodadaCollectionPath,
+  MoveVotoResult,
   SubmitVoteFirestoreResult,
   subscribeVotosRodadaRealtime,
 } from '../services/firestoreSync';
@@ -94,6 +98,10 @@ interface VotacaoCapitaesTabProps {
     voto: VotoCapitaoRodada,
     motivo: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onMoveVotosRodada?: (
+    votos: VotoCapitaoRodada[],
+    targetRodada: number
+  ) => Promise<MoveVotoResult>;
   onToggleMostrarVotosIndividuais: (rodada: number, show: boolean) => void;
   onRevealRodada: (revelacao: RevelacaoRodada) => void;
   onHideRevealRodada: (rodada: number) => void;
@@ -101,6 +109,40 @@ interface VotacaoCapitaesTabProps {
   onOpenSelecaoOficial?: (rodada: number) => void;
   rodadaFixa?: number;
   guestInviteContext?: GuestVoteInviteContext | null;
+}
+
+export function getDiaSelectionKey(d: { rodadaRef: number; dataIso: string }): string {
+  return d.dataIso ? `iso:${d.dataIso}` : `ref:${d.rodadaRef}`;
+}
+
+export function selectDefaultDiaDeVotacao<
+  T extends { rodadaRef: number; dataIso: string; jogosDoDia: Jogo[] }
+>(dias: T[], todayIso: string): T | null {
+  if (dias.length === 0) return null;
+  const exactToday = dias.find((d) => d.dataIso && d.dataIso === todayIso);
+  if (exactToday) return exactToday;
+
+  const playedDays = dias.filter((d) =>
+    d.jogosDoDia.some((j) => j.status === 'finalizado' || j.status === 'em_andamento')
+  );
+  if (playedDays.length > 0) {
+    return playedDays.reduce((latest, curr) => {
+      if (curr.dataIso && latest.dataIso && curr.dataIso !== latest.dataIso) {
+        return curr.dataIso > latest.dataIso ? curr : latest;
+      }
+      return curr.rodadaRef > latest.rodadaRef ? curr : latest;
+    });
+  }
+  return dias[0];
+}
+
+export function isSelecaoCampeonatoAberta(
+  selecaoPrazos: Record<number, VotacaoPrazoConfig> | undefined,
+  nowMs = Date.now()
+): boolean {
+  const cfg = selecaoPrazos?.[RODADA_SELECAO_CAMPEONATO];
+  if (!cfg) return false;
+  return getStatusPrazoVotacao(cfg, nowMs).aberta;
 }
 
 type ZoneTarget = 'GOL' | 'ATA' | 'MEI' | 'ZAG';
@@ -174,6 +216,7 @@ export function VotacaoCapitaesTab({
   onConnectDirecao,
   onUpdateSelecaoPrazo,
   onAnnulVotoCapitao,
+  onMoveVotosRodada,
   onToggleMostrarVotosIndividuais,
   onRevealRodada,
   onHideRevealRodada,
@@ -182,6 +225,7 @@ export function VotacaoCapitaesTab({
   rodadaFixa,
   guestInviteContext = null,
 }: VotacaoCapitaesTabProps) {
+  const todayIso = useMemo(() => getTodayIsoLocal(), []);
   const diasDeVotacao = useMemo(() => {
     const byMatchDays = getDiasDeVotacao(jogos);
     const knownRefs = new Set(byMatchDays.map((d) => d.rodadaRef));
@@ -211,15 +255,14 @@ export function VotacaoCapitaesTab({
     return [...byMatchDays, ...extras];
   }, [jogos, selecaoPrazos, votosCapitaes, revelacoesRodada]);
 
-  const getDiaSelectionKey = (d: { rodadaRef: number; dataIso: string }) =>
-    d.dataIso ? `iso:${d.dataIso}` : `ref:${d.rodadaRef}`;
-
+  const hasManualDiaSelectionRef = useRef(false);
   const [selectedDiaKey, setSelectedDiaKey] = useState<string>(() => {
     if (guestInviteContext?.rodada) {
       const match = diasDeVotacao.find((d) => d.rodadaRef === guestInviteContext.rodada);
       if (match) return getDiaSelectionKey(match);
     }
-    return diasDeVotacao[0] ? getDiaSelectionKey(diasDeVotacao[0]) : 'ref:1';
+    const defDia = selectDefaultDiaDeVotacao(diasDeVotacao, todayIso);
+    return defDia ? getDiaSelectionKey(defDia) : 'ref:1';
   });
 
   const appliedInviteTokenRef = useRef<string | null>(null);
@@ -230,6 +273,7 @@ export function VotacaoCapitaesTab({
         appliedInviteTokenRef.current = guestInviteContext.token;
         const match = diasDeVotacao.find((d) => d.rodadaRef === guestInviteContext.rodada);
         if (match) {
+          hasManualDiaSelectionRef.current = true;
           setSelectedDiaKey(getDiaSelectionKey(match));
           return;
         }
@@ -237,13 +281,20 @@ export function VotacaoCapitaesTab({
     }
     if (diasDeVotacao.length === 0) return;
     const stillExists = diasDeVotacao.some((d) => getDiaSelectionKey(d) === selectedDiaKey);
-    if (!stillExists) {
-      setSelectedDiaKey(getDiaSelectionKey(diasDeVotacao[0]));
+    if (!hasManualDiaSelectionRef.current || !stillExists) {
+      const defDia = selectDefaultDiaDeVotacao(diasDeVotacao, todayIso);
+      if (defDia) {
+        const nextKey = getDiaSelectionKey(defDia);
+        if (nextKey !== selectedDiaKey) {
+          setSelectedDiaKey(nextKey);
+        }
+      }
     }
   }, [
     diasDeVotacao,
     selectedDiaKey,
     rodadaFixa,
+    todayIso,
     guestInviteContext?.token,
     guestInviteContext?.rodada,
   ]);
@@ -347,7 +398,7 @@ export function VotacaoCapitaesTab({
 
   // Modo de voto direto no app: Capitão/Presidente OU Convidado
   const [voterRoleMode, setVoterRoleMode] = useState<'capitao' | 'convidado'>(() =>
-    hasValidInvite || nivelAcesso === 'convidado' ? 'convidado' : 'capitao'
+    hasValidInvite || nivelAcesso === 'visitante' ? 'convidado' : 'capitao'
   );
   const [selectedCaptainEleitorId, setSelectedCaptainEleitorId] = useState<string>(() => {
     if (loggedAssociado) {
@@ -401,11 +452,22 @@ export function VotacaoCapitaesTab({
   const [showYuriBallot, setShowYuriBallot] = useState(false);
 
   // Estado dos prazos e revelação
-  const prazoRodada: VotacaoPrazoConfig = selecaoPrazos[activeRodada] || {
-    encerraEm: null,
-    encerrada: false,
-  };
-  const statusPrazo = getStatusPrazoVotacao(prazoRodada, nowMs);
+  const round50Configured = Boolean(selecaoPrazos?.[RODADA_SELECAO_CAMPEONATO]);
+  const prazoRodada: VotacaoPrazoConfig =
+    isSelecaoCampeonato && !round50Configured
+      ? { encerraEm: null, encerrada: true }
+      : selecaoPrazos?.[activeRodada] || {
+          encerraEm: null,
+          encerrada: false,
+        };
+  const statusPrazo =
+    isSelecaoCampeonato && !round50Configured
+      ? {
+          aberta: false,
+          expirada: false,
+          texto: 'Votação ainda não aberta pelo Presidente',
+        }
+      : getStatusPrazoVotacao(prazoRodada, nowMs);
 
   // Escuta direta em tempo real no Firestore para a rodada ativa: votacoes_rodada/{rodadaId}/votos
   const activeRodadaId = buildRodadaDocId(activeRodada);
@@ -605,6 +667,29 @@ export function VotacaoCapitaesTab({
     Array<{ id: string; nome: string; rodada: number; url: string; whatsappText: string }>
   >([]);
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
+
+  // Mover votos da Seleção do Campeonato (Rodada 50) para outra rodada diária (Yuri)
+  const [moveSelectedIds, setMoveSelectedIds] = useState<string[]>([]);
+  const [moveTargetRodada, setMoveTargetRodada] = useState<number>(() => {
+    const defDia = selectDefaultDiaDeVotacao(diasDeVotacao, todayIso);
+    return defDia?.rodadaRef ?? diasDeVotacao[0]?.rodadaRef ?? 1;
+  });
+  const [movingVotes, setMovingVotes] = useState(false);
+  const [moveFeedback, setMoveFeedback] = useState<{
+    ok: boolean;
+    message: string;
+    skippedReasons?: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (
+      diasDeVotacao.length > 0 &&
+      !diasDeVotacao.some((d) => d.rodadaRef === moveTargetRodada)
+    ) {
+      const defDia = selectDefaultDiaDeVotacao(diasDeVotacao, todayIso);
+      setMoveTargetRodada(defDia?.rodadaRef ?? diasDeVotacao[0].rodadaRef);
+    }
+  }, [diasDeVotacao, moveTargetRodada, todayIso]);
 
   // Limpa rascunho ao trocar de rodada ou eleitor
   useEffect(() => {
@@ -979,10 +1064,60 @@ export function VotacaoCapitaesTab({
     }
   };
 
-  const canSeeBallotSection = !isYuri || showYuriBallot;
+  const canSeeBallotSection =
+    isSelecaoCampeonato && !round50Configured && !isYuri
+      ? false
+      : !isYuri || showYuriBallot;
   const mostrarVotosPublicos = Boolean(
     revelacaoAtiva?.revelada && mostrarVotosIndividuaisPorRodada[activeRodada]
   );
+
+  const dailyContextBadge = activeDia
+    ? `Melhor da Rodada · ${activeDia.ordinalLabel} (${activeDia.dataFormatada.slice(0, 5)})`
+    : `Melhor da Rodada · ${activeRodada}ª Rodada`;
+
+  const handleConfirmMoveVotes = async () => {
+    if (!onMoveVotosRodada || movingVotes || moveSelectedIds.length === 0) return;
+    const selected = roundVotes.filter((v) => moveSelectedIds.includes(v.id));
+    if (selected.length === 0) return;
+    setMovingVotes(true);
+    setMoveFeedback(null);
+    try {
+      const res = await onMoveVotosRodada(selected, moveTargetRodada);
+      if (!res.ok) {
+        setMoveFeedback({
+          ok: false,
+          message: res.error || 'Falha ao mover votos selecionados.',
+        });
+        return;
+      }
+      const movedIds = new Set(selected.map((s) => s.id));
+      setMoveSelectedIds((prev) => prev.filter((id) => !movedIds.has(id)));
+      setServerExistingVotes((prev) => {
+        const next = { ...prev };
+        for (const v of selected) {
+          delete next[v.id];
+          const direct = buildDirectVoteDocId(
+            v.rodada,
+            v.eleitorId || v.capitaoAssociadoId
+          );
+          delete next[direct];
+        }
+        return next;
+      });
+      const targetDia = diasDeVotacao.find((d) => d.rodadaRef === moveTargetRodada);
+      const targetLabel = targetDia?.tituloCompleto || `${moveTargetRodada}ª Rodada`;
+      setMoveFeedback({
+        ok: true,
+        message: `${res.movedVotes.length} voto(s) movido(s) para ${targetLabel}.${
+          res.skipped.length > 0 ? ` ${res.skipped.length} ignorado(s) por já existir voto no destino.` : ''
+        }`,
+        skippedReasons: res.skipped.map((s) => s.motivo),
+      });
+    } finally {
+      setMovingVotes(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -990,13 +1125,18 @@ export function VotacaoCapitaesTab({
       <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Star className="w-5 h-5 text-amber-500 fill-amber-400 shrink-0" />
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
                 {isSelecaoCampeonato
                   ? 'Seleção do Campeonato'
-                  : roundContextLabel}
+                  : dailyContextBadge}
               </h2>
+              {!isSelecaoCampeonato && (
+                <span className="px-2.5 py-0.5 rounded-full bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635] text-[11px] font-extrabold">
+                  Votação do dia
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
               {isSelecaoCampeonato
@@ -1057,7 +1197,10 @@ export function VotacaoCapitaesTab({
                     key={diaKey}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setSelectedDiaKey(diaKey)}
+                    onClick={() => {
+                      hasManualDiaSelectionRef.current = true;
+                      setSelectedDiaKey(diaKey);
+                    }}
                     className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer text-left ${
                       active
                         ? 'bg-[#A3E635] text-[#071716]'
@@ -1104,6 +1247,32 @@ export function VotacaoCapitaesTab({
           voteCount={roundVotes.length}
           onChangePrazo={(next) => onUpdateSelecaoPrazo(activeRodada, next)}
         />
+
+        {isYuri && isSelecaoCampeonato && !round50Configured && (
+          <div className="rounded-xl border border-[#A3E635]/40 bg-[#A3E635]/10 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-700 dark:text-slate-200">
+              <p className="font-extrabold text-slate-900 dark:text-white">
+                Seleção do Campeonato fechada por padrão
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Para evitar votos acidentais antes da final, os eleitores não veem a cédula até você liberar.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateSelecaoPrazo(RODADA_SELECAO_CAMPEONATO, {
+                  encerraEm: null,
+                  encerrada: false,
+                })
+              }
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Abrir votação da Seleção do Campeonato</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Resultado oficial publicado (visível para todos quando revelado) */}
@@ -1695,17 +1864,193 @@ export function VotacaoCapitaesTab({
               </div>
             )}
           </div>
+
+          {/* Ferramenta da Presidência: Mover votos da Seleção do Campeonato (Rodada 50) para a rodada correta */}
+          {isSelecaoCampeonato && onMoveVotosRodada && (
+            <div className="pt-3 border-t border-slate-200 dark:border-emerald-900/50 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ArrowRightLeft className="w-4 h-4 text-violet-500 shrink-0" />
+                  <div>
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-white">
+                      Mover votos para outra rodada
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Transfere votos gravados por engano na Seleção do Campeonato (Rodada 50) para o dia correto sem sobrescrever votos já existentes.
+                    </p>
+                  </div>
+                </div>
+                {roundVotes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMoveSelectedIds((prev) =>
+                        prev.length === roundVotes.length ? [] : roundVotes.map((v) => v.id)
+                      )
+                    }
+                    className="min-h-[34px] px-3 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {moveSelectedIds.length === roundVotes.length
+                      ? 'Desmarcar todos'
+                      : `Selecionar todos (${roundVotes.length})`}
+                  </button>
+                )}
+              </div>
+
+              {roundVotes.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#071716]/60 rounded-xl p-3 border border-dashed border-slate-200 dark:border-emerald-900/50">
+                  Nenhum voto registrado na Rodada 50 para mover.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {roundVotes.map((v) => {
+                      const checked = moveSelectedIds.includes(v.id);
+                      const melhor = associadoMap.get(v.melhorJogadorId);
+                      const hasTargetCollision = votosCapitaes.some(
+                        (other) =>
+                          other.rodada === moveTargetRodada &&
+                          (other.eleitorId === v.eleitorId ||
+                            (v.eleitorTipo !== 'convidado' &&
+                              other.eleitorTipo !== 'convidado' &&
+                              other.capitaoAssociadoId === v.capitaoAssociadoId))
+                      );
+                      return (
+                        <label
+                          key={`move-${v.id}`}
+                          className={`rounded-xl border p-2.5 flex items-start gap-2.5 cursor-pointer text-xs ${
+                            checked
+                              ? 'bg-violet-500/10 border-violet-500/60'
+                              : 'bg-slate-50 dark:bg-[#071716]/70 border-slate-200 dark:border-emerald-900/50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const isChecked = e.target.checked;
+                              setMoveSelectedIds((prev) =>
+                                isChecked
+                                  ? [...prev, v.id]
+                                  : prev.filter((id) => id !== v.id)
+                              );
+                            }}
+                            className="mt-0.5 rounded border-slate-300 text-violet-600 focus:ring-violet-500"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-1">
+                              <span className="font-extrabold text-slate-900 dark:text-white truncate">
+                                {v.eleitorNome || 'Eleitor'}{' '}
+                                <span className="font-normal text-slate-500 dark:text-slate-400">
+                                  ({v.eleitorTipo === 'convidado' ? 'Convidado' : v.eleitorTipo === 'presidente' ? 'Presidente' : 'Capitão'})
+                                </span>
+                              </span>
+                              {hasTargetCollision && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-300 text-[10px] font-bold">
+                                  Já votou na {moveTargetRodada}ª
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-amber-600 dark:text-amber-300 truncate">
+                              ★ {melhor ? melhor.apelido || melhor.nome : '—'}
+                              {v.enviadoEm ? (
+                                <span className="text-slate-400 font-mono ml-1.5">
+                                  · {formatDateTimePt(v.enviadoEm)}
+                                </span>
+                              ) : null}
+                            </p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="flex items-center gap-2 flex-1">
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        Mover para:
+                      </span>
+                      <select
+                        value={moveTargetRodada}
+                        onChange={(e) => setMoveTargetRodada(Number(e.target.value))}
+                        className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-bold text-slate-900 dark:text-white"
+                      >
+                        {diasDeVotacao.map((d) => (
+                          <option key={d.rodadaRef} value={d.rodadaRef}>
+                            {d.tituloCompleto} (Rodada {d.rodadaRef})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={movingVotes || moveSelectedIds.length === 0}
+                      onClick={() => void handleConfirmMoveVotes()}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      <span>
+                        {movingVotes
+                          ? 'Movendo votos...'
+                          : `Mover ${moveSelectedIds.length} voto(s)`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {moveFeedback && (
+                <div
+                  className={`rounded-xl border p-3 text-xs space-y-1 ${
+                    moveFeedback.ok
+                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-red-500/10 border-red-500/40 text-red-700 dark:text-red-300'
+                  }`}
+                >
+                  <p className="font-bold">{moveFeedback.message}</p>
+                  {moveFeedback.skippedReasons && moveFeedback.skippedReasons.length > 0 && (
+                    <ul className="list-disc pl-4 text-[11px] space-y-0.5">
+                      {moveFeedback.skippedReasons.map((reason, idx) => (
+                        <li key={idx}>{reason}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Aviso de Seleção do Campeonato ainda fechada para não-Yuri */}
+      {isSelecaoCampeonato && !isYuri && !round50Configured && (
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 text-center space-y-1.5">
+          <Lock className="w-6 h-6 text-amber-500 mx-auto" />
+          <p className="text-sm font-extrabold text-slate-900 dark:text-white">
+            A votação da Seleção do Campeonato ainda não foi aberta pelo Presidente
+          </p>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            Para votar no Melhor da Rodada do dia, acesse a aba &quot;Votação por Dia&quot;.
+          </p>
         </div>
       )}
 
       {/* CÉDULA DIRETA NO APP (Capitão / Presidente OU Convidado) */}
       {canSeeBallotSection && (
         <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-5">
+          {isSelecaoCampeonato && (
+            <div className="rounded-xl border border-violet-500/50 bg-violet-600/15 px-3.5 py-2.5 flex items-center gap-2 text-xs font-extrabold text-violet-800 dark:text-violet-200">
+              <AlertTriangle className="w-4 h-4 text-violet-500 shrink-0" />
+              <span>SELEÇÃO DO CAMPEONATO · não vale para o Melhor da Rodada do dia</span>
+            </div>
+          )}
+
           {/* Escolha simples do perfil de voto */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200 dark:border-emerald-900/50">
             <div>
               <h3 className="font-display text-base font-extrabold text-slate-900 dark:text-white">
-                Registrar seu voto · {roundContextLabel}
+                Registrar seu voto ·{' '}
+                {isSelecaoCampeonato ? 'Seleção do Campeonato' : dailyContextBadge}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {hasValidInvite && guestInviteContext
@@ -2264,6 +2609,19 @@ export function VotacaoCapitaesTab({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-extrabold ${
+                isSelecaoCampeonato
+                  ? 'bg-violet-500/15 border-violet-500/50 text-violet-800 dark:text-violet-200'
+                  : 'bg-[#A3E635]/15 border-[#A3E635]/60 text-slate-900 dark:text-[#A3E635]'
+              }`}
+            >
+              Você está votando em:{' '}
+              {isSelecaoCampeonato
+                ? 'Seleção do Campeonato (não conta para o Melhor da Rodada do dia)'
+                : dailyContextBadge}
             </div>
 
             <div className="rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 p-3.5 text-xs space-y-1.5 text-slate-700 dark:text-slate-200">

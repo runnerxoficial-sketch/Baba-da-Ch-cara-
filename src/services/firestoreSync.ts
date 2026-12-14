@@ -25,6 +25,7 @@ import {
 import {
   RODADA_1_SEED_VERSION,
   RODADA_2_SYNC_VERSION,
+  RODADA_3_FINAL_SYNC_VERSION,
 } from '../data/initialData';
 import {
   Associado,
@@ -61,6 +62,7 @@ import {
 import {
   hasMinimumRosterIntegrity,
   normalizarIdsDeTimes,
+  reconciliarRodada3EFinal,
 } from '../utils/rosterRepair';
 import {
   calcularClassificacaoComImportada,
@@ -404,6 +406,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
     ausenciasDia: state.ausenciasDia || {},
     rodada1SeedVersion: state.rodada1SeedVersion ?? RODADA_1_SEED_VERSION,
     rodada2SyncVersion: state.rodada2SyncVersion ?? RODADA_2_SYNC_VERSION,
+    rodada3FinalSyncVersion: state.rodada3FinalSyncVersion ?? RODADA_3_FINAL_SYNC_VERSION,
     })
   );
 }
@@ -666,6 +669,12 @@ function mergePublicPayloads(
   const preferLocalR2Seed = lR2Ver > sR2Ver;
   const preferServerR2Seed = sR2Ver > lR2Ver;
 
+  const sR3Ver = typeof s.rodada3FinalSyncVersion === 'number' ? s.rodada3FinalSyncVersion : 0;
+  const lR3Ver = typeof l.rodada3FinalSyncVersion === 'number' ? l.rodada3FinalSyncVersion : 0;
+  const targetR3Ver = Math.max(sR3Ver, lR3Ver);
+  const preferLocalR3Seed = lR3Ver > sR3Ver;
+  const preferServerR3Seed = sR3Ver > lR3Ver;
+
   const r1Ids = new Set([
     'jogo-01',
     'jogo-02',
@@ -702,6 +711,7 @@ function mergePublicPayloads(
       continue;
     }
     const swapped =
+      Boolean(lj.timeMandanteId && lj.timeVisitanteId) &&
       lj.timeMandanteId === existing.timeVisitanteId &&
       lj.timeVisitanteId === existing.timeMandanteId;
     if (lj.id !== existing.id || swapped) {
@@ -769,6 +779,34 @@ function mergePublicPayloads(
         : localIsNewer && lHasScore
         ? lj.status
         : existing.status;
+    if (existing.fase === 'final' || lj.fase === 'final') {
+      const winnerIsLocal =
+        Boolean(lj.finalDefinidaManualmente) && !existing.finalDefinidaManualmente
+          ? true
+          : Boolean(existing.finalDefinidaManualmente) && !lj.finalDefinidaManualmente
+          ? false
+          : preferLocalR3Seed
+          ? true
+          : preferServerR3Seed
+          ? false
+          : localIsNewer;
+      const chosen = winnerIsLocal ? lj : existing;
+      const fallback = winnerIsLocal ? existing : lj;
+      jogosByKey.set(key, {
+        ...fallback,
+        ...chosen,
+        id: existing.id === 'jogo-21' || lj.id === 'jogo-21' ? 'jogo-21' : chosen.id,
+        finalDefinidaManualmente: Boolean(
+          chosen.finalDefinidaManualmente ?? fallback.finalDefinidaManualmente
+        ),
+        manualExtra: Boolean(existing.manualExtra || lj.manualExtra),
+        placarMandante: preferLocalScore ? lPm : existing.placarMandante,
+        placarVisitante: preferLocalScore ? lPv : existing.placarVisitante,
+        status: finalStatus,
+      });
+      continue;
+    }
+
     jogosByKey.set(key, {
       ...existing,
       ...(localIsNewer
@@ -1031,6 +1069,7 @@ function mergePublicPayloads(
       classificacaoImportada: classificacaoImportada ?? null,
       rodada1SeedVersion: targetSeedVer,
       rodada2SyncVersion: targetR2Ver,
+      rodada3FinalSyncVersion: targetR3Ver,
       ausenciasDia: {
         ...(localIsNewer ? s.ausenciasDia || {} : l.ausenciasDia || {}),
         ...(localIsNewer ? l.ausenciasDia || {} : s.ausenciasDia || {}),
@@ -1049,7 +1088,8 @@ export async function pushPublicStateConfirmedToFirestore(
 ): Promise<PublicPublishResult> {
   const user = auth.currentUser;
   const normalizedState = normalizarIdsDeTimes(state).nextState;
-  const cleanedState = limparJogosDuplicadosState(normalizedState).nextState;
+  const dedupedState = limparJogosDuplicadosState(normalizedState).nextState;
+  const cleanedState = reconciliarRodada3EFinal(dedupedState).nextState;
 
   if (!options?.bypassRosterGuard) {
     const integrity = hasMinimumRosterIntegrity(cleanedState);
@@ -2030,6 +2070,302 @@ export async function annulVotoSelecaoByDirector(params: {
       error: err instanceof Error ? err.message : 'Falha ao anular o voto no Firestore.',
     };
   }
+}
+
+export interface MoveVotoSkippedItem {
+  voto: VotoCapitaoRodada;
+  motivo: string;
+}
+
+export interface MoveVotoResult {
+  ok: boolean;
+  movedVotes: VotoCapitaoRodada[];
+  skipped: MoveVotoSkippedItem[];
+  auditRegistros: VotoAnulacaoRegistro[];
+  error?: string;
+}
+
+export function buildMovedVoteRecord(
+  voto: VotoCapitaoRodada,
+  targetRodada: number
+):
+  | {
+      ok: true;
+      rodadaId: string;
+      votoId: string;
+      votoObj: VotoCapitaoRodada;
+      firestoreBody: Record<string, unknown>;
+    }
+  | { ok: false; error: string } {
+  const safeRodada = Math.trunc(Number(targetRodada));
+  if (!Number.isInteger(safeRodada) || safeRodada < 1 || safeRodada >= 50) {
+    return { ok: false, error: 'Rodada de destino inválida (use 1 a 49).' };
+  }
+
+  const rawEleitorId = (voto.eleitorId || voto.capitaoAssociadoId || voto.id || '').trim();
+  const safeEleitorId = rawEleitorId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+  const safeCapitaoId = (voto.capitaoAssociadoId || safeEleitorId || 'eleitor')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 96);
+
+  if (!safeEleitorId || !safeCapitaoId || !voto.melhorJogadorId) {
+    return { ok: false, error: 'Dados incompletos no voto selecionado.' };
+  }
+
+  const rawTipo = String(voto.eleitorTipo || 'capitao');
+  const eleitorTipo: 'capitao' | 'presidente' | 'convidado' =
+    rawTipo === 'presidente' || rawTipo === 'convidado' ? rawTipo : 'capitao';
+  const isGuest = eleitorTipo === 'convidado';
+  const rodadaId = buildRodadaDocId(safeRodada);
+  const votoId = buildDirectVoteDocId(safeRodada, safeEleitorId);
+  const enviadoEm = (voto.enviadoEm || new Date().toISOString()).slice(0, 64);
+
+  if (!isGuest) {
+    const gol = (voto.goleiroId || '').trim();
+    const linha = Array.from(new Set((voto.linhaIds || []).filter(Boolean)));
+    if (!gol || linha.length !== 6 || linha.includes(gol)) {
+      return {
+        ok: false,
+        error: `Voto de ${voto.eleitorNome || safeEleitorId} não possui 1 GOL + 6 Linha válidos.`,
+      };
+    }
+    if (voto.melhorJogadorId !== gol && !linha.includes(voto.melhorJogadorId)) {
+      return {
+        ok: false,
+        error: `Melhor jogador de ${voto.eleitorNome || safeEleitorId} não pertence aos 7 escalados.`,
+      };
+    }
+  }
+
+  const firestoreBody: Record<string, unknown> = {
+    id: votoId,
+    rodadaId,
+    rodada: safeRodada,
+    eleitorId: safeEleitorId,
+    eleitorNome: (voto.eleitorNome || 'Eleitor').trim().slice(0, 120),
+    eleitorTipo,
+    capitaoAssociadoId: safeCapitaoId,
+    timeId: voto.timeId || '',
+    melhorJogadorId: voto.melhorJogadorId,
+    enviadoEm,
+  };
+
+  if (!isGuest) {
+    const uniqueLinha = Array.from(new Set((voto.linhaIds || []).filter(Boolean)));
+    firestoreBody.goleiroId = voto.goleiroId;
+    firestoreBody.linhaIds = uniqueLinha;
+    if (Array.isArray(voto.linhaEscalacao)) {
+      firestoreBody.linhaEscalacao = voto.linhaEscalacao.slice(0, 6);
+    }
+  }
+
+  const votoObj: VotoCapitaoRodada = {
+    id: votoId,
+    rodada: safeRodada,
+    eleitorId: safeEleitorId,
+    eleitorNome: String(firestoreBody.eleitorNome),
+    eleitorTipo,
+    capitaoAssociadoId: safeCapitaoId,
+    timeId: voto.timeId || '',
+    melhorJogadorId: voto.melhorJogadorId,
+    enviadoEm,
+    ...(isGuest
+      ? {}
+      : {
+          goleiroId: voto.goleiroId,
+          linhaIds: Array.from(new Set((voto.linhaIds || []).filter(Boolean))),
+          ...(Array.isArray(voto.linhaEscalacao)
+            ? { linhaEscalacao: voto.linhaEscalacao.slice(0, 6) }
+            : {}),
+        }),
+  };
+
+  return { ok: true, rodadaId, votoId, votoObj, firestoreBody };
+}
+
+export async function moveVotosRodadaByDirector(params: {
+  votos: VotoCapitaoRodada[];
+  targetRodada: number;
+  movidoPorNome: string;
+  movidoPorUid?: string;
+}): Promise<MoveVotoResult> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      movedVotes: [],
+      skipped: [],
+      auditRegistros: [],
+      error: 'Conecte-se à internet para mover votos no Firestore.',
+    };
+  }
+  const targetRodada = Math.trunc(Number(params.targetRodada));
+  if (!Number.isInteger(targetRodada) || targetRodada < 1 || targetRodada >= 50) {
+    return {
+      ok: false,
+      movedVotes: [],
+      skipped: [],
+      auditRegistros: [],
+      error: 'Escolha uma rodada de destino válida (1 a 49).',
+    };
+  }
+  if (!params.votos || params.votos.length === 0) {
+    return {
+      ok: false,
+      movedVotes: [],
+      skipped: [],
+      auditRegistros: [],
+      error: 'Nenhum voto selecionado para mover.',
+    };
+  }
+
+  const targetRodadaId = buildRodadaDocId(targetRodada);
+  const existingDocIds = new Set<string>();
+  const existingEleitorIds = new Set<string>();
+  const existingCapIds = new Set<string>();
+
+  try {
+    const existingSnap = await getDocsFromServer(
+      collection(db, 'votacoes_rodada', targetRodadaId, 'votos')
+    );
+    for (const d of existingSnap.docs) {
+      if (d.id.startsWith('diag_')) continue;
+      existingDocIds.add(d.id);
+      const parsed = parseVotoSelecaoDoc(d.data() as Record<string, unknown>, d.id);
+      if (parsed.eleitorId) existingEleitorIds.add(parsed.eleitorId);
+      if (parsed.eleitorTipo !== 'convidado' && parsed.capitaoAssociadoId) {
+        existingCapIds.add(parsed.capitaoAssociadoId);
+      }
+    }
+  } catch {
+    // Segue com checagem individual via checkDirectVoteExistsOnServer
+  }
+
+  try {
+    await setDoc(doc(db, 'votacoes_rodada', targetRodadaId), {
+      rodadaId: targetRodadaId,
+      rodada: targetRodada,
+      atualizadoEm: new Date().toISOString(),
+    });
+  } catch {
+    // Container opcional para subcoleção
+  }
+
+  const movedVotes: VotoCapitaoRodada[] = [];
+  const skipped: MoveVotoSkippedItem[] = [];
+  const auditRegistros: VotoAnulacaoRegistro[] = [];
+
+  for (const voto of params.votos) {
+    if (voto.rodada === targetRodada) {
+      skipped.push({
+        voto,
+        motivo: `${voto.eleitorNome || 'Eleitor'} já está na ${targetRodada}ª Rodada.`,
+      });
+      continue;
+    }
+
+    const built = buildMovedVoteRecord(voto, targetRodada);
+    if (!built.ok) {
+      skipped.push({ voto, motivo: built.error });
+      continue;
+    }
+
+    const isCapCollision =
+      built.votoObj.eleitorTipo !== 'convidado' &&
+      existingCapIds.has(built.votoObj.capitaoAssociadoId);
+    let collision =
+      existingDocIds.has(built.votoId) ||
+      existingEleitorIds.has(built.votoObj.eleitorId || '') ||
+      isCapCollision;
+
+    if (!collision) {
+      const serverExisting = await checkDirectVoteExistsOnServer(targetRodada, built.votoId);
+      if (serverExisting) collision = true;
+    }
+
+    if (collision) {
+      skipped.push({
+        voto,
+        motivo: `${voto.eleitorNome || 'Eleitor'} já possui voto registrado na ${targetRodada}ª Rodada.`,
+      });
+      continue;
+    }
+
+    try {
+      const destRef = doc(db, 'votacoes_rodada', built.rodadaId, 'votos', built.votoId);
+      await setDoc(destRef, built.firestoreBody);
+      await waitForPendingWrites(db);
+      const confirmSnap = await getDocFromServer(destRef);
+      if (!confirmSnap.exists()) {
+        skipped.push({
+          voto,
+          motivo: `Servidor não confirmou gravação de ${voto.eleitorNome || 'Eleitor'} no destino.`,
+        });
+        continue;
+      }
+
+      const sourceRodadaId = buildRodadaDocId(voto.rodada);
+      const sourceDirectId = buildDirectVoteDocId(
+        voto.rodada,
+        voto.eleitorId || voto.capitaoAssociadoId
+      );
+      const sourceDeleteIds = Array.from(
+        new Set([voto.id, sourceDirectId].filter((id) => typeof id === 'string' && id.trim().length > 0))
+      );
+      for (const sid of sourceDeleteIds) {
+        try {
+          await deleteDoc(doc(db, 'votacoes_rodada', sourceRodadaId, 'votos', sid));
+        } catch {
+          // Segue
+        }
+        try {
+          await deleteDoc(doc(db, 'votos_selecao', sid));
+        } catch {
+          // Legado opcional
+        }
+      }
+      await waitForPendingWrites(db);
+
+      existingDocIds.add(built.votoId);
+      if (built.votoObj.eleitorId) existingEleitorIds.add(built.votoObj.eleitorId);
+      if (built.votoObj.eleitorTipo !== 'convidado' && built.votoObj.capitaoAssociadoId) {
+        existingCapIds.add(built.votoObj.capitaoAssociadoId);
+      }
+
+      movedVotes.push(built.votoObj);
+      auditRegistros.push({
+        id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        rodada: voto.rodada,
+        eleitorId: built.votoObj.eleitorId || built.votoObj.capitaoAssociadoId,
+        eleitorNome: built.votoObj.eleitorNome || 'Eleitor',
+        eleitorTipo: built.votoObj.eleitorTipo || 'capitao',
+        token: `${voto.id || sourceDirectId} -> ${built.votoId}`,
+        motivo: `Movido da Seleção do Campeonato (Rodada ${voto.rodada}) para ${targetRodada}ª Rodada`,
+        anuladoPorNome: params.movidoPorNome.slice(0, 120),
+        ...(params.movidoPorUid ? { anuladoPorUid: params.movidoPorUid } : {}),
+        anuladoEm: new Date().toISOString(),
+      });
+    } catch (err) {
+      skipped.push({
+        voto,
+        motivo: err instanceof Error ? err.message : 'Erro ao gravar voto na rodada de destino.',
+      });
+    }
+  }
+
+  if (auditRegistros.length > 0) {
+    await saveVotacaoPrivadaTransaction((curr) => ({
+      ...curr,
+      anulacoesVoto: [...auditRegistros, ...curr.anulacoesVoto].slice(0, 200),
+    }));
+  }
+
+  return {
+    ok: true,
+    movedVotes,
+    skipped,
+    auditRegistros,
+  };
 }
 
 export async function cleanExposedTokensFromPublicDoc(state: ClubStoreState): Promise<boolean> {
