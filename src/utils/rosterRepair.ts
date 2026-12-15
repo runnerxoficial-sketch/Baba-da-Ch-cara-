@@ -669,6 +669,10 @@ export function normalizarIdsDeTimes(state: ClubStoreState): TeamIdNormalization
       definido: primary.definido ?? seed?.definido ?? true,
       corPrimaria: primary.corPrimaria || seed?.corPrimaria || '#1E3A8A',
       corSecundaria: primary.corSecundaria || seed?.corSecundaria || '#FFFFFF',
+      escudoUrl:
+        sortedGroup.find((g) => g.escudoUrl)?.escudoUrl ||
+        primary.escudoUrl ||
+        seed?.escudoUrl,
       capitaoAssociadoId:
         sortedGroup.find((g) => g.capitaoAssociadoId)?.capitaoAssociadoId ||
         seed?.capitaoAssociadoId,

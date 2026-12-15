@@ -30,6 +30,7 @@ import {
   ordenarJogos,
   VAGAS_CLASSIFICACAO,
 } from '../utils/tournamentEngine';
+import { TeamEscudo } from './TeamEscudo';
 
 interface ModoTelaoModalProps {
   open: boolean;
@@ -383,10 +384,7 @@ export function ModoTelaoModal({
 
               <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4 sm:gap-10 py-4">
                 <div className="flex flex-col items-center sm:items-end text-center sm:text-right gap-2 min-w-0">
-                  <span
-                    className="w-8 h-8 sm:w-10 sm:h-10 rounded-full border-2 border-white/40"
-                    style={{ backgroundColor: featuredMandante?.corPrimaria || '#A3E635' }}
-                  />
+                  <TeamEscudo team={featuredMandante} teamId={featuredJogo.timeMandanteId} size="xl" />
                   <h2 className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold leading-tight truncate max-w-full">
                     {featuredMandante?.nomeTime ||
                       `Time não encontrado (${featuredJogo.timeMandanteId})`}
@@ -421,10 +419,7 @@ export function ModoTelaoModal({
                 </div>
 
                 <div className="flex flex-col items-center sm:items-start text-center sm:text-left gap-2 min-w-0">
-                  <span
-                    className="w-8 h-8 sm:w-10 sm:h-10 rounded-full border-2 border-white/40"
-                    style={{ backgroundColor: featuredVisitante?.corPrimaria || '#38BDF8' }}
-                  />
+                  <TeamEscudo team={featuredVisitante} teamId={featuredJogo.timeVisitanteId} size="xl" />
                   <h2 className="font-display text-2xl sm:text-4xl lg:text-5xl font-extrabold leading-tight truncate max-w-full">
                     {featuredVisitante?.nomeTime ||
                       `Time não encontrado (${featuredJogo.timeVisitanteId})`}
@@ -506,10 +501,7 @@ export function ModoTelaoModal({
                         {idx + 1}º
                       </span>
                       <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          className="w-4 h-4 rounded-full shrink-0"
-                          style={{ backgroundColor: row.time.corPrimaria }}
-                        />
+                        <TeamEscudo team={row.time} size="md" />
                         <span className="font-display text-lg sm:text-2xl font-extrabold truncate">
                           {row.time.nomeTime}
                         </span>
@@ -576,15 +568,21 @@ export function ModoTelaoModal({
                         <span>{j.horario || j.rotuloData}</span>
                       </div>
                       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-                        <span className="font-display text-base sm:text-lg font-bold text-right truncate">
-                          {m?.nomeTime || `Time não encontrado (${j.timeMandanteId})`}
-                        </span>
+                        <div className="flex items-center justify-end gap-2 min-w-0">
+                          <span className="font-display text-base sm:text-lg font-bold text-right truncate">
+                            {m?.nomeTime || `Time não encontrado (${j.timeMandanteId})`}
+                          </span>
+                          <TeamEscudo team={m} teamId={j.timeMandanteId} size="sm" />
+                        </div>
                         <span className="px-3 py-1 rounded-xl bg-[#112E2B] text-[#A3E635] font-mono text-lg font-extrabold tabular-nums">
                           {pl ? `${pl.mandante} × ${pl.visitante}` : '×'}
                         </span>
-                        <span className="font-display text-base sm:text-lg font-bold truncate">
-                          {v?.nomeTime || `Time não encontrado (${j.timeVisitanteId})`}
-                        </span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <TeamEscudo team={v} teamId={j.timeVisitanteId} size="sm" />
+                          <span className="font-display text-base sm:text-lg font-bold truncate">
+                            {v?.nomeTime || `Time não encontrado (${j.timeVisitanteId})`}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   );

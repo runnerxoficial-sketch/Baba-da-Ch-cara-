@@ -17,6 +17,7 @@ import {
   MoreHorizontal,
   Scale,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Sun,
@@ -41,13 +42,16 @@ import { CampeoesHistoria } from './components/CampeoesHistoria';
 import { CapasDoAnoTab } from './components/CapasDoAnoTab';
 import { DiagnosticoFirebaseModal } from './components/DiagnosticoFirebaseModal';
 import { DisciplinaAnualTab } from './components/DisciplinaAnualTab';
+import { EscudoManagerModal, EscudoSavePayload } from './components/EscudoManagerModal';
 import { FinanceiroTab } from './components/FinanceiroTab';
 import { HubInicio } from './components/HubInicio';
 import { ImportarCopaFacilModal } from './components/ImportarCopaFacilModal';
 import { MaisMenuModal } from './components/MaisMenuModal';
 import { MemorialSection } from './components/MemorialSection';
+import { NotasBabaTab } from './components/NotasBabaTab';
 import { SqlSchemaModal } from './components/SqlSchemaModal';
 import { getSumulaDeviceId, SumulaModal } from './components/SumulaModal';
+import { EscudosProvider } from './components/TeamEscudo';
 import {
   VotacaoCapitaesTab,
   VotosSelecaoSyncStatus,
@@ -103,9 +107,11 @@ import {
   pushVotoCraqueToFirestore,
   resetCredencialAcessoToDefaultInFirestore,
   resetFinanceiroInFirestore,
+  saveOrSyncNotaResumoParaAno,
   submitVotoEleicaoCapitaoToFirestore,
   submitVotoSelecaoToFirestore,
   SubmitVoteFirestoreResult,
+  subscribeNotaResumoPorAnoRealtime,
   subscribeRealtimeClubData,
   upsertInscricao2027ToFirestore,
   verificarSessaoDiretoriaNoServidor,
@@ -132,6 +138,8 @@ import {
   normalizeRosterName,
   reconciliarRodada3EFinal,
 } from './utils/rosterRepair';
+import { buildNotasResumoMediasMap } from './utils/notasJogadores';
+import { sanitizeStoredEscudoUrl } from './utils/teamEscudos';
 import {
   AmbienteApp,
   Associado,
@@ -161,6 +169,7 @@ import {
   MemorialData,
   MemorialHomenagem,
   NivelAcesso,
+  NotaResumoDoc,
   Pagamento,
   ParticipacaoMensal,
   ProcessoDisciplinarAnual,
@@ -236,6 +245,10 @@ function hydrateStore(
               seed.id === a.id ||
               normalizeRosterName(seed.nome) === normalizeRosterName(a.nome)
           );
+          const isOficial =
+            typeof a.ehAssociadoOficial === 'boolean'
+              ? a.ehAssociadoOficial
+              : seedMatch?.ehAssociadoOficial ?? true;
           return {
             ...a,
             nome: a.id === 'assoc-of-23' ? 'Lismar' : a.nome,
@@ -244,11 +257,13 @@ function hydrateStore(
               a.id === 'assoc-of-01'
                 ? normalizarCelular(a.telefone) || ADMIN_CELULAR
                 : a.telefone || '',
-            perfil: (isDir ? 'direcao' : 'associado') as Associado['perfil'],
+            perfil: (isDir ? 'direcao' : isOficial ? 'associado' : 'visitante') as Associado['perfil'],
             cargoDirecao: isDir
               ? seedMatch?.cargoDirecao || a.cargoDirecao || 'Diretoria / Súmula'
               : a.cargoDirecao === 'Goleiro / Direção'
               ? 'Goleiro'
+              : !isOficial && a.cargoDirecao === 'Convidado Campeonato'
+              ? 'Visitante Campeonato'
               : a.cargoDirecao,
             status: isDir ? 'ativo' : a.status,
             statusClinico:
@@ -260,10 +275,7 @@ function hydrateStore(
               : typeof a.aprovado === 'boolean'
               ? a.aprovado
               : a.status === 'ativo',
-            ehAssociadoOficial:
-              typeof a.ehAssociadoOficial === 'boolean'
-                ? a.ehAssociadoOficial
-                : seedMatch?.ehAssociadoOficial ?? true,
+            ehAssociadoOficial: isOficial,
             observacoes:
               a.id === 'assoc-of-23' || a.id === 'assoc-of-29'
                 ? seedMatch?.observacoes || a.observacoes
@@ -301,6 +313,7 @@ function hydrateStore(
             return {
               ...t,
               sigla: t.sigla || seedTeam?.sigla,
+              escudoUrl: sanitizeStoredEscudoUrl(t.escudoUrl || seedTeam?.escudoUrl),
               capitaoAssociadoId: t.capitaoAssociadoId || seedTeam?.capitaoAssociadoId,
             };
           })
@@ -317,10 +330,12 @@ function hydrateStore(
   }
 
   const needsCampeoesMigration = (parsed.campeoesSchemaVersion ?? 0) < 2;
+  const needsCampeoesMigrationV3 = (parsed.campeoesSchemaVersion ?? 0) < 3;
+  const seedEditions1to5Ids = new Set(['hist-1', 'hist-2', 'hist-3', 'hist-4', 'hist-5']);
   let hydratedCampeoes: CampeaoHistorico[];
   if (!Array.isArray(parsed.campeoesHistoricos) || parsed.campeoesHistoricos.length === 0) {
     hydratedCampeoes = INITIAL_STATE.campeoesHistoricos;
-  } else if (needsCampeoesMigration) {
+  } else if (needsCampeoesMigration || needsCampeoesMigrationV3) {
     const existingMap = new Map(parsed.campeoesHistoricos.map((c) => [c.id, c]));
     hydratedCampeoes = INITIAL_STATE.campeoesHistoricos.map((seed) => {
       const old = existingMap.get(seed.id);
@@ -329,7 +344,18 @@ function hydrateStore(
         old.temaCampeonato?.includes('[Preencher') ||
         old.nomeTimeCampeao?.includes('[Preencher') ||
         (seed.id === 'hist-11' && old.temaCampeonato === 'Copa do Mundo 2026');
-      return oldIsLegacyPlaceholder ? seed : { ...seed, ...old };
+      if (needsCampeoesMigration && oldIsLegacyPlaceholder) {
+        return seed;
+      }
+      if (needsCampeoesMigrationV3 && seedEditions1to5Ids.has(seed.id)) {
+        const hasPlayers =
+          (Array.isArray(old.jogadoresCampeoes) && old.jogadoresCampeoes.length > 0) ||
+          (Array.isArray(old.elencoDetalhado) && old.elencoDetalhado.length > 0);
+        if (!hasPlayers) {
+          return seed;
+        }
+      }
+      return needsCampeoesMigration ? { ...seed, ...old } : old;
     });
     for (const old of parsed.campeoesHistoricos) {
       if (!hydratedCampeoes.some((c) => c.id === old.id)) {
@@ -370,6 +396,16 @@ function hydrateStore(
       ...(parsed.campeonatoAtual ?? {}),
     },
     times: hydratedTimes,
+    escudosEquipes: (() => {
+      const out: Record<string, string> = {};
+      if (parsed.escudosEquipes && typeof parsed.escudosEquipes === 'object') {
+        for (const [k, v] of Object.entries(parsed.escudosEquipes)) {
+          const clean = sanitizeStoredEscudoUrl(v);
+          if (clean) out[k] = clean;
+        }
+      }
+      return out;
+    })(),
     elencoJogadores: Array.isArray(parsed.elencoJogadores)
       ? parsed.elencoJogadores
       : INITIAL_STATE.elencoJogadores,
@@ -393,7 +429,7 @@ function hydrateStore(
         ? parsed.calendario
         : INITIAL_STATE.calendario,
     campeoesHistoricos: hydratedCampeoes,
-    campeoesSchemaVersion: 2,
+    campeoesSchemaVersion: 3,
     gols: Array.isArray(parsed.gols) ? parsed.gols : [],
     escalacoes: Array.isArray(parsed.escalacoes) ? parsed.escalacoes : [],
     eventos: Array.isArray(parsed.eventos) ? parsed.eventos : [],
@@ -578,32 +614,56 @@ function loadInitialStore(): ClubStoreState {
   }
 }
 
+interface InitialSessionLoadResult {
+  session: AccessSession | null;
+  legacyAssociadoSemId: boolean;
+}
+
+function loadInitialAccessSession(): InitialSessionLoadResult {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return { session: null, legacyAssociadoSemId: false };
+    const parsed = JSON.parse(raw) as { tipo?: string; associadoId?: string };
+    const normalizedTipo: NivelAcesso | null =
+      parsed?.tipo === 'convidado'
+        ? 'visitante'
+        : parsed?.tipo === 'visitante' ||
+          parsed?.tipo === 'associado' ||
+          parsed?.tipo === 'direcao'
+        ? parsed.tipo
+        : null;
+    const cleanAssociadoId =
+      typeof parsed?.associadoId === 'string' ? parsed.associadoId.trim() : '';
+
+    if (normalizedTipo === 'associado' && !cleanAssociadoId) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      return { session: null, legacyAssociadoSemId: true };
+    }
+
+    if (normalizedTipo) {
+      return {
+        session: {
+          tipo: normalizedTipo,
+          ...(cleanAssociadoId ? { associadoId: cleanAssociadoId } : {}),
+        },
+        legacyAssociadoSemId: false,
+      };
+    }
+    return { session: null, legacyAssociadoSemId: false };
+  } catch {
+    return { session: null, legacyAssociadoSemId: false };
+  }
+}
+
 export default function App() {
   const [store, setStore] = useState<ClubStoreState>(loadInitialStore);
-  const [session, setSession] = useState<AccessSession | null>(() => {
-    try {
-      const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as { tipo?: string; associadoId?: string };
-      const normalizedTipo: NivelAcesso | null =
-        parsed?.tipo === 'convidado'
-          ? 'visitante'
-          : parsed?.tipo === 'visitante' ||
-            parsed?.tipo === 'associado' ||
-            parsed?.tipo === 'direcao'
-          ? parsed.tipo
-          : null;
-      if (normalizedTipo) {
-        return {
-          tipo: normalizedTipo,
-          ...(parsed.associadoId ? { associadoId: parsed.associadoId } : {}),
-        };
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  });
+  const initialSessionLoadRef = useRef<InitialSessionLoadResult | null>(null);
+  if (initialSessionLoadRef.current === null) {
+    initialSessionLoadRef.current = loadInitialAccessSession();
+  }
+  const [session, setSession] = useState<AccessSession | null>(
+    () => initialSessionLoadRef.current!.session
+  );
 
   const initialProfileHint = useMemo<NivelAcesso | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -641,7 +701,18 @@ export default function App() {
   );
   const [clubeSubTab, setClubeSubTab] = useState<ClubeSubTab>('associados');
   const [simuladorTriggerKey, setSimuladorTriggerKey] = useState(0);
+  const [publicStoreLoaded, setPublicStoreLoaded] = useState(false);
+  const [loginModalHint, setLoginModalHint] = useState<NivelAcesso | null>(() =>
+    initialSessionLoadRef.current!.legacyAssociadoSemId ? 'associado' : null
+  );
+  const [loginModalNotice, setLoginModalNotice] = useState<string | null>(() =>
+    initialSessionLoadRef.current!.legacyAssociadoSemId
+      ? 'Escolha seu nome para continuar como Associado'
+      : null
+  );
+  const [associadoInativoNotice, setAssociadoInativoNotice] = useState<string | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(() => {
+    if (initialSessionLoadRef.current!.legacyAssociadoSemId) return true;
     if (initialProfileHint !== 'direcao') return false;
     return !(session && session.tipo === 'direcao' && Boolean(session.associadoId));
   });
@@ -723,6 +794,10 @@ export default function App() {
   >({});
   const credenciaisAcessoRef = useRef(credenciaisAcesso);
   credenciaisAcessoRef.current = credenciaisAcesso;
+  const currentNotesYear = new Date().getFullYear();
+  const [notasResumoAno, setNotasResumoAno] = useState<NotaResumoDoc | null>(null);
+  const [notasResumoLoaded, setNotasResumoLoaded] = useState(false);
+  const lastSyncedCampNotasSigRef = useRef<string>('');
 
   const isOnline = useOnlineStatus();
   const { isInstalled: pwaInstalled, triggerInstall } = usePWAInstall();
@@ -759,6 +834,11 @@ export default function App() {
     })()
   );
   const seenAllCapsRoundsRef = useRef<Set<number>>(new Set());
+  const [escudoManagerState, setEscudoManagerState] = useState<{
+    open: boolean;
+    initialTab?: 'atuais' | 'historicos';
+    focusTeamId?: string | null;
+  }>({ open: false });
 
   const loggedAssociado = useMemo(
     () =>
@@ -793,21 +873,66 @@ export default function App() {
         session?.tipo === 'associado' &&
           loggedAssociado &&
           loggedAssociado.status === 'ativo' &&
-          loggedAssociado.aprovado !== false
+          loggedAssociado.aprovado !== false &&
+          loggedAssociado.ehAssociadoOficial === true &&
+          loggedAssociado.perfil !== 'visitante'
       ),
     [session, loggedAssociado]
   );
 
+  const aguardandoCargaAssociado = useMemo(
+    () =>
+      Boolean(
+        session?.tipo === 'associado' &&
+          session.associadoId &&
+          !associadoValido &&
+          (!publicStoreLoaded || store.associados.length === 0)
+      ),
+    [session, associadoValido, publicStoreLoaded, store.associados.length]
+  );
+
   const hasExplicitSession = useMemo(
-    () => Boolean(isDiretoriaAtiva || associadoValido),
-    [isDiretoriaAtiva, associadoValido]
+    () => Boolean(isDiretoriaAtiva || associadoValido || aguardandoCargaAssociado),
+    [isDiretoriaAtiva, associadoValido, aguardandoCargaAssociado]
   );
 
   const nivelAcesso: NivelAcesso = isDiretoriaAtiva
     ? 'direcao'
-    : associadoValido
+    : associadoValido || aguardandoCargaAssociado
     ? 'associado'
     : 'visitante';
+
+  useEffect(() => {
+    if (publicStoreLoaded) return;
+    if (!isOnline && store.associados.length > 0) {
+      setPublicStoreLoaded(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (storeRef.current.associados.length > 0) {
+        setPublicStoreLoaded(true);
+      }
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [publicStoreLoaded, isOnline, store.associados.length]);
+
+  useEffect(() => {
+    if (session?.tipo !== 'associado') return;
+    if (!session.associadoId || !session.associadoId.trim()) {
+      setSession(null);
+      setLoginModalHint('associado');
+      setLoginModalNotice('Escolha seu nome para continuar como Associado');
+      setLoginModalOpen(true);
+      return;
+    }
+    if (!publicStoreLoaded || store.associados.length === 0) return;
+    if (!associadoValido) {
+      setSession(null);
+      setAssociadoInativoNotice(
+        'Seu acesso de Associado não está ativo. Fale com a Diretoria.'
+      );
+    }
+  }, [session, publicStoreLoaded, store.associados.length, associadoValido]);
 
   const visibleNavItems = useMemo(() => {
     if (nivelAcesso === 'visitante') {
@@ -1093,6 +1218,7 @@ export default function App() {
       }
       if (!meta?.fromCache) {
         setHasNewerServerData(false);
+        setPublicStoreLoaded(true);
       }
       setLastUpdatedLabel(
         new Date(updatedAt).toLocaleTimeString('pt-BR', {
@@ -1560,12 +1686,102 @@ export default function App() {
           }),
         }));
       },
+      onPublicSettled: () => {
+        setPublicStoreLoaded(true);
+      },
       onError: () => {
+        if (storeRef.current.associados.length > 0) {
+          setPublicStoreLoaded(true);
+        }
         if (!navigator.onLine) setSyncStatus('offline');
       },
     });
     return () => unsub();
   }, [isDiretoriaFirestoreAuthed, processPresidentVoteNotifications, applyRemotePublicPayload]);
+
+  // Subscrição dedicada de notas_resumo/{ano}: SOMENTE para Associado ou Direção logados (nunca Visitante)
+  useEffect(() => {
+    if (nivelAcesso !== 'associado' && nivelAcesso !== 'direcao') {
+      setNotasResumoAno(null);
+      setNotasResumoLoaded(false);
+      return;
+    }
+    const unsub = subscribeNotaResumoPorAnoRealtime(currentNotesYear, {
+      onDoc: (docVal, meta) => {
+        setNotasResumoAno(docVal);
+        if (!meta.fromCache) {
+          setNotasResumoLoaded(true);
+        }
+      },
+    });
+    return () => unsub();
+  }, [nivelAcesso, currentNotesYear]);
+
+  // Direção autenticada mantém notas_resumo/{campeonatoAno} sincronizado com as notas dos capitães (0..5)
+  useEffect(() => {
+    if (
+      !isDiretoriaFirestoreAuthed ||
+      !isOnline ||
+      !notasResumoLoaded ||
+      votosSelecaoSyncStatus.status !== 'live'
+    ) {
+      return;
+    }
+    const campeonatoAno = store.campeonatoAtual.ano || currentNotesYear;
+    const votos = store.votosCapitaes || [];
+    const existingMedias =
+      campeonatoAno === currentNotesYear ? notasResumoAno?.medias || {} : {};
+    const expectedMedias = buildNotasResumoMediasMap({
+      ano: campeonatoAno,
+      associados: store.associados,
+      votosCapitaes: votos,
+      campeonatoAno,
+      existingMedias,
+    });
+
+    const campEntries = Object.entries(expectedMedias)
+      .filter(([, val]) => typeof val.campeonato === 'number')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, val]) => `${id}:${val.campeonato}`);
+    const sig = `${campeonatoAno}|${campEntries.join(',')}`;
+    if (sig === lastSyncedCampNotasSigRef.current) return;
+
+    const currentCampEntries = Object.entries(existingMedias)
+      .filter(([, val]) => typeof val.campeonato === 'number')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, val]) => `${id}:${val.campeonato}`);
+    if (
+      campeonatoAno === currentNotesYear &&
+      `${campeonatoAno}|${currentCampEntries.join(',')}` === sig
+    ) {
+      lastSyncedCampNotasSigRef.current = sig;
+      return;
+    }
+
+    if (campEntries.length === 0 && currentCampEntries.length === 0) {
+      lastSyncedCampNotasSigRef.current = sig;
+      return;
+    }
+
+    lastSyncedCampNotasSigRef.current = sig;
+    void saveOrSyncNotaResumoParaAno({
+      ano: campeonatoAno,
+      associados: store.associados,
+      votosCapitaes: votos,
+      campeonatoAno,
+      ...(campeonatoAno === currentNotesYear ? { existingMedias } : {}),
+    });
+  }, [
+    isDiretoriaFirestoreAuthed,
+    isOnline,
+    notasResumoLoaded,
+    notasResumoAno,
+    votosSelecaoSyncStatus.status,
+    store.campeonatoAtual.ano,
+    store.associados,
+    store.votosCapitaes,
+    currentNotesYear,
+  ]);
 
   const handleRefreshVotosSelecao = useCallback(async () => {
     const rounds = getAllVotacaoRounds(storeRef.current);
@@ -1822,6 +2038,24 @@ export default function App() {
   }, [commitStoreConfirmed, triggerPublishedGreenBanner]);
 
   const handleNavigateAtualizacaoDestino = useCallback((destino: AtualizacaoDestino) => {
+    if (
+      (destino.clubeSubTab === 'notasBaba' || destino.campSubTab === 'notasCapitaes') &&
+      !isDiretoriaAtivaRef.current
+    ) {
+      setLoginModalHint('direcao');
+      setLoginModalNotice(null);
+      setLoginModalOpen(true);
+      return;
+    }
+    if (
+      (destino.tab === 'inicio' || destino.tab === 'clube' || destino.tab === 'pagamentos') &&
+      !hasExplicitSession
+    ) {
+      setLoginModalHint('associado');
+      setLoginModalNotice('Escolha seu nome para continuar como Associado');
+      setLoginModalOpen(true);
+      return;
+    }
     setActiveTab(destino.tab);
     if (destino.campSubTab) {
       setCampSubTab(destino.campSubTab);
@@ -1836,7 +2070,7 @@ export default function App() {
       setBabaRapidoEditingEvent(null);
       setBabaRapidoOpen(true);
     }
-  }, []);
+  }, [hasExplicitSession]);
 
   const handleRefreshPublicState = useCallback(async () => {
     setRefreshingServer(true);
@@ -3330,6 +3564,44 @@ export default function App() {
     );
   };
 
+  const handleSaveEscudosAndPublish = useCallback(
+    async (payload: EscudoSavePayload): Promise<{ ok: boolean; error?: string }> => {
+      if (!isDiretoriaAtivaRef.current) {
+        return {
+          ok: false,
+          error: 'Ative o Acesso Diretoria para alterar e publicar escudos.',
+        };
+      }
+      const res = await commitStoreConfirmed((prev) => {
+        const nextTimes = prev.times.map((t) => {
+          if (!Object.prototype.hasOwnProperty.call(payload.timesEscudos, t.id)) {
+            return t;
+          }
+          const clean = sanitizeStoredEscudoUrl(payload.timesEscudos[t.id]);
+          const nextTeam = { ...t };
+          if (clean) {
+            nextTeam.escudoUrl = clean;
+          } else {
+            delete nextTeam.escudoUrl;
+          }
+          return nextTeam;
+        });
+        return {
+          ...prev,
+          times: nextTimes,
+          escudosEquipes: payload.escudosEquipes,
+        };
+      }, false);
+
+      if (res.ok) {
+        triggerPublishedGreenBanner('Escudos das equipes salvos e publicados no Firestore!');
+        return { ok: true };
+      }
+      return { ok: false, error: res.message };
+    },
+    [commitStoreConfirmed, triggerPublishedGreenBanner]
+  );
+
   const handleToggleAusenciaDia = (
     diaChave: string,
     associadoId: string,
@@ -3848,6 +4120,7 @@ export default function App() {
   };
 
   return (
+    <EscudosProvider times={store.times} escudosEquipes={store.escudosEquipes}>
     <div className="min-h-screen flex bg-[#F6F8F7] dark:bg-[#071716] text-slate-900 dark:text-slate-100">
       {/* Desktop Lean Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white dark:bg-[#0C2422] border-r border-slate-200 dark:border-emerald-900/60 z-30">
@@ -4376,7 +4649,39 @@ export default function App() {
           </div>
         )}
 
+        {associadoInativoNotice && (
+          <div className="bg-amber-500 text-slate-950 border-b border-amber-600 shadow">
+            <div className="max-w-6xl mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2 text-xs font-extrabold">
+              <span className="inline-flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{associadoInativoNotice}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setAssociadoInativoNotice(null)}
+                aria-label="Fechar aviso"
+                className="opacity-80 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 pb-24 md:pb-10">
+          {aguardandoCargaAssociado ? (
+            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-8 flex flex-col items-center justify-center text-center gap-3 shadow-sm">
+              <Loader2 className="w-7 h-7 text-[#65A30D] dark:text-[#A3E635] animate-spin" />
+              <div>
+                <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  Carregando perfil do Associado...
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  Aguarde um instante enquanto confirmamos seu cadastro no servidor.
+                </p>
+              </div>
+            </div>
+          ) : (
           <AnimatePresence mode="wait">
             <motion.div
               key={activeTab}
@@ -4419,6 +4724,8 @@ export default function App() {
                   onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
                   eventosPontuacao={store.eventosPontuacao || []}
                   capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
+                  notasResumo={notasResumoAno}
+                  notasResumoAno={currentNotesYear}
                   onApproveAssociado={(id: string) => {
                     if (!isDiretoriaAtiva) return;
                     if (id.startsWith('assoc-pend-')) {
@@ -4778,6 +5085,16 @@ export default function App() {
                         }
                       : undefined
                   }
+                  onOpenEscudoManager={
+                    isDiretoriaAtiva
+                      ? (opts) =>
+                          setEscudoManagerState({
+                            open: true,
+                            initialTab: opts?.initialTab || 'atuais',
+                            focusTeamId: opts?.focusTeamId ?? null,
+                          })
+                      : undefined
+                  }
                 />
               )}
 
@@ -4790,6 +5107,10 @@ export default function App() {
                   calendarioPresencas={store.calendarioPresencas || []}
                   presencaPrazos={store.presencaPrazos || {}}
                   annualSuspendedPlayers={annualSuspendedPlayers}
+                  jogos={store.jogos}
+                  times={store.times}
+                  eventosJogo={store.eventos}
+                  sumulas={store.sumulas}
                   onUpdatePresencaPrazo={(dataIso: string, next: VotacaoPrazoConfig) => {
                     if (!isDiretoriaAtiva) return;
                     commitStore((prev) => ({
@@ -4936,6 +5257,15 @@ export default function App() {
                           })`,
                           icon: Users,
                         },
+                        ...(nivelAcesso === 'direcao'
+                          ? ([
+                              {
+                                id: 'notasBaba',
+                                label: 'Notas dos Jogadores',
+                                icon: SlidersHorizontal,
+                              },
+                            ] as const)
+                          : []),
                         { id: 'campeoes', label: 'Campeões & RECOPA', icon: Trophy },
                         { id: 'capas', label: 'Capas do ano', icon: Flame },
                         { id: 'disciplina', label: 'Disciplina Anual', icon: Scale },
@@ -4965,12 +5295,26 @@ export default function App() {
                     })}
                   </div>
 
-                  {clubeSubTab === 'associados' && (
+                  {clubeSubTab === 'notasBaba' && nivelAcesso === 'direcao' && (
+                    <NotasBabaTab
+                      nivelAcesso={nivelAcesso}
+                      loggedAssociado={loggedAssociado}
+                      associados={store.associados}
+                      votosCapitaes={store.votosCapitaes || []}
+                      campeonatoAno={store.campeonatoAtual.ano}
+                      onSelectAssociado={setSelectedAssociado}
+                    />
+                  )}
+
+                  {(clubeSubTab === 'associados' ||
+                    (clubeSubTab === 'notasBaba' && nivelAcesso !== 'direcao')) && (
                     <AssociadosTab
                       nivelAcesso={nivelAcesso}
+                      currentUserId={loggedAssociado?.id}
                       associados={store.associados}
                       times={store.times}
                       annualSuspendedIds={annualSuspendedIds}
+                      notasResumo={notasResumoAno}
                       onAddAssociado={(novo: Omit<Associado, 'id'>) => {
                         if (!isDiretoriaAtiva) return;
                         commitStore(
@@ -5073,6 +5417,12 @@ export default function App() {
                       configuracoes={store.configuracoes}
                       campeoes={store.campeoesHistoricos}
                       recopas={store.recopas}
+                      associados={store.associados}
+                      times={store.times}
+                      campeonatoAtual={store.campeonatoAtual}
+                      jogos={store.jogos}
+                      eventos={store.eventos}
+                      sumulas={store.sumulas}
                       onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) => {
                         if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
@@ -5128,6 +5478,16 @@ export default function App() {
                             }
                           : undefined
                       }
+                      onOpenEscudoManager={
+                        isDiretoriaAtiva
+                          ? () =>
+                              setEscudoManagerState({
+                                open: true,
+                                initialTab: 'historicos',
+                                focusTeamId: null,
+                              })
+                          : undefined
+                      }
                     />
                   )}
 
@@ -5153,6 +5513,7 @@ export default function App() {
               )}
             </motion.div>
           </AnimatePresence>
+          )}
         </main>
 
         {/* Barra de frescor do servidor & versão do app visível para todos */}
@@ -5324,6 +5685,8 @@ export default function App() {
         eventos={store.eventos}
         sumulas={store.sumulas}
         credenciaisAcesso={credenciaisAcesso}
+        notasResumo={nivelAcesso !== 'visitante' ? notasResumoAno : null}
+        notasResumoAno={currentNotesYear}
         onResetOrSetUserPassword={handleResetOrSetUserPassword}
         onUpdateAssociado={(id, patch) => {
           if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) return;
@@ -5385,12 +5748,21 @@ export default function App() {
           asModal
           associados={store.associados}
           credenciaisAcesso={credenciaisAcesso}
-          initialProfileHint={initialProfileHint}
-          onClose={() => setLoginModalOpen(false)}
+          initialProfileHint={loginModalHint || initialProfileHint}
+          noticeMessage={loginModalNotice}
+          onClose={() => {
+            setLoginModalOpen(false);
+            setLoginModalNotice(null);
+            setLoginModalHint(null);
+          }}
           onRegisterPendenteAssociado={handleRegisterPendenteAssociado}
           onLoginSuccess={(nextSession) => {
+            const hadPromptNotice = Boolean(loginModalNotice);
             setSession(nextSession);
             setLoginModalOpen(false);
+            setLoginModalNotice(null);
+            setLoginModalHint(null);
+            setAssociadoInativoNotice(null);
             if (nextSession.tipo === 'direcao') {
               void refreshFirestoreDiretoriaAuth(auth.currentUser);
             } else {
@@ -5398,6 +5770,8 @@ export default function App() {
             }
             if (nextSession.tipo === 'visitante') {
               setActiveTab('campeonato');
+            } else if (hadPromptNotice && nextSession.tipo === 'associado' && !guestInviteContext) {
+              setActiveTab('inicio');
             }
           }}
         />
@@ -5497,6 +5871,19 @@ export default function App() {
       />
 
       <SqlSchemaModal open={sqlModalOpen} onClose={() => setSqlModalOpen(false)} />
+
+      <EscudoManagerModal
+        isOpen={escudoManagerState.open}
+        onClose={() => setEscudoManagerState({ open: false })}
+        times={store.times}
+        escudosEquipes={store.escudosEquipes || {}}
+        campeoesHistoricos={store.campeoesHistoricos}
+        recopas={store.recopas}
+        initialTab={escudoManagerState.initialTab || 'atuais'}
+        focusTeamId={escudoManagerState.focusTeamId}
+        onSaveAndPublish={handleSaveEscudosAndPublish}
+      />
     </div>
+    </EscudosProvider>
   );
 }

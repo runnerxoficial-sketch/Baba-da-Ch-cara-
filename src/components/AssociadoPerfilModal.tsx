@@ -8,7 +8,6 @@ import {
   Phone,
   RotateCcw,
   Scale,
-  Shield,
   Star,
   Trophy,
   X,
@@ -20,6 +19,7 @@ import {
   Jogo,
   JogoEvento,
   NivelAcesso,
+  NotaResumoDoc,
   ProcessoDisciplinarAnual,
   SumulaJogo,
   TimeCampeonato,
@@ -33,9 +33,15 @@ import {
 } from '../utils/phoneAuth';
 import { formatBRL, formatDataBR } from '../utils/financeiroHelpers';
 import {
+  formatNotaMediaPt,
+  isJogadorLinhaElegivel,
+  podeVerNotaDoJogador,
+} from '../utils/notasJogadores';
+import {
   calcularTitulosEParticipacoesJogador,
   EstatisticaJogador,
 } from '../utils/tournamentEngine';
+import { TeamEscudo } from './TeamEscudo';
 
 interface AssociadoPerfilModalProps {
   associado: Associado | null;
@@ -51,6 +57,8 @@ interface AssociadoPerfilModalProps {
   eventos?: JogoEvento[];
   sumulas?: SumulaJogo[];
   credenciaisAcesso?: Record<string, CredencialAcessoRegistro>;
+  notasResumo?: NotaResumoDoc | null;
+  notasResumoAno?: number;
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
   onResetOrSetUserPassword?: (params: {
     associadoId: string;
@@ -111,6 +119,8 @@ export function AssociadoPerfilModal({
   disciplinaProcessos = [],
   jogos = [],
   credenciaisAcesso = {},
+  notasResumo,
+  notasResumoAno,
   onUpdateAssociado,
   onResetOrSetUserPassword,
 }: AssociadoPerfilModalProps) {
@@ -194,6 +204,14 @@ export function AssociadoPerfilModal({
 
   const isDirecao = nivelAcesso === 'direcao';
   const canEditProfile = isDirecao || (Boolean(currentUserId) && currentUserId === associado.id);
+  const canSeeNota = podeVerNotaDoJogador({
+    nivelAcesso,
+    currentUserId,
+    alvo: associado,
+  });
+  const ehJogadorLinha = isJogadorLinhaElegivel(associado);
+  const resumoJogador = canSeeNota ? notasResumo?.medias?.[associado.id] : undefined;
+  const anoResumoExibido = notasResumo?.ano || notasResumoAno || new Date().getFullYear();
   const credencialRegistro = credenciaisAcesso[associado.id];
   const usesDefaultPassword = credencialRegistro
     ? credencialRegistro.usaPadrao
@@ -346,7 +364,7 @@ export function AssociadoPerfilModal({
                       : 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
                   }`}
                 >
-                  {associado.ehAssociadoOficial ? 'Associado Oficial' : 'Convidado Campeonato'}
+                  {associado.ehAssociadoOficial ? 'Associado Oficial' : 'Visitante Campeonato'}
                 </span>
                 {isDiretoriaId(associado.id) && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/25 text-[#A3E635] border border-[#A3E635]/40">
@@ -379,7 +397,7 @@ export function AssociadoPerfilModal({
               )}
               {time && (
                 <p className="text-xs text-[#A3E635] font-semibold mt-0.5 flex items-center gap-1.5">
-                  <Shield className="w-3 h-3" />
+                  <TeamEscudo team={time} size="xs" />
                   <span>
                     {time.nomeTime} · Camisa #{associado.numeroCamisa ?? '-'}
                   </span>
@@ -471,6 +489,55 @@ export function AssociadoPerfilModal({
               </span>
             </div>
           </div>
+
+          {canSeeNota && (
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Star className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    Nota ({anoResumoExibido})
+                  </span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-[#112E2B] text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                  {currentUserId === associado.id
+                    ? 'Sua avaliação'
+                    : associado.ehAssociadoOficial
+                    ? 'Visão Diretoria'
+                    : 'Visitante'}
+                </span>
+              </div>
+
+              {!ehJogadorLinha ? (
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Goleiros não são avaliados.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Baba (0 a 10)
+                    </p>
+                    <p className="mt-1 font-display text-lg font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                      {typeof resumoJogador?.baba === 'number'
+                        ? formatNotaMediaPt(resumoJogador.baba, 1)
+                        : 'Sem nota ainda'}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Campeonato (0 a 5)
+                    </p>
+                    <p className="mt-1 font-display text-lg font-extrabold text-amber-500 tabular-nums">
+                      {typeof resumoJogador?.campeonato === 'number'
+                        ? formatNotaMediaPt(resumoJogador.campeonato, 1)
+                        : 'Sem nota ainda'}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5 text-xs">
             <div className="flex items-center justify-between gap-2">

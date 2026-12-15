@@ -333,7 +333,7 @@ export async function compartilharImagemTimeDaRodada(params: {
     const isMelhor = assoc.id === melhorJogadorId;
     const isCap = Boolean(assoc.ehCapitao || captainIds.has(assoc.id));
     const cor = team?.corPrimaria || (zona === 'GOL' ? '#FBBF24' : '#A3E635');
-    const votos = votosPorJogador?.[assoc.id];
+    void votosPorJogador;
 
     if (isMelhor) {
       ctx.save();
@@ -374,16 +374,6 @@ export async function compartilharImagemTimeDaRodada(params: {
       ctx.fillStyle = '#071716';
       ctx.font = '900 18px sans-serif';
       ctx.fillText('★', x + 34, y - 28);
-    }
-
-    if (typeof votos === 'number' && votos > 0) {
-      ctx.fillStyle = '#A3E635';
-      ctx.beginPath();
-      ctx.roundRect(x - 54, y - 48, 42, 26, 13);
-      ctx.fill();
-      ctx.fillStyle = '#071716';
-      ctx.font = '800 15px "JetBrains Mono", monospace';
-      ctx.fillText(`${votos}v`, x - 33, y - 30);
     }
 
     const label = `${(assoc.apelido || assoc.nome).slice(0, isCap ? 12 : 15)}${
@@ -522,11 +512,9 @@ export async function compartilharImagemMvp(params: {
   ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
   ctx.fillText(time?.nomeTime || 'Baba da Chácara', cx, cy + 238);
 
-  // Metric pills inside card
+  // Metric pills inside card (sem expor quantidade de votos)
+  void votos;
   const pills: Array<{ label: string; value: string; accent: string }> = [];
-  if (typeof votos === 'number' && votos > 0) {
-    pills.push({ label: 'VOTOS RECEBIDOS', value: `${votos}`, accent: '#FBBF24' });
-  }
   if (typeof gols === 'number' && gols > 0) {
     pills.push({ label: 'GOLS', value: `${gols}`, accent: '#A3E635' });
   }
@@ -923,3 +911,179 @@ export async function compartilharImagemDisciplina(params: {
     text: shareText,
   });
 }
+
+export async function compartilharImagemMaioresCampeoes(params: {
+  campeonato: Campeonato;
+  modo: 'jogador' | 'time';
+  items: Array<{
+    posicao: number;
+    nomeDisplay: string;
+    total: number;
+    campeonatos: number;
+    copas: number;
+    recopas: number;
+    aConfirmar?: boolean;
+  }>;
+  shareText?: string;
+}): Promise<ShareImageResult> {
+  const { campeonato, modo, items, shareText = '' } = params;
+  const crest = await loadCrestImage();
+  const { canvas, ctx } = createBaseCanvas();
+  if (!ctx) return { shared: false, downloaded: false };
+
+  const topY = drawHeaderAndFooter(ctx, crest, {
+    campeonato,
+    badgeText: modo === 'jogador' ? 'TOP CAMPEÕES · ATLETAS' : 'TOP CAMPEÕES · TIMES',
+    titleText: 'Maiores Campeões',
+    subtitleText:
+      modo === 'jogador'
+        ? 'Ranking histórico de títulos por jogador (Top 10)'
+        : 'Ranking histórico de títulos por equipe (Top 10)',
+  });
+
+  const top10 = items.slice(0, 10);
+  let y = topY + 22;
+
+  if (top10.length === 0) {
+    ctx.fillStyle = '#112E2B';
+    ctx.beginPath();
+    ctx.roundRect(64, y, WIDTH - 128, 120, 22);
+    ctx.fill();
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '600 24px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText('Nenhum título registrado ainda.', 96, y + 68);
+  } else {
+    top10.forEach((item) => {
+      const isPodium = item.posicao <= 3;
+      const accent =
+        item.posicao === 1
+          ? '#FBBF24'
+          : item.posicao === 2
+          ? '#E2E8F0'
+          : item.posicao === 3
+          ? '#F59E0B'
+          : '#A3E635';
+
+      ctx.fillStyle = isPodium ? '#112E2B' : '#0B201E';
+      ctx.strokeStyle = isPodium ? 'rgba(251, 191, 36, 0.55)' : 'rgba(163, 230, 53, 0.25)';
+      ctx.lineWidth = isPodium ? 3 : 2;
+      ctx.beginPath();
+      ctx.roundRect(64, y, WIDTH - 128, 76, 18);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = accent;
+      ctx.font = '800 26px "JetBrains Mono", monospace';
+      ctx.fillText(`${item.posicao}º`, 90, y + 48);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '800 25px "Outfit", sans-serif';
+      const flag = item.aConfirmar ? ' ⚠' : '';
+      ctx.fillText(`${item.nomeDisplay.slice(0, 26)}${flag}`, 160, y + 36);
+
+      const details: string[] = [];
+      if (item.campeonatos > 0) details.push(`${item.campeonatos} Camp.`);
+      if (item.copas > 0) details.push(`${item.copas} Copa${item.copas > 1 ? 's' : ''}`);
+      if (item.recopas > 0) details.push(`${item.recopas} Recopa${item.recopas > 1 ? 's' : ''}`);
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '600 17px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(details.join(' · ') || 'Título oficial', 160, y + 62);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = accent;
+      ctx.font = '800 28px "JetBrains Mono", monospace';
+      ctx.fillText(
+        `${item.total} ${item.total === 1 ? 'taça' : 'taças'}`,
+        WIDTH - 92,
+        y + 49
+      );
+      ctx.textAlign = 'left';
+
+      y += 88;
+    });
+  }
+
+  return shareOrDownloadPng1080({
+    canvas,
+    filename: `maiores_campeoes_${modo}_baba_chacara_${Date.now()}.png`,
+    title: `Maiores Campeões (${modo === 'jogador' ? 'Jogadores' : 'Times'}) — Baba da Chácara`,
+    text: shareText,
+  });
+}
+
+export async function compartilharImagemVirgensDeTitulos(params: {
+  campeonato: Campeonato;
+  items: Array<{
+    nomeDisplay: string;
+    ehGoleiro?: boolean;
+  }>;
+  shareText?: string;
+}): Promise<ShareImageResult> {
+  const { campeonato, items, shareText = '' } = params;
+  const crest = await loadCrestImage();
+  const { canvas, ctx } = createBaseCanvas();
+  if (!ctx) return { shared: false, downloaded: false };
+
+  const topY = drawHeaderAndFooter(ctx, crest, {
+    campeonato,
+    badgeText: `${items.length} ASSOCIADOS`,
+    titleText: 'Virgens de Títulos',
+    subtitleText: 'Quem ainda sonha com a primeira taça no Baba da Chácara',
+  });
+
+  let y = topY + 22;
+  if (items.length === 0) {
+    ctx.fillStyle = '#112E2B';
+    ctx.beginPath();
+    ctx.roundRect(64, y, WIDTH - 128, 120, 22);
+    ctx.fill();
+    ctx.fillStyle = '#A3E635';
+    ctx.font = '700 24px "Outfit", sans-serif';
+    ctx.fillText('Todos os associados oficiais ativos já levantaram taça!', 92, y + 68);
+  } else {
+    const visible = items.slice(0, 22);
+    const colW = (WIDTH - 128 - 20) / 2;
+    const rowH = 74;
+    visible.forEach((item, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const x = 64 + col * (colW + 20);
+      const cy = y + row * (rowH + 12);
+
+      ctx.fillStyle = '#0F2B27';
+      ctx.strokeStyle = 'rgba(163, 230, 53, 0.3)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(x, cy, colW, rowH, 16);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#A3E635';
+      ctx.font = '800 20px "JetBrains Mono", monospace';
+      ctx.fillText(`${String(idx + 1).padStart(2, '0')}.`, x + 20, cy + 45);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 21px "Outfit", sans-serif';
+      const nameStr = `${item.nomeDisplay.slice(0, 20)}${item.ehGoleiro ? ' (G)' : ''}`;
+      ctx.fillText(nameStr, x + 70, cy + 45);
+    });
+
+    if (items.length > visible.length) {
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(
+        `+ ${items.length - visible.length} outros associados oficiais em busca da 1ª taça`,
+        64,
+        HEIGHT - 134
+      );
+    }
+  }
+
+  return shareOrDownloadPng1080({
+    canvas,
+    filename: `virgens_de_titulos_baba_chacara_${Date.now()}.png`,
+    title: 'Virgens de Títulos — Baba da Chácara',
+    text: shareText,
+  });
+}
+

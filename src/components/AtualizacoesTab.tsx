@@ -38,6 +38,127 @@ interface AtualizacaoItem {
 
 const ATUALIZACOES_LIST: AtualizacaoItem[] = [
   {
+    id: 'upd-associado-ve-propria-nota-e-visitantes',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Associado vê a própria nota e a dos visitantes',
+    descricao:
+      'Associados identificados agora conferem a própria média no Baba (0 a 10) e no Campeonato (0 a 5) na aba Início e no perfil, além das médias dos visitantes no quadro de atletas. As notas individuais e dos demais associados seguem protegidas.',
+    rotuloBotao: 'Ir para o Início',
+    destino: { tab: 'inicio' },
+    icon: 'award',
+  },
+  {
+    id: 'fix-clube-volta-associado',
+    tipo: 'correcao',
+    data: 'Dez/2026',
+    titulo: 'Clube de volta para o Associado',
+    descricao:
+      'Corrigimos a validação da sessão para que todo associado ativo veja normalmente as abas Início, Clube e Financeiro. Sessões antigas sem nome vinculado agora pedem a seleção do seu nome na entrada.',
+    rotuloBotao: 'Ir para o Clube',
+    destino: { tab: 'clube', clubeSubTab: 'associados' },
+    icon: 'refresh',
+  },
+  {
+    id: 'upd-notas-capitaes-campeonato',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Notas dos capitães no campeonato',
+    descricao:
+      'Na votação por dia, os capitães agora contam com uma etapa opcional para dar notas de 0 a 5 aos jogadores de linha da rodada. As médias gerais e por rodada ficam disponíveis em área exclusiva da Direção no Campeonato.',
+    rotuloBotao: 'Ir para Notas dos Capitães',
+    destino: { tab: 'campeonato', campSubTab: 'notasCapitaes' },
+    icon: 'award',
+  },
+  {
+    id: 'upd-notas-jogadores-baba-direcao',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Notas dos jogadores no Baba (Direção)',
+    descricao:
+      'Nova tela exclusiva para a Diretoria dentro de Clube no Baba da Chácara, com notas de 0 a 10 por ano, cálculo de média por votos recebidos, filtro por posição e ranking geral.',
+    rotuloBotao: 'Abrir Notas dos Jogadores',
+    destino: { tab: 'clube', clubeSubTab: 'notasBaba' },
+    icon: 'shield',
+  },
+  {
+    id: 'fix-entrada-diretoria-mais-rapida',
+    tipo: 'correcao',
+    data: 'Dez/2026',
+    titulo: 'Entrada da Diretoria mais rápida',
+    descricao:
+      'O login da Diretoria / Súmula no servidor agora valida com mais agilidade, evita travamentos por espera de rede e informa claramente caso o servidor demore a responder.',
+    rotuloBotao: 'Ir para Tabela & Súmulas',
+    destino: { tab: 'campeonato', campSubTab: 'tabela' },
+    icon: 'shield',
+  },
+  {
+    id: 'fix-convidados-nao-entram-associados',
+    tipo: 'correcao',
+    data: 'Dez/2026',
+    titulo: 'Convidados não entram mais como associados',
+    descricao:
+      'Participantes convidados do campeonato passam a constar como Visitantes, sendo exibidos somente na lista de elencos, estatísticas e rankings, sem aparecer na seleção de login de Associado.',
+    rotuloBotao: 'Ver Elencos',
+    destino: { tab: 'campeonato', campSubTab: 'elencos' },
+    icon: 'shield',
+  },
+  {
+    id: 'upd-desempate-yuri-sem-votos-share',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Desempate do Melhor do Dia e compartilhamento sem votos',
+    descricao:
+      'Em empate na votação de Melhor do Dia, o voto do Presidente Yuri passa a ser o primeiro critério de desempate. Os cards e textos compartilhados da Seleção e MVP agora são divulgados sem expor contagem de votos.',
+    rotuloBotao: 'Ver Votação por Dia',
+    destino: { tab: 'campeonato', campSubTab: 'votacao' },
+    icon: 'vote',
+  },
+  {
+    id: 'upd-maiores-campeoes-historico',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Maiores Campeões',
+    descricao:
+      'Novo ranking histórico na galeria de campeões com abas Por jogador e Por time, pódio, desdobramento por campeonatos, Copas e Recopas, e compartilhamento em card PNG ou WhatsApp.',
+    rotuloBotao: 'Ver Maiores Campeões',
+    destino: { tab: 'campeonato', campSubTab: 'historico' },
+    icon: 'trophy',
+  },
+  {
+    id: 'upd-virgens-de-titulos',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Virgens de Títulos',
+    descricao:
+      'Nova seção recolhível na galeria de campeões listando os associados oficiais ativos que ainda buscam a primeira taça, com opção de compartilhar o card ou resumo.',
+    rotuloBotao: 'Ver Virgens de Títulos',
+    destino: { tab: 'campeonato', campSubTab: 'historico' },
+    icon: 'award',
+  },
+  {
+    id: 'upd-campeoes-edicoes-1-a-5',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Campeões das edições 1 a 5',
+    descricao:
+      'A galeria histórica foi atualizada com os elencos e campeões levantados pela Diretoria das 1ª à 5ª edição do Baba da Chácara, com sinalização dos itens pendentes de confirmação.',
+    rotuloBotao: 'Ver Galeria Histórica',
+    destino: { tab: 'campeonato', campSubTab: 'historico' },
+    icon: 'trophy',
+  },
+  {
+    id: 'upd-escudos-equipas-firestore',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Escudos oficiais das equipas em todo o app com gestão pela Diretoria',
+    descricao:
+      'Todas as telas (Tabela, Jogos, Súmula, Simulador, Seleção da Rodada, Calendário, Votação, Telão e Histórico) agora exibem o escudo de cada equipe com fallback automático em SVG de alta nitidez. A Diretoria pode enviar imagens ou colar URLs e publicar no Firestore pelo botão Escudos.',
+    rotuloBotao: 'Ver Tabela & Escudos',
+    destino: { tab: 'campeonato', campSubTab: 'tabela' },
+    icon: 'shield',
+  },
+  {
     id: 'fix-votacao-selecao-campeonato-isolada',
     tipo: 'correcao',
     data: 'Dez/2026',
@@ -219,7 +340,7 @@ const ATUALIZACOES_LIST: AtualizacaoItem[] = [
     data: 'Dez/2026',
     titulo: 'Painel de Regras, Artilharia e Cartões',
     descricao:
-      'Consulte os critérios de desempate, regras de suspensão automática por cartões, formato de turno e returno (20 jogos) e Grande Final em local único e claro.',
+      'Consulte os critérios de desempate, regras de suspensão automática por cartões, formato de 20 jogos em 3 sábados e Grande Final em local único e claro.',
     rotuloBotao: 'Ler Regras do Campeonato',
     destino: { tab: 'campeonato', campSubTab: 'disciplina' },
     icon: 'clipboard',

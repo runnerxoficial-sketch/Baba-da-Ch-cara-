@@ -10,6 +10,7 @@ import {
   VotoCraque,
 } from '../types/club';
 import { forceFetchVotosCraqueFromServer } from '../services/firestoreSync';
+import { TeamEscudo } from './TeamEscudo';
 import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoControls';
 
 interface CraqueVotacaoModalProps {
@@ -195,11 +196,14 @@ export function CraqueVotacaoModal({
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
                 Craque do Jogo — Jogo {String(jogo.numeroJogo ?? '').padStart(2, '0')}
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`} ×{' '}
-                {visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`}
-                {jogo.rotuloData ? ` · ${jogo.rotuloData}` : ''}
-                {isDirecao ? ` · ${effectiveVotosJogo.length} voto(s)` : ''}
+              <p className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
+                <TeamEscudo team={mandante} teamId={jogo.timeMandanteId} size="2xs" />
+                <span>{mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`}</span>
+                <span>×</span>
+                <TeamEscudo team={visitante} teamId={jogo.timeVisitanteId} size="2xs" />
+                <span>{visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`}</span>
+                {jogo.rotuloData ? <span>· {jogo.rotuloData}</span> : null}
+                {isDirecao ? <span>· {effectiveVotosJogo.length} voto(s)</span> : null}
               </p>
             </div>
           </div>
@@ -340,13 +344,20 @@ export function CraqueVotacaoModal({
                       >
                         <div className="truncate">{c.apelido || c.nome}</div>
                         <div
-                          className={`text-[10px] ${
+                          className={`text-[10px] flex items-center gap-1 min-w-0 ${
                             active ? 'text-[#071716]/80' : 'text-slate-500 dark:text-slate-400'
                           }`}
                         >
-                          {c.timeId === mandante?.id
-                            ? mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`
-                            : visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`}
+                          <TeamEscudo
+                            team={c.timeId === mandante?.id ? mandante : visitante}
+                            teamId={c.timeId === mandante?.id ? jogo.timeMandanteId : jogo.timeVisitanteId}
+                            size="2xs"
+                          />
+                          <span className="truncate">
+                            {c.timeId === mandante?.id
+                              ? mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`
+                              : visitante?.nomeTime || `Time não encontrado (${jogo.timeVisitanteId})`}
+                          </span>
                         </div>
                       </button>
                     );

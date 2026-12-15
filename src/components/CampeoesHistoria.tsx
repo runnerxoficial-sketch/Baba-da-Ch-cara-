@@ -15,19 +15,48 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  Associado,
   CampeaoElencoItem,
   CampeaoHistorico,
+  Campeonato,
   ConfiguracoesAssociacao,
+  Jogo,
+  JogoEvento,
   NivelAcesso,
   RecopaEdicao,
+  SumulaJogo,
+  TimeCampeonato,
 } from '../types/club';
 import { formatDataBR } from '../utils/financeiroHelpers';
+import {
+  compartilharImagemMaioresCampeoes,
+  compartilharImagemVirgensDeTitulos,
+} from '../utils/compartilharImagem';
+import {
+  calcularTitulos,
+  ConquistaTituloItem,
+} from '../utils/rankingTitulos';
+import { isPlaceholderTeamName } from '../utils/teamEscudos';
+import {
+  buildTextoMaioresCampeoesWhatsApp,
+  buildTextoVirgensDeTitulosWhatsApp,
+  compartilharTextoWhatsApp,
+  copiarTextoSeguro,
+} from '../utils/whatsappShare';
+import { ShareMenuButton } from './ShareMenuButton';
+import { TeamEscudo } from './TeamEscudo';
 
 interface CampeoesHistoriaProps {
   nivelAcesso: NivelAcesso;
   configuracoes: ConfiguracoesAssociacao;
   campeoes: CampeaoHistorico[];
   recopas: RecopaEdicao[];
+  associados?: Associado[];
+  times?: TimeCampeonato[];
+  campeonatoAtual?: Campeonato;
+  jogos?: Jogo[];
+  eventos?: JogoEvento[];
+  sumulas?: SumulaJogo[];
   onUpdateConfig: (patch: Partial<ConfiguracoesAssociacao>) => void;
   onAddCampeao: (novo: Omit<CampeaoHistorico, 'id'>) => void;
   onUpdateCampeao: (id: string, patch: Partial<CampeaoHistorico>) => void;
@@ -35,6 +64,7 @@ interface CampeoesHistoriaProps {
   onAddRecopa: (nova: Omit<RecopaEdicao, 'id'>) => void;
   onUpdateRecopa: (id: string, patch: Partial<RecopaEdicao>) => void;
   onOpenImportarCopaFacil?: (targetHistId?: string) => void;
+  onOpenEscudoManager?: () => void;
 }
 
 function parseElencoTextoParaItens(raw: string): {
@@ -78,6 +108,12 @@ export function CampeoesHistoria({
   configuracoes,
   campeoes,
   recopas,
+  associados = [],
+  times = [],
+  campeonatoAtual,
+  jogos = [],
+  eventos = [],
+  sumulas = [],
   onUpdateConfig,
   onAddCampeao,
   onUpdateCampeao,
@@ -85,6 +121,7 @@ export function CampeoesHistoria({
   onAddRecopa,
   onUpdateRecopa,
   onOpenImportarCopaFacil,
+  onOpenEscudoManager,
 }: CampeoesHistoriaProps) {
   const isDirecao = nivelAcesso === 'direcao';
 
@@ -92,6 +129,12 @@ export function CampeoesHistoria({
   const [editingRecopaId, setEditingRecopaId] = useState<string | null>(null);
   const [editingHistoria, setEditingHistoria] = useState(false);
   const [expandedSnapshotId, setExpandedSnapshotId] = useState<string | null>(null);
+
+  // Maiores Campeões & Virgens de Títulos
+  const [rankingModo, setRankingModo] = useState<'jogador' | 'time'>('jogador');
+  const [showAllRanking, setShowAllRanking] = useState(false);
+  const [expandedRankKey, setExpandedRankKey] = useState<string | null>(null);
+  const [virgensExpanded, setVirgensExpanded] = useState(false);
 
   const [historiaDraft, setHistoriaDraft] = useState(configuracoes.historiaResumo);
   const [anoCriacaoDraft, setAnoCriacaoDraft] = useState(configuracoes.rotuloCriacao);
@@ -123,6 +166,65 @@ export function CampeoesHistoria({
     () => campeoes.filter((c) => c.confirmar),
     [campeoes]
   );
+
+  const titulosCalc = useMemo(
+    () =>
+      calcularTitulos({
+        campeoesHistoricos: campeoes,
+        recopas,
+        associados,
+        times,
+        campeonatoAtual,
+        jogos,
+        eventos,
+        sumulas,
+      }),
+    [campeoes, recopas, associados, times, campeonatoAtual, jogos, eventos, sumulas]
+  );
+
+  const campeonatoShareMeta = useMemo<Campeonato>(
+    () =>
+      campeonatoAtual || {
+        id: 'camp-historico',
+        numeroEdicao: 12,
+        rotuloEdicao: 'Acervo Histórico',
+        tema: 'Galeria de Campeões',
+        nomeCopa: 'Copa Baba da Chácara',
+        localPadrao: 'Chácara Alegria',
+        linkCopaFacil: '',
+        semestre: 2,
+        ano: 2026,
+        dataInicio: '2026-12-05',
+        descricaoInicio: '',
+        regulamento: '',
+        layoutTabelaUrl: '',
+        layoutObservacoes: '',
+        status: 'em_andamento',
+      },
+    [campeonatoAtual]
+  );
+
+  const rankingAtual = rankingModo === 'jogador' ? titulosCalc.porJogador : titulosCalc.porTime;
+  const hasConfirmarAtual =
+    rankingModo === 'jogador'
+      ? titulosCalc.hasAnyConfirmarJogador
+      : titulosCalc.hasAnyConfirmarTime;
+  const rankingVisivel = showAllRanking ? rankingAtual : rankingAtual.slice(0, 10);
+
+  const formatBreakdown = (c: { campeonatos: number; copas: number; recopas: number }) => {
+    const parts: string[] = [];
+    if (c.campeonatos > 0) parts.push(`Campeonatos ${c.campeonatos}`);
+    if (c.copas > 0) parts.push(`Copas ${c.copas}`);
+    if (c.recopas > 0) parts.push(`Recopas ${c.recopas}`);
+    return parts.join(' · ');
+  };
+
+  const renderMedal = (pos: number) => {
+    if (pos === 1) return '🥇';
+    if (pos === 2) return '🥈';
+    if (pos === 3) return '🥉';
+    return `${pos}º`;
+  };
 
   const startEditHist = (c: CampeaoHistorico) => {
     setEditingHistId(c.id);
@@ -441,25 +543,39 @@ export function CampeoesHistoria({
               ) : (
                 <>
                   <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
-                    <div className="text-right">
-                      <p className="font-bold text-white">{r.campeao1Semestre}</p>
-                      <span className="text-[10px] text-slate-400">{r.tema1Semestre}</span>
+                    <div className="flex items-center justify-end gap-2 min-w-0 text-right">
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">{r.campeao1Semestre}</p>
+                        <span className="text-[10px] text-slate-400 block truncate">{r.tema1Semestre}</span>
+                      </div>
+                      {!isPlaceholderTeamName(r.campeao1Semestre) && (
+                        <TeamEscudo nomeTime={r.campeao1Semestre} size="md" />
+                      )}
                     </div>
-                    <div className="px-2.5 py-1 rounded-lg bg-[#112E2B] font-mono font-bold text-[#A3E635]">
+                    <div className="px-2.5 py-1 rounded-lg bg-[#112E2B] font-mono font-bold text-[#A3E635] shrink-0">
                       {r.placar1Semestre !== null && r.placar2Semestre !== null
                         ? `${r.placar1Semestre} × ${r.placar2Semestre}`
                         : 'VS'}
                     </div>
-                    <div className="text-left">
-                      <p className="font-bold text-white">{r.campeao2Semestre}</p>
-                      <span className="text-[10px] text-slate-400">{r.tema2Semestre}</span>
+                    <div className="flex items-center gap-2 min-w-0 text-left">
+                      {!isPlaceholderTeamName(r.campeao2Semestre) && (
+                        <TeamEscudo nomeTime={r.campeao2Semestre} size="md" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">{r.campeao2Semestre}</p>
+                        <span className="text-[10px] text-slate-400 block truncate">{r.tema2Semestre}</span>
+                      </div>
                     </div>
                   </div>
-                  <div className="pt-2 border-t border-emerald-900/50 flex items-center justify-between text-[11px]">
-                    <span className="text-slate-300">
-                      Troféu: <strong className="text-white">{r.vencedorRecopa}</strong>
+                  <div className="pt-2 border-t border-emerald-900/50 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-300 inline-flex items-center gap-1.5 min-w-0">
+                      <span>Troféu:</span>
+                      {!isPlaceholderTeamName(r.vencedorRecopa) && (
+                        <TeamEscudo nomeTime={r.vencedorRecopa} size="2xs" />
+                      )}
+                      <strong className="text-white truncate">{r.vencedorRecopa}</strong>
                     </span>
-                    <span className="text-slate-400">{r.dataJogo || r.local}</span>
+                    <span className="text-slate-400 shrink-0">{r.dataJogo || r.local}</span>
                   </div>
                 </>
               )}
@@ -467,6 +583,298 @@ export function CampeoesHistoria({
           ))}
         </div>
       </section>
+
+      {/* MAIORES CAMPEÕES (POR JOGADOR / POR TIME) */}
+      <section className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Award className="w-5 h-5 text-amber-500 shrink-0" />
+              <span>Maiores Campeões</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Soma histórica de campeonatos, Copas Vinícius Moreira e Recopas oficiais.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60">
+              {(
+                [
+                  { id: 'jogador' as const, label: 'Por jogador' },
+                  { id: 'time' as const, label: 'Por time' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setRankingModo(tab.id);
+                    setShowAllRanking(false);
+                    setExpandedRankKey(null);
+                  }}
+                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    rankingModo === tab.id
+                      ? 'bg-[#A3E635] text-[#071716]'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <ShareMenuButton
+              compact
+              label="Compartilhar"
+              disabledReason={
+                rankingAtual.length === 0 ? 'Nenhum título registrado ainda' : undefined
+              }
+              onShareImage={() => {
+                const texto = buildTextoMaioresCampeoesWhatsApp({
+                  modo: rankingModo,
+                  items: rankingAtual,
+                });
+                return compartilharImagemMaioresCampeoes({
+                  campeonato: campeonatoShareMeta,
+                  modo: rankingModo,
+                  items: rankingAtual,
+                  shareText: texto,
+                });
+              }}
+              onShareText={() => {
+                const texto = buildTextoMaioresCampeoesWhatsApp({
+                  modo: rankingModo,
+                  items: rankingAtual,
+                });
+                return compartilharTextoWhatsApp('Maiores Campeões — Baba da Chácara', texto);
+              }}
+              onCopyText={() => {
+                const texto = buildTextoMaioresCampeoesWhatsApp({
+                  modo: rankingModo,
+                  items: rankingAtual,
+                });
+                return copiarTextoSeguro(texto);
+              }}
+            />
+          </div>
+        </div>
+
+        {hasConfirmarAtual && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-400/35 rounded-xl px-3 py-2 flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Itens marcados com <strong>⚠ a confirmar</strong> dependem de edição histórica ou vínculo em revisão pela Diretoria.
+            </span>
+          </p>
+        )}
+
+        {rankingVisivel.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
+            Nenhum título oficial registrado nesta categoria ainda.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {rankingVisivel.map((item) => {
+              const isExpanded = expandedRankKey === `${rankingModo}:${item.chave}`;
+              const breakdown = formatBreakdown(item);
+              const isPodium = item.posicao <= 3;
+
+              return (
+                <div
+                  key={`${rankingModo}:${item.chave}`}
+                  className={`rounded-xl border transition-colors ${
+                    isPodium
+                      ? 'bg-amber-400/5 border-amber-400/40'
+                      : 'bg-slate-50 dark:bg-[#071716]/75 border-slate-200 dark:border-emerald-900/50'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedRankKey((prev) =>
+                        prev === `${rankingModo}:${item.chave}`
+                          ? null
+                          : `${rankingModo}:${item.chave}`
+                      )
+                    }
+                    className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-8 text-center font-mono text-sm font-extrabold text-slate-800 dark:text-white shrink-0">
+                        {renderMedal(item.posicao)}
+                      </span>
+                      {rankingModo === 'time' ? (
+                        <TeamEscudo
+                          team={'team' in item ? item.team : undefined}
+                          nomeTime={item.nomeDisplay}
+                          size="xs"
+                        />
+                      ) : (
+                        'team' in item &&
+                        item.team && <TeamEscudo team={item.team} size="2xs" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {item.nomeDisplay}
+                          </span>
+                          {item.aConfirmar && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                              ⚠ a confirmar
+                            </span>
+                          )}
+                        </div>
+                        {breakdown && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {breakdown}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="px-2.5 py-1 rounded-lg bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635] font-mono text-xs font-extrabold tabular-nums">
+                        {item.total} {item.total === 1 ? 'taça' : 'taças'}
+                      </span>
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+
+                  {isExpanded && item.conquistas.length > 0 && (
+                    <div className="px-3.5 pb-3 pt-1 border-t border-slate-200/70 dark:border-emerald-900/40 flex flex-wrap gap-1.5">
+                      {item.conquistas.map((conq: ConquistaTituloItem) => (
+                        <span
+                          key={conq.id}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold border ${
+                            conq.confirmar
+                              ? 'bg-amber-400/15 border-amber-400/40 text-amber-700 dark:text-amber-300'
+                              : 'bg-white dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
+                          }`}
+                        >
+                          <span>{conq.rotulo}</span>
+                          {conq.tema && <span className="opacity-75">· {conq.tema}</span>}
+                          {rankingModo === 'jogador' && conq.timeNome && (
+                            <span className="text-[#65A30D] dark:text-[#A3E635]">
+                              ({conq.timeNome})
+                            </span>
+                          )}
+                          {conq.confirmar && <span>⚠</span>}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {rankingAtual.length > 10 && (
+          <button
+            type="button"
+            onClick={() => setShowAllRanking((p) => !p)}
+            className="w-full min-h-[38px] rounded-xl bg-slate-100 dark:bg-[#071716] hover:bg-slate-200 dark:hover:bg-[#112E2B] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            {showAllRanking
+              ? 'Mostrar Top 10'
+              : `Ver todos (${rankingAtual.length})`}
+          </button>
+        )}
+      </section>
+
+      {/* VIRGENS DE TÍTULOS (recolhida por padrão, sem PII) */}
+      {associados.length > 0 && (
+        <section className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setVirgensExpanded((p) => !p)}
+              className="flex items-center gap-2.5 text-left cursor-pointer min-w-0 flex-1"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                    Virgens de Títulos
+                  </h2>
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 font-mono text-xs font-extrabold text-[#65A30D] dark:text-[#A3E635]">
+                    {titulosCalc.virgens.length}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Quem ainda sonha com a primeira taça
+                </p>
+              </div>
+              {virgensExpanded ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+
+            <ShareMenuButton
+              compact
+              label="Compartilhar"
+              onShareImage={() => {
+                const texto = buildTextoVirgensDeTitulosWhatsApp({
+                  items: titulosCalc.virgens,
+                });
+                return compartilharImagemVirgensDeTitulos({
+                  campeonato: campeonatoShareMeta,
+                  items: titulosCalc.virgens,
+                  shareText: texto,
+                });
+              }}
+              onShareText={() => {
+                const texto = buildTextoVirgensDeTitulosWhatsApp({
+                  items: titulosCalc.virgens,
+                });
+                return compartilharTextoWhatsApp('Virgens de Títulos — Baba da Chácara', texto);
+              }}
+              onCopyText={() => {
+                const texto = buildTextoVirgensDeTitulosWhatsApp({
+                  items: titulosCalc.virgens,
+                });
+                return copiarTextoSeguro(texto);
+              }}
+            />
+          </div>
+
+          {virgensExpanded && (
+            <div className="pt-2 border-t border-slate-100 dark:border-emerald-900/40">
+              {titulosCalc.virgens.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                  Todos os associados oficiais ativos já conquistaram pelo menos um título!
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                  {titulosCalc.virgens.map((v) => (
+                    <div
+                      key={v.associadoId}
+                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {v.team && <TeamEscudo team={v.team} size="2xs" />}
+                        <span className="font-bold text-slate-900 dark:text-white truncate">
+                          {v.nomeDisplay}
+                          {v.ehCapitao ? ' (C)' : ''}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                        {v.ehGoleiro ? 'Goleiro' : v.posicaoCampo}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Galeria de Edições */}
       <section className="space-y-3">
@@ -483,6 +891,16 @@ export function CampeoesHistoria({
 
           {isDirecao && (
             <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+              {onOpenEscudoManager && (
+                <button
+                  type="button"
+                  onClick={onOpenEscudoManager}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Gerenciar Escudos</span>
+                </button>
+              )}
               {onOpenImportarCopaFacil && (
                 <button
                   type="button"
@@ -728,12 +1146,21 @@ export function CampeoesHistoria({
                   </div>
                 ) : (
                   <div className="space-y-2 text-xs">
-                    <p className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
-                      <Award className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                    <p className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+                      {!isPlaceholderTeamName(c.nomeTimeCampeao) ? (
+                        <TeamEscudo nomeTime={c.nomeTimeCampeao} size="sm" />
+                      ) : (
+                        <Award className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                      )}
                       <span>Campeão: {c.nomeTimeCampeao}</span>
                     </p>
-                    <p className="text-slate-600 dark:text-slate-300">
-                      Vice: {c.nomeVice} · Artilheiro: {c.artilheiro}
+                    <p className="text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
+                      <span>Vice:</span>
+                      {!isPlaceholderTeamName(c.nomeVice) && (
+                        <TeamEscudo nomeTime={c.nomeVice} size="2xs" />
+                      )}
+                      <span>{c.nomeVice}</span>
+                      <span>· Artilheiro: {c.artilheiro}</span>
                     </p>
                     {c.placarFinal && (
                       <p className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
@@ -746,10 +1173,23 @@ export function CampeoesHistoria({
                       </p>
                     )}
                     {c.timesParticipantes && c.timesParticipantes.length > 0 && (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                        <Shield className="w-3 h-3 shrink-0" />
-                        <span>Participantes: {c.timesParticipantes.join(' · ')}</span>
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1">
+                          <Shield className="w-3 h-3 shrink-0" />
+                          <span>Participantes:</span>
+                        </span>
+                        {c.timesParticipantes.map((pName, pIdx) => (
+                          <span
+                            key={`${c.id}-part-${pIdx}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 text-slate-700 dark:text-slate-200"
+                          >
+                            {!isPlaceholderTeamName(pName) && (
+                              <TeamEscudo nomeTime={pName} size="2xs" />
+                            )}
+                            <span>{pName}</span>
+                          </span>
+                        ))}
+                      </div>
                     )}
                     {elencoChips.length > 0 && (
                       <div className="pt-1 space-y-1">
@@ -832,7 +1272,12 @@ export function CampeoesHistoria({
                                           {row.posicao ?? idx + 1}º
                                         </td>
                                         <td className="py-1.5 px-2 font-semibold text-slate-800 dark:text-white">
-                                          {row.timeNome}
+                                          <span className="inline-flex items-center gap-1.5">
+                                            {!isPlaceholderTeamName(row.timeNome) && (
+                                              <TeamEscudo nomeTime={row.timeNome} size="xs" />
+                                            )}
+                                            <span>{row.timeNome}</span>
+                                          </span>
                                         </td>
                                         <td className="py-1.5 px-1.5 text-center font-mono font-extrabold text-[#65A30D] dark:text-[#A3E635]">
                                           {row.pontos}
@@ -864,16 +1309,22 @@ export function CampeoesHistoria({
                                       key={`${c.id}-jg-${idx}`}
                                       className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-[#071716]/70 border border-slate-200/70 dark:border-emerald-900/40 flex items-center justify-between gap-2 tabular-nums"
                                     >
-                                      <span className="truncate font-semibold text-slate-800 dark:text-slate-100 text-right flex-1">
-                                        {jg.timeA}
+                                      <span className="inline-flex items-center justify-end gap-1.5 flex-1 min-w-0 font-semibold text-slate-800 dark:text-slate-100 text-right">
+                                        <span className="truncate">{jg.timeA}</span>
+                                        {!isPlaceholderTeamName(jg.timeA) && (
+                                          <TeamEscudo nomeTime={jg.timeA} size="xs" />
+                                        )}
                                       </span>
                                       <span className="px-2 py-0.5 rounded bg-white dark:bg-[#0C2422] font-mono font-extrabold text-slate-900 dark:text-[#A3E635] shrink-0">
                                         {jg.placarA !== null && jg.placarB !== null
                                           ? `${jg.placarA} × ${jg.placarB}`
                                           : '×'}
                                       </span>
-                                      <span className="truncate font-semibold text-slate-800 dark:text-slate-100 text-left flex-1">
-                                        {jg.timeB}
+                                      <span className="inline-flex items-center gap-1.5 flex-1 min-w-0 font-semibold text-slate-800 dark:text-slate-100 text-left">
+                                        {!isPlaceholderTeamName(jg.timeB) && (
+                                          <TeamEscudo nomeTime={jg.timeB} size="xs" />
+                                        )}
+                                        <span className="truncate">{jg.timeB}</span>
                                       </span>
                                     </div>
                                   ))}

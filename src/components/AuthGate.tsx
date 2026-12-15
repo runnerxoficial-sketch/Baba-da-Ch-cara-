@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
@@ -35,6 +35,7 @@ interface AuthGateProps {
   associados: Associado[];
   credenciaisAcesso?: Record<string, CredencialAcessoRegistro>;
   initialProfileHint?: NivelAcesso | null;
+  noticeMessage?: string | null;
   onLoginSuccess: (session: AccessSession) => void;
   onRegisterPendenteAssociado?: (payload: {
     nome: string;
@@ -50,6 +51,7 @@ export function AuthGate({
   associados,
   credenciaisAcesso = {},
   initialProfileHint,
+  noticeMessage,
   onLoginSuccess,
   onRegisterPendenteAssociado,
   asModal = false,
@@ -65,7 +67,13 @@ export function AuthGate({
   const associadosParaSelecao = useMemo(
     () =>
       associados
-        .filter((a) => a.status === 'ativo' && a.aprovado !== false)
+        .filter(
+          (a) =>
+            a.status === 'ativo' &&
+            a.aprovado !== false &&
+            a.ehAssociadoOficial === true &&
+            a.perfil !== 'visitante'
+        )
         .slice()
         .sort((a, b) => (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR')),
     [associados]
@@ -74,6 +82,11 @@ export function AuthGate({
   const [perfilSelecionado, setPerfilSelecionado] = useState<NivelAcesso>(
     initialProfileHint || (asModal ? 'associado' : 'visitante')
   );
+  useEffect(() => {
+    if (initialProfileHint) {
+      setPerfilSelecionado(initialProfileHint);
+    }
+  }, [initialProfileHint]);
   const [diretoriaId, setDiretoriaId] = useState<string>(
     diretoriaIntegrantes[0]?.id || 'assoc-of-01'
   );
@@ -179,6 +192,11 @@ export function AuthGate({
           );
           return false;
         }
+        setErro(
+          serverRes.message ||
+            'O servidor demorou a responder. Verifique a internet e tente de novo.'
+        );
+        return false;
       }
       return true;
     }
@@ -215,6 +233,11 @@ export function AuthGate({
         );
         return false;
       }
+      setErro(
+        serverRes.message ||
+          'O servidor demorou a responder. Verifique a internet e tente de novo.'
+      );
+      return false;
     }
 
     // Fallback offline apenas quando realmente sem internet
@@ -228,6 +251,7 @@ export function AuthGate({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setErro('');
 
     if (perfilSelecionado === 'visitante') {
@@ -279,6 +303,7 @@ export function AuthGate({
   };
 
   const handleAcessoRapido = async (tipo: NivelAcesso, membroId?: string) => {
+    if (loading) return;
     setErro('');
     setPerfilSelecionado(tipo);
     if (tipo === 'visitante') {
@@ -396,6 +421,14 @@ export function AuthGate({
             </button>
           )}
         </div>
+
+        {/* Aviso contextual (ex.: sessão antiga de associado sem ID) */}
+        {noticeMessage && (
+          <div className="p-3 rounded-2xl bg-[#A3E635]/15 border border-[#A3E635]/50 text-xs font-semibold text-[#D9F99D] flex items-center gap-2">
+            <UserRound className="w-4 h-4 text-[#A3E635] shrink-0" />
+            <span>{noticeMessage}</span>
+          </div>
+        )}
 
         {/* Seleção de perfil */}
         <div className="space-y-2">
@@ -700,8 +733,24 @@ export function AuthGate({
             )}
 
             {erro && (
-              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-300 font-medium">
-                {erro}
+              <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-300 font-medium space-y-2">
+                <p>{erro}</p>
+                {perfilSelecionado === 'direcao' && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      if (senha.trim()) {
+                        void handleSubmit({ preventDefault: () => undefined } as React.FormEvent);
+                      } else {
+                        void handleAcessoRapido('direcao', diretoriaId);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-red-500/25 hover:bg-red-500/35 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Tentar novamente
+                  </button>
+                )}
               </div>
             )}
 
@@ -752,15 +801,20 @@ export function AuthGate({
                   disabled={loading}
                   className="w-full min-h-[46px] rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] font-extrabold text-xs sm:text-sm cursor-pointer disabled:opacity-60"
                 >
-                  {loading ? 'Entrando...' : 'Entrar no Sistema'}
+                  {loading
+                    ? perfilSelecionado === 'direcao'
+                      ? 'Validando no servidor...'
+                      : 'Entrando...'
+                    : 'Entrar no Sistema'}
                 </button>
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={() => handleAcessoRapido(perfilSelecionado, diretoriaId)}
-                  className="w-full min-h-[46px] rounded-xl bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-700/60 text-[#A3E635] font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full min-h-[46px] rounded-xl bg-[#112E2B] hover:bg-emerald-900/70 border border-emerald-700/60 text-[#A3E635] font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Sparkles className="w-4 h-4 shrink-0" />
-                  <span>Acesso rápido (9 a 1)</span>
+                  <span>{loading && perfilSelecionado === 'direcao' ? 'Validando...' : 'Acesso rápido (9 a 1)'}</span>
                 </button>
               </div>
 

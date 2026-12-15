@@ -20,19 +20,25 @@ import {
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
-import { VAGAS_CLASSIFICACAO } from '../utils/tournamentEngine';
+import {
+  formatDataBrShort,
+  VAGAS_CLASSIFICACAO,
+} from '../utils/tournamentEngine';
 import {
   buildSimulacaoSnapshot,
   calcularCenarioExtremoTime,
   calcularJogosDecisivosParaTime,
   formatarAproveitamento,
   gerarTextoResumoSimulacao,
+  getJogosPendentesSimulacao,
   JogoDecisivoImpacto,
   MonteCarloResultado,
   runMonteCarloSimulacaoAsync,
   SimulacaoEstadoMapa,
   sortearJogosRestantesSimulados,
+  validarClassificacaoImportadaSimulacao,
 } from '../utils/simuladorEngine';
+import { TeamEscudo } from './TeamEscudo';
 
 interface SimuladorCampeonatoProps {
   campeonatoRotulo: string;
@@ -61,6 +67,8 @@ export function SimuladorCampeonato({
 }: SimuladorCampeonatoProps) {
   const [simulados, setSimulados] = useState<SimulacaoEstadoMapa>({});
   const [considerarMando, setConsiderarMando] = useState(false);
+  const [incluirEmAndamento, setIncluirEmAndamento] = useState(true);
+  const [ignorarBaseImportada, setIgnorarBaseImportada] = useState(false);
   const [monteCarlo, setMonteCarlo] = useState<MonteCarloResultado | null>(null);
   const [timeFocoId, setTimeFocoId] = useState<string>(() => times[0]?.id || '');
   const [sliderPontos, setSliderPontos] = useState<number>(12);
@@ -69,6 +77,25 @@ export function SimuladorCampeonato({
   const [copiadoResumo, setCopiadoResumo] = useState(false);
   const [mostrarComparativo, setMostrarComparativo] = useState(false);
 
+  const jogosPendentesOficiais = useMemo(
+    () => getJogosPendentesSimulacao(jogos, eventos, sumulas),
+    [jogos, eventos, sumulas]
+  );
+
+  const validacaoImportada = useMemo(
+    () =>
+      validarClassificacaoImportadaSimulacao({
+        times,
+        classificacaoImportada,
+        jogosPendentes: jogosPendentesOficiais,
+      }),
+    [times, classificacaoImportada, jogosPendentesOficiais]
+  );
+
+  const effectiveClassificacaoImportada = ignorarBaseImportada
+    ? null
+    : classificacaoImportada;
+
   const snapshot = useMemo(
     () =>
       buildSimulacaoSnapshot({
@@ -76,13 +103,48 @@ export function SimuladorCampeonato({
         jogos,
         eventos,
         sumulas,
-        classificacaoImportada,
+        classificacaoImportada: effectiveClassificacaoImportada,
         simulados,
+        incluirEmAndamento,
       }),
-    [times, jogos, eventos, sumulas, classificacaoImportada, simulados]
+    [
+      times,
+      jogos,
+      eventos,
+      sumulas,
+      effectiveClassificacaoImportada,
+      simulados,
+      incluirEmAndamento,
+    ]
   );
 
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
+  const pastWithoutResultSet = useMemo(
+    () => new Set(snapshot.jogosPassadoSemResultadoIds),
+    [snapshot.jogosPassadoSemResultadoIds]
+  );
+
+  const pendingGroupedBySaturday = useMemo(() => {
+    const map = new Map<number, Jogo[]>();
+    for (const j of snapshot.jogosRestantes) {
+      const r = Math.trunc(Number(j.rodada) || 1);
+      const list = map.get(r) || [];
+      list.push(j);
+      map.set(r, list);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([rodada, list]) => {
+        const firstIso = list.find((g) => g.dataIso)?.dataIso;
+        const firstRotulo = list.find((g) => g.rotuloData)?.rotuloData;
+        const dataBr = formatDataBrShort(firstIso, firstRotulo);
+        const titulo =
+          rodada >= 1 && rodada <= 3
+            ? `${rodada}º Sábado${dataBr ? ` · ${dataBr}` : ''}`
+            : `${rodada}ª Rodada${dataBr ? ` · ${dataBr}` : ''}`;
+        return { rodada, titulo, jogos: list };
+      });
+  }, [snapshot.jogosRestantes]);
 
   // Mantém time foco válido
   const effectiveTimeFocoId = useMemo(() => {
@@ -97,16 +159,26 @@ export function SimuladorCampeonato({
       jogos,
       eventos,
       sumulas,
-      classificacaoImportada,
+      classificacaoImportada: effectiveClassificacaoImportada,
       simulados,
       considerarMando,
+      incluirEmAndamento,
       onProgress: (res) => {
         setMonteCarlo(res);
       },
     });
     setJogosDecisivos(null);
     return cancel;
-  }, [times, jogos, eventos, sumulas, classificacaoImportada, simulados, considerarMando]);
+  }, [
+    times,
+    jogos,
+    eventos,
+    sumulas,
+    effectiveClassificacaoImportada,
+    simulados,
+    considerarMando,
+    incluirEmAndamento,
+  ]);
 
   // Atualiza valor inicial do slider para o intervalo plausível do time foco
   const linhaFoco = useMemo(
@@ -133,9 +205,10 @@ export function SimuladorCampeonato({
       jogos,
       eventos,
       sumulas,
-      classificacaoImportada,
+      classificacaoImportada: effectiveClassificacaoImportada,
       simulados,
       notaCorte90: monteCarlo?.notaCorte.pct90,
+      incluirEmAndamento,
     });
   }, [
     effectiveTimeFocoId,
@@ -143,9 +216,10 @@ export function SimuladorCampeonato({
     jogos,
     eventos,
     sumulas,
-    classificacaoImportada,
+    effectiveClassificacaoImportada,
     simulados,
     monteCarlo?.notaCorte.pct90,
+    incluirEmAndamento,
   ]);
 
   const handleSetPlacarJogo = (jogoId: string, gM: number | null, gV: number | null, travado = true) => {
@@ -213,9 +287,10 @@ export function SimuladorCampeonato({
           jogos,
           eventos,
           sumulas,
-          classificacaoImportada,
+          classificacaoImportada: effectiveClassificacaoImportada,
           simulados,
           considerarMando,
+          incluirEmAndamento,
         });
         setJogosDecisivos(res);
       } finally {
@@ -262,7 +337,49 @@ export function SimuladorCampeonato({
         </button>
       </div>
 
-      {snapshot.usandoBaseImportada && (
+      {classificacaoImportada && classificacaoImportada.length > 0 && !validacaoImportada.valida && (
+        <div className="rounded-xl px-4 py-3 bg-amber-500/15 border border-amber-500/50 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-extrabold">
+                {ignorarBaseImportada
+                  ? 'Usando classificação calculada pelos jogos (base importada ignorada nesta simulação)'
+                  : 'A classificação importada e a tabela de jogos não coincidem'}
+              </p>
+              <p className="text-[11px] opacity-90">
+                {validacaoImportada.detalhesPorTime
+                  .filter((d) => d.soma !== d.esperado)
+                  .slice(0, 3)
+                  .map(
+                    (d) =>
+                      `${d.nomeTime}: ${d.jogosImportados} importado(s) + ${d.jogosPendentes} pendente(s) ≠ ${d.esperado}`
+                  )
+                  .join(' · ')}
+              </p>
+            </div>
+          </div>
+          {!ignorarBaseImportada ? (
+            <button
+              type="button"
+              onClick={() => setIgnorarBaseImportada(true)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer shrink-0"
+            >
+              Usar classificação calculada pelos jogos
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setIgnorarBaseImportada(false)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#071716] border border-amber-500/40 text-xs font-bold cursor-pointer shrink-0"
+            >
+              Voltar à base importada
+            </button>
+          )}
+        </div>
+      )}
+
+      {snapshot.usandoBaseImportada && validacaoImportada.valida && (
         <div className="rounded-xl px-3.5 py-2.5 bg-sky-500/10 border border-sky-500/40 text-xs text-sky-700 dark:text-sky-300 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>
@@ -271,62 +388,105 @@ export function SimuladorCampeonato({
         </div>
       )}
 
-      {/* Barra de Ações do Simulador */}
-      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleSortearRestantes}
-            disabled={snapshot.jogosRestantes.length === 0}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Dices className="w-3.5 h-3.5" />
-            <span>Sortear restantes</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleResetAll}
-            disabled={simuladosCount === 0}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Eraser className="w-3.5 h-3.5" />
-            <span>Limpar jogos simulados</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleCopyResumo}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            {copiadoResumo ? (
-              <Check className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
+      {/* Barra de Ações + Resumo dos Jogos do Simulador */}
+      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 text-xs">
+          <p className="font-mono font-bold text-slate-800 dark:text-slate-200">
+            Finalizados: {snapshot.jogosFinalizadosBase.length} · Em andamento:{' '}
+            {snapshot.jogosEmAndamentoBase.length} · Pendentes (simuláveis):{' '}
+            {snapshot.jogosRestantes.length}
+            {snapshot.duplicadosIgnoradosCount > 0 && (
+              <span className="ml-2 text-amber-600 dark:text-amber-300">
+                · {snapshot.duplicadosIgnoradosCount} duplicado(s) ignorado(s)
+              </span>
             )}
-            <span>{copiadoResumo ? 'Resumo copiado!' : 'Copiar resumo'}</span>
-          </button>
+          </p>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              Jogos em andamento:
+            </span>
+            <button
+              type="button"
+              onClick={() => setIncluirEmAndamento(true)}
+              className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                incluirEmAndamento
+                  ? 'bg-[#A3E635] text-[#071716]'
+                  : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Usar placar atual
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncluirEmAndamento(false)}
+              className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                !incluirEmAndamento
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Ignorar
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-600 dark:text-slate-300 font-semibold">
-            <input
-              type="checkbox"
-              checked={considerarMando}
-              onChange={(e) => setConsiderarMando(e.target.checked)}
-              className="rounded border-emerald-700 accent-[#A3E635]"
-            />
-            <span>Considerar mando</span>
-          </label>
-          <button
-            type="button"
-            onClick={() => setMostrarComparativo((v) => !v)}
-            className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold border cursor-pointer ${
-              mostrarComparativo
-                ? 'bg-sky-500/15 border-sky-500/50 text-sky-600 dark:text-sky-300'
-                : 'bg-slate-50 dark:bg-[#071716] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            {mostrarComparativo ? 'Ocultar Oficial × Simulado' : 'Comparar Oficial × Simulado'}
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSortearRestantes}
+              disabled={snapshot.jogosRestantes.length === 0}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Dices className="w-3.5 h-3.5" />
+              <span>Sortear restantes</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleResetAll}
+              disabled={simuladosCount === 0}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              <span>Limpar jogos simulados</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyResumo}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiadoResumo ? (
+                <Check className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiadoResumo ? 'Resumo copiado!' : 'Copiar resumo'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-600 dark:text-slate-300 font-semibold">
+              <input
+                type="checkbox"
+                checked={considerarMando}
+                onChange={(e) => setConsiderarMando(e.target.checked)}
+                className="rounded border-emerald-700 accent-[#A3E635]"
+              />
+              <span>Considerar mando</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => setMostrarComparativo((v) => !v)}
+              className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold border cursor-pointer ${
+                mostrarComparativo
+                  ? 'bg-sky-500/15 border-sky-500/50 text-sky-600 dark:text-sky-300'
+                  : 'bg-slate-50 dark:bg-[#071716] border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {mostrarComparativo ? 'Ocultar Oficial × Simulado' : 'Comparar Oficial × Simulado'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -416,10 +576,7 @@ export function SimuladorCampeonato({
                     </td>
                     <td className="py-3 px-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0"
-                          style={{ backgroundColor: row.time.corPrimaria }}
-                        />
+                        <TeamEscudo team={row.time} size="sm" />
                         <span className="font-display font-bold text-slate-900 dark:text-white truncate">
                           {row.time.nomeTime}
                         </span>
@@ -529,10 +686,12 @@ export function SimuladorCampeonato({
               <p className="font-bold text-slate-700 dark:text-slate-200">Tabela Oficial Atual</p>
               {snapshot.linhasOficiais.map((l, i) => (
                 <div key={l.time.id} className="flex items-center justify-between py-1 border-b border-slate-200/60 dark:border-emerald-900/30 last:border-0">
-                  <span className="font-semibold">
-                    {i + 1}º {l.time.nomeTime}
+                  <span className="font-semibold inline-flex items-center gap-1.5 min-w-0">
+                    <span>{i + 1}º</span>
+                    <TeamEscudo team={l.time} size="2xs" />
+                    <span className="truncate">{l.time.nomeTime}</span>
                   </span>
-                  <span className="font-mono">
+                  <span className="font-mono shrink-0">
                     {l.pontos} pts · {formatarAproveitamento(l.aproveitamento)}
                   </span>
                 </div>
@@ -542,11 +701,15 @@ export function SimuladorCampeonato({
               <p className="font-bold text-amber-800 dark:text-amber-200">Cenário Simulado</p>
               {snapshot.linhasSimuladas.map((l, i) => (
                 <div key={l.time.id} className="flex items-center justify-between py-1 border-b border-amber-500/20 last:border-0">
-                  <span className="font-semibold">
-                    {i + 1}º {l.time.nomeTime}{' '}
-                    {l.diffPosicao > 0 ? `(↑${l.diffPosicao})` : l.diffPosicao < 0 ? `(↓${Math.abs(l.diffPosicao)})` : ''}
+                  <span className="font-semibold inline-flex items-center gap-1.5 min-w-0">
+                    <span>{i + 1}º</span>
+                    <TeamEscudo team={l.time} size="2xs" />
+                    <span className="truncate">
+                      {l.time.nomeTime}{' '}
+                      {l.diffPosicao > 0 ? `(↑${l.diffPosicao})` : l.diffPosicao < 0 ? `(↓${Math.abs(l.diffPosicao)})` : ''}
+                    </span>
                   </span>
-                  <span className="font-mono font-bold">
+                  <span className="font-mono font-bold shrink-0">
                     {l.pontos} pts · {formatarAproveitamento(l.aproveitamento)}
                   </span>
                 </div>
@@ -556,142 +719,228 @@ export function SimuladorCampeonato({
         </div>
       )}
 
-      {/* Simulador Manual "E se..." para jogos restantes */}
-      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+      {/* Jogos em Andamento ou Súmula Iniciada (não simuláveis, base automática por eventos) */}
+      {snapshot.jogosEmAndamentoBase.length > 0 && (
+        <div className="bg-white dark:bg-[#0C2422] border border-emerald-500/40 rounded-2xl p-4 sm:p-5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                Jogos em andamento / súmula iniciada ({snapshot.jogosEmAndamentoBase.length})
+              </h4>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {incluirEmAndamento
+                  ? 'Não são editáveis nem entram como pendentes; o placar atual calculado pelos eventos já entra na base da tabela.'
+                  : 'Opção "Ignorar" ativa: estes jogos estão fora da simulação e não entram na base até serem finalizados.'}
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {snapshot.jogosEmAndamentoBase.map(({ jogo: j, placarMandante, placarVisitante }) => {
+              const mandante = teamMap.get(j.timeMandanteId);
+              const visitante = teamMap.get(j.timeVisitanteId);
+              return (
+                <div
+                  key={j.id}
+                  className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      JOGO {String(j.numeroJogo ?? '').padStart(2, '0')} · {j.rodada}ª RODADA
+                      {j.dataIso ? ` · ${formatDataBrShort(j.dataIso, j.rotuloData)}` : ''}
+                    </p>
+                    <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                      <TeamEscudo team={mandante} teamId={j.timeMandanteId} size="xs" />
+                      <span>{mandante?.nomeTime || 'Mandante'}</span>
+                      <span className="text-[#65A30D] dark:text-[#A3E635]">
+                        {placarMandante} × {placarVisitante}
+                      </span>
+                      <TeamEscudo team={visitante} teamId={j.timeVisitanteId} size="xs" />
+                      <span>{visitante?.nomeTime || 'Visitante'}</span>
+                    </p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-700 dark:text-[#A3E635] text-[10px] font-extrabold shrink-0">
+                    Em andamento (placar atual {placarMandante}×{placarVisitante})
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Simulador Manual "E se..." apenas para jogos pendentes agrupados por Sábado */}
+      <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h4 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-              Jogos Restantes (&quot;E se...&quot;)
+              Jogos Restantes Pendentes (&quot;E se...&quot;)
             </h4>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Preencha placares ou escolha V mandante / Empate / V visitante. Jogos preenchidos ficam travados no Monte Carlo.
+              Lista apenas os jogos pendentes (agendados/adiados sem placar, sem eventos e sem súmula iniciada).
             </p>
           </div>
           <span className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400">
-            {snapshot.jogosRestantes.length} restante(s)
+            {snapshot.jogosRestantes.length} pendente(s)
           </span>
         </div>
 
         {snapshot.jogosRestantes.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-            Todos os jogos da fase classificatória já estão finalizados.
+            {snapshot.jogosEmAndamentoBase.length > 0
+              ? `Nenhum jogo pendente simulável no momento (${snapshot.jogosEmAndamentoBase.length} em andamento).`
+              : 'Todos os jogos da fase classificatória já estão finalizados.'}
           </p>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {snapshot.jogosRestantes.map((j) => {
-              const mandante = teamMap.get(j.timeMandanteId);
-              const visitante = teamMap.get(j.timeVisitanteId);
-              const sim = simulados[j.id];
-              const gM = sim?.placarMandante ?? null;
-              const gV = sim?.placarVisitante ?? null;
-              const hasScore = gM !== null && gV !== null;
-
-              return (
-                <div
-                  key={j.id}
-                  className={`p-3 rounded-xl border space-y-2.5 ${
-                    hasScore
-                      ? 'bg-amber-500/8 border-amber-500/45'
-                      : 'bg-slate-50 dark:bg-[#071716]/70 border-slate-200 dark:border-emerald-900/50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    <span>
-                      JOGO {String(j.numeroJogo ?? '').padStart(2, '0')} · {j.rodada}ª RODADA
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {sim?.travado && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-400/25 text-amber-700 dark:text-amber-300 font-bold">
-                          <Lock className="w-2.5 h-2.5" />
-                          Travado
-                        </span>
-                      )}
-                      {hasScore && (
-                        <button
-                          type="button"
-                          onClick={() => handleSetPlacarJogo(j.id, null, null, false)}
-                          className="text-red-500 hover:underline font-bold cursor-pointer"
-                        >
-                          Limpar
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white text-right truncate">
-                      {mandante?.nomeTime || 'Mandante'}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        min={0}
-                        max={20}
-                        aria-label={`Gols simulados ${mandante?.nomeTime || 'Mandante'}`}
-                        value={gM === null ? '' : gM}
-                        onChange={(e) => {
-                          const val = clampPlacar(e.target.value);
-                          handleSetPlacarJogo(j.id, val, val !== null && gV === null ? 0 : gV, true);
-                        }}
-                        className="w-11 min-h-[34px] rounded-lg border border-slate-300 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-center font-mono font-bold text-xs"
-                      />
-                      <span className="text-slate-400 font-bold">×</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={20}
-                        aria-label={`Gols simulados ${visitante?.nomeTime || 'Visitante'}`}
-                        value={gV === null ? '' : gV}
-                        onChange={(e) => {
-                          const val = clampPlacar(e.target.value);
-                          handleSetPlacarJogo(j.id, val !== null && gM === null ? 0 : gM, val, true);
-                        }}
-                        className="w-11 min-h-[34px] rounded-lg border border-slate-300 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-center font-mono font-bold text-xs"
-                      />
-                    </div>
-                    <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {visitante?.nomeTime || 'Visitante'}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => handleQuickOutcome(j.id, 'M')}
-                      className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
-                        hasScore && gM! > gV!
-                          ? 'bg-[#A3E635] text-[#071716]'
-                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      V {mandante?.sigla || 'Mand.'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleQuickOutcome(j.id, 'E')}
-                      className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
-                        hasScore && gM === gV
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      Empate
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleQuickOutcome(j.id, 'V')}
-                      className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
-                        hasScore && gV! > gM!
-                          ? 'bg-[#A3E635] text-[#071716]'
-                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      V {visitante?.sigla || 'Visit.'}
-                    </button>
-                  </div>
+          <div className="space-y-4">
+            {pendingGroupedBySaturday.map((grupo) => (
+              <div key={grupo.rodada} className="space-y-2.5">
+                <div className="flex items-center justify-between border-b border-slate-200 dark:border-emerald-900/50 pb-1.5">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-[#A3E635]">
+                    {grupo.titulo}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {grupo.jogos.length} jogo(s)
+                  </span>
                 </div>
-              );
-            })}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {grupo.jogos.map((j) => {
+                    const mandante = teamMap.get(j.timeMandanteId);
+                    const visitante = teamMap.get(j.timeVisitanteId);
+                    const sim = simulados[j.id];
+                    const gM = sim?.placarMandante ?? null;
+                    const gV = sim?.placarVisitante ?? null;
+                    const hasScore = gM !== null && gV !== null;
+                    const isPastWithoutResult = pastWithoutResultSet.has(j.id);
+
+                    return (
+                      <div
+                        key={j.id}
+                        className={`p-3 rounded-xl border space-y-2.5 ${
+                          hasScore
+                            ? 'bg-amber-500/8 border-amber-500/45'
+                            : isPastWithoutResult
+                            ? 'bg-amber-500/5 border-amber-500/50'
+                            : 'bg-slate-50 dark:bg-[#071716]/70 border-slate-200 dark:border-emerald-900/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          <span>
+                            JOGO {String(j.numeroJogo ?? '').padStart(2, '0')} · {j.rodada}ª RODADA
+                            {j.dataIso ? ` · ${formatDataBrShort(j.dataIso, j.rotuloData)}` : ''}
+                            {j.horario ? ` · ${j.horario}` : ''}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {sim?.travado && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-400/25 text-amber-700 dark:text-amber-300 font-bold">
+                                <Lock className="w-2.5 h-2.5" />
+                                Travado
+                              </span>
+                            )}
+                            {hasScore && (
+                              <button
+                                type="button"
+                                onClick={() => handleSetPlacarJogo(j.id, null, null, false)}
+                                className="text-red-500 hover:underline font-bold cursor-pointer"
+                              >
+                                Limpar
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isPastWithoutResult && (
+                          <div className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                            <span>
+                              Data já passou e não há resultado: confirme se foi realizado ou corrija a tabela
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                          <div className="flex items-center justify-end gap-1.5 min-w-0">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white text-right truncate">
+                              {mandante?.nomeTime || 'Mandante'}
+                            </span>
+                            <TeamEscudo team={mandante} teamId={j.timeMandanteId} size="xs" />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0}
+                              max={20}
+                              aria-label={`Gols simulados ${mandante?.nomeTime || 'Mandante'}`}
+                              value={gM === null ? '' : gM}
+                              onChange={(e) => {
+                                const val = clampPlacar(e.target.value);
+                                handleSetPlacarJogo(j.id, val, val !== null && gV === null ? 0 : gV, true);
+                              }}
+                              className="w-11 min-h-[34px] rounded-lg border border-slate-300 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-center font-mono font-bold text-xs"
+                            />
+                            <span className="text-slate-400 font-bold">×</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={20}
+                              aria-label={`Gols simulados ${visitante?.nomeTime || 'Visitante'}`}
+                              value={gV === null ? '' : gV}
+                              onChange={(e) => {
+                                const val = clampPlacar(e.target.value);
+                                handleSetPlacarJogo(j.id, val !== null && gM === null ? 0 : gM, val, true);
+                              }}
+                              className="w-11 min-h-[34px] rounded-lg border border-slate-300 dark:border-emerald-900/70 bg-white dark:bg-[#0C2422] text-center font-mono font-bold text-xs"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <TeamEscudo team={visitante} teamId={j.timeVisitanteId} size="xs" />
+                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {visitante?.nomeTime || 'Visitante'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => handleQuickOutcome(j.id, 'M')}
+                            className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
+                              hasScore && gM! > gV!
+                                ? 'bg-[#A3E635] text-[#071716]'
+                                : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            V {mandante?.sigla || 'Mand.'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickOutcome(j.id, 'E')}
+                            className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
+                              hasScore && gM === gV
+                                ? 'bg-amber-400 text-slate-950'
+                                : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Empate
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickOutcome(j.id, 'V')}
+                            className={`min-h-[30px] px-2 rounded-lg font-bold cursor-pointer ${
+                              hasScore && gV! > gM!
+                                ? 'bg-[#A3E635] text-[#071716]'
+                                : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            V {visitante?.sigla || 'Visit.'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -802,9 +1051,13 @@ export function SimuladorCampeonato({
                         key={item.jogo.id}
                         className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-1 text-[11px]"
                       >
-                        <div className="flex items-center justify-between font-bold">
-                          <span>
-                            {item.mandante.nomeTime} × {item.visitante.nomeTime}
+                        <div className="flex items-center justify-between font-bold gap-2">
+                          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                            <TeamEscudo team={item.mandante} size="2xs" />
+                            <span className="truncate">{item.mandante.nomeTime}</span>
+                            <span>×</span>
+                            <TeamEscudo team={item.visitante} size="2xs" />
+                            <span className="truncate">{item.visitante.nomeTime}</span>
                           </span>
                           <span className="font-mono text-sky-500">
                             Impacto ±{item.swingMax.toFixed(1)}%

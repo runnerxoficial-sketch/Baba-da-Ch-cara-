@@ -16,6 +16,7 @@ import {
   Radio,
   Share2,
   Shield,
+  Star,
   Trophy,
   UserX,
   Wallet,
@@ -33,6 +34,7 @@ import {
   Jogo,
   JogoEvento,
   NivelAcesso,
+  NotaResumoDoc,
   ParticipacaoMensal,
   SumulaJogo,
   TabId,
@@ -42,6 +44,7 @@ import {
   calcularArtilhariaDoAno,
   calcularRankingCapasDoAno,
 } from '../utils/capasArtilharia';
+import { formatNotaMediaPt, isJogadorLinhaElegivel } from '../utils/notasJogadores';
 import {
   calcularEstatisticasJogadores,
   calcularPlacarPorEventos,
@@ -50,6 +53,7 @@ import {
 } from '../utils/tournamentEngine';
 import { FullRepairExecutionResult } from '../utils/rosterRepair';
 import { PublicPublishResult } from '../services/firestoreSync';
+import { TeamEscudo } from './TeamEscudo';
 
 interface HubInicioProps {
   nivelAcesso: NivelAcesso;
@@ -87,6 +91,8 @@ interface HubInicioProps {
   onOpenDisciplinaAnual?: () => void;
   isPublicVisitor?: boolean;
   onOpenLogin?: () => void;
+  notasResumo?: NotaResumoDoc | null;
+  notasResumoAno?: number;
   onRepararTudo?: () => Promise<{
     repair: FullRepairExecutionResult;
     publishRes: PublicPublishResult;
@@ -144,6 +150,8 @@ export function HubInicio({
   onOpenDisciplinaAnual,
   isPublicVisitor = false,
   onOpenLogin,
+  notasResumo,
+  notasResumoAno,
   onRepararTudo,
 }: HubInicioProps) {
   const [copiedPix, setCopiedPix] = useState(false);
@@ -544,17 +552,27 @@ export function HubInicio({
             return (
               <>
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-[#071716]/70 border border-emerald-900/60 rounded-2xl px-4 py-4 mb-4">
-                  <div className="text-right min-w-0">
-                    <p className="font-display text-sm sm:text-xl font-bold truncate">
+                  <div className="flex items-center justify-end gap-2 min-w-0">
+                    <p className="font-display text-sm sm:text-xl font-bold truncate text-right">
                       {liveMandante?.nomeTime ||
                         `Time não encontrado (${liveMatchData.jogo.timeMandanteId})`}
                     </p>
+                    <TeamEscudo
+                      team={liveMandante}
+                      teamId={liveMatchData.jogo.timeMandanteId}
+                      size="md"
+                    />
                   </div>
                   <div className="font-display text-4xl sm:text-5xl font-extrabold text-[#A3E635] tabular-nums px-2">
                     {liveMatchData.placar.mandante} × {liveMatchData.placar.visitante}
                   </div>
-                  <div className="text-left min-w-0">
-                    <p className="font-display text-sm sm:text-xl font-bold truncate">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TeamEscudo
+                      team={liveVisitante}
+                      teamId={liveMatchData.jogo.timeVisitanteId}
+                      size="md"
+                    />
+                    <p className="font-display text-sm sm:text-xl font-bold truncate text-left">
                       {liveVisitante?.nomeTime ||
                         `Time não encontrado (${liveMatchData.jogo.timeVisitanteId})`}
                     </p>
@@ -680,7 +698,7 @@ export function HubInicio({
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
               Gestão oficial sob presidência de <strong className="text-white">{configuracoes.presidente}</strong> na{' '}
-              <strong className="text-white">{campeonato.localPadrao}</strong>. 5 equipes em turno e returno (20 jogos) + Grande Final.
+              <strong className="text-white">{campeonato.localPadrao}</strong>. 5 equipes em 3 sábados (20 jogos) + Grande Final.
             </p>
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
@@ -772,9 +790,10 @@ export function HubInicio({
             ) : (
               <div className="flex items-center justify-between gap-2 py-2 px-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: teamMap.get(nextJogo.timeMandanteId)?.corPrimaria || '#64748B' }}
+                  <TeamEscudo
+                    team={teamMap.get(nextJogo.timeMandanteId)}
+                    teamId={nextJogo.timeMandanteId}
+                    size="sm"
                   />
                   <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
                     {teamMap.get(nextJogo.timeMandanteId)?.nomeTime ||
@@ -787,9 +806,10 @@ export function HubInicio({
                     {teamMap.get(nextJogo.timeVisitanteId)?.nomeTime ||
                       `Time não encontrado (${nextJogo.timeVisitanteId})`}
                   </span>
-                  <span
-                    className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: teamMap.get(nextJogo.timeVisitanteId)?.corPrimaria || '#64748B' }}
+                  <TeamEscudo
+                    team={teamMap.get(nextJogo.timeVisitanteId)}
+                    teamId={nextJogo.timeVisitanteId}
+                    size="sm"
                   />
                 </div>
               </div>
@@ -839,17 +859,31 @@ export function HubInicio({
               return (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 py-2.5 px-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50">
-                    <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {lastMandante?.nomeTime ||
-                        `Time não encontrado (${lastResult.timeMandanteId})`}
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <TeamEscudo
+                        team={lastMandante}
+                        teamId={lastResult.timeMandanteId}
+                        size="sm"
+                      />
+                      <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {lastMandante?.nomeTime ||
+                          `Time não encontrado (${lastResult.timeMandanteId})`}
+                      </span>
+                    </div>
                     <span className="font-display text-xl font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums shrink-0">
                       {placar ? `${placar.mandante} × ${placar.visitante}` : '0 × 0'}
                     </span>
-                    <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate text-right">
-                      {lastVisitante?.nomeTime ||
-                        `Time não encontrado (${lastResult.timeVisitanteId})`}
-                    </span>
+                    <div className="flex items-center justify-end gap-2 min-w-0">
+                      <span className="font-display text-sm font-bold text-slate-900 dark:text-white truncate text-right">
+                        {lastVisitante?.nomeTime ||
+                          `Time não encontrado (${lastResult.timeVisitanteId})`}
+                      </span>
+                      <TeamEscudo
+                        team={lastVisitante}
+                        teamId={lastResult.timeVisitanteId}
+                        size="sm"
+                      />
+                    </div>
                   </div>
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span>
@@ -905,10 +939,7 @@ export function HubInicio({
                   <span className="font-mono text-xs font-bold text-slate-500 dark:text-slate-400 w-5">
                     {idx + 1}º
                   </span>
-                  <span
-                    className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: row.time.corPrimaria }}
-                  />
+                  <TeamEscudo team={row.time} size="sm" />
                   <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                     {row.time.nomeTime}
                   </span>
@@ -1071,6 +1102,76 @@ export function HubInicio({
           )}
         </div>
       )}
+
+      {/* Minha Nota (visível somente para associado ou direção logados; nunca para visitante) */}
+      {nivelAcesso !== 'visitante' && currentUser && (() => {
+        const isLinha = isJogadorLinhaElegivel(currentUser);
+        const minhaNotaResumo = notasResumo?.medias?.[currentUser.id];
+        const anoExibido = notasResumo?.ano || notasResumoAno || currentYear;
+        return (
+          <section className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Star className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Minha nota ({anoExibido})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectAssociado(currentUser)}
+                className="text-xs font-semibold text-[#65A30D] dark:text-[#A3E635] hover:underline cursor-pointer"
+              >
+                Ver meu perfil →
+              </button>
+            </div>
+
+            {!isLinha ? (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 text-xs text-slate-600 dark:text-slate-300">
+                Goleiros não são avaliados.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Média no Baba
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Escala de 0 a 10
+                    </p>
+                  </div>
+                  <span className="font-display text-xl sm:text-2xl font-extrabold text-[#65A30D] dark:text-[#A3E635] tabular-nums">
+                    {typeof minhaNotaResumo?.baba === 'number'
+                      ? formatNotaMediaPt(minhaNotaResumo.baba, 1)
+                      : 'Sem nota ainda'}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Média no Campeonato
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Escala de 0 a 5
+                    </p>
+                  </div>
+                  <span className="font-display text-xl sm:text-2xl font-extrabold text-amber-500 tabular-nums">
+                    {typeof minhaNotaResumo?.campeonato === 'number'
+                      ? formatNotaMediaPt(minhaNotaResumo.campeonato, 1)
+                      : 'Sem nota ainda'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Média das notas da Diretoria no Baba; média das notas dos capitães no campeonato.
+            </p>
+          </section>
+        );
+      })()}
 
       {/* Aviso da Direção + Mensalidade/PIX + Canais Oficiais */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

@@ -6,6 +6,8 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Crown,
@@ -17,6 +19,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -40,13 +43,14 @@ import {
   ZonaCampo,
 } from '../types/club';
 import { getTodayIsoLocal } from '../utils/financeiroHelpers';
+import { isJogadorLinhaElegivel, sanitizeNotasCapitaoMap } from '../utils/notasJogadores';
 import { ADMIN_NOME, getCapitaesObrigatoriosDosTimes } from '../utils/phoneAuth';
+import { TeamEscudo } from './TeamEscudo';
 import {
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
   getDiasDeVotacao,
   getJogadoresQueAtuaramNaRodada,
-  getOrdinalRodadaEscolhaLabel,
   RODADA_SELECAO_CAMPEONATO,
 } from '../utils/tournamentEngine';
 import {
@@ -112,7 +116,7 @@ interface VotacaoCapitaesTabProps {
 }
 
 export function getDiaSelectionKey(d: { rodadaRef: number; dataIso: string }): string {
-  return d.dataIso ? `iso:${d.dataIso}` : `ref:${d.rodadaRef}`;
+  return d.dataIso ? `iso:${d.dataIso}:ref:${d.rodadaRef}` : `ref:${d.rodadaRef}`;
 }
 
 export function selectDefaultDiaDeVotacao<
@@ -226,34 +230,8 @@ export function VotacaoCapitaesTab({
   guestInviteContext = null,
 }: VotacaoCapitaesTabProps) {
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
-  const diasDeVotacao = useMemo(() => {
-    const byMatchDays = getDiasDeVotacao(jogos);
-    const knownRefs = new Set(byMatchDays.map((d) => d.rodadaRef));
-    const extras = Array.from(
-      new Set([
-        ...Object.keys(selecaoPrazos)
-          .map(Number)
-          .filter((n) => Number.isFinite(n) && n >= 1 && n < RODADA_SELECAO_CAMPEONATO),
-        ...votosCapitaes
-          .map((v) => v.rodada)
-          .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
-        ...revelacoesRodada
-          .map((r) => r.rodada)
-          .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO),
-      ])
-    )
-      .filter((r) => !knownRefs.has(r))
-      .sort((a, b) => a - b)
-      .map((r) => ({
-        rodadaRef: r,
-        dataIso: '',
-        dataFormatada: '',
-        ordinalLabel: getOrdinalRodadaEscolhaLabel(r),
-        tituloCompleto: `${getOrdinalRodadaEscolhaLabel(r)} (Dia ${r})`,
-        jogosDoDia: [] as Jogo[],
-      }));
-    return [...byMatchDays, ...extras];
-  }, [jogos, selecaoPrazos, votosCapitaes, revelacoesRodada]);
+  // Estrutura estrita em 3 Sábados (Dia 1, Dia 2 e Dia 3 com Final inclusa) — sem 4ª ou 5ª sessão extra
+  const diasDeVotacao = useMemo(() => getDiasDeVotacao(jogos), [jogos]);
 
   const hasManualDiaSelectionRef = useRef(false);
   const [selectedDiaKey, setSelectedDiaKey] = useState<string>(() => {
@@ -516,15 +494,28 @@ export function VotacaoCapitaesTab({
 
   const roundVotes = useMemo(() => {
     const map = new Map<string, VotoCapitaoRodada>();
+    const matchesActiveDia = (r: number) =>
+      activeRodada === 3
+        ? r >= 3 && r < RODADA_SELECAO_CAMPEONATO
+        : r === activeRodada;
+
+    // Primeiro carrega eventuais votos legados (>3 e <50) no 3º dia, depois os do activeRodada têm precedência
+    if (activeRodada === 3) {
+      for (const v of votosCapitaes) {
+        if (v.rodada > 3 && v.rodada < RODADA_SELECAO_CAMPEONATO) {
+          map.set(v.eleitorId || v.capitaoAssociadoId || v.id, v);
+        }
+      }
+    }
     for (const v of votosCapitaes) {
       if (v.rodada === activeRodada) {
-        map.set(v.id || v.eleitorId || v.capitaoAssociadoId, v);
+        map.set(v.eleitorId || v.capitaoAssociadoId || v.id, v);
       }
     }
     if (directRoundVotesState.rodada === activeRodada) {
       for (const v of directRoundVotesState.votos) {
-        if (v.rodada === activeRodada) {
-          map.set(v.id || v.eleitorId || v.capitaoAssociadoId, v);
+        if (matchesActiveDia(v.rodada)) {
+          map.set(v.eleitorId || v.capitaoAssociadoId || v.id, v);
         }
       }
     }
@@ -533,11 +524,23 @@ export function VotacaoCapitaesTab({
     );
   }, [votosCapitaes, directRoundVotesState, activeRodada]);
   const roundAnulacoes = useMemo(
-    () => anulacoesVoto.filter((a) => a.rodada === activeRodada),
+    () =>
+      anulacoesVoto.filter((a) =>
+        activeRodada === 3
+          ? a.rodada >= 3 && a.rodada < RODADA_SELECAO_CAMPEONATO
+          : a.rodada === activeRodada
+      ),
     [anulacoesVoto, activeRodada]
   );
   const revelacaoAtiva = useMemo(
-    () => revelacoesRodada.find((r) => r.rodada === activeRodada) ?? null,
+    () =>
+      revelacoesRodada.find((r) => r.rodada === activeRodada) ??
+      (activeRodada === 3
+        ? revelacoesRodada.find(
+            (r) => r.rodada > 3 && r.rodada < RODADA_SELECAO_CAMPEONATO
+          )
+        : undefined) ??
+      null,
     [revelacoesRodada, activeRodada]
   );
 
@@ -632,12 +635,16 @@ export function VotacaoCapitaesTab({
     serverExistingVotes,
   ]);
 
-  // Estado da cédula do Capitão (1 GOL + 6 Linha + ★ Melhor)
+  // Estado da cédula do Capitão (1 GOL + 6 Linha + ★ Melhor + Notas opcionais 0..5)
   const [goleiroId, setGoleiroId] = useState<string>('');
   const [linhaEscalacao, setLinhaEscalacao] = useState<LinhaEscalacaoItem[]>([]);
   const [melhorCapitaoId, setMelhorCapitaoId] = useState<string>('');
   const [activeZone, setActiveZone] = useState<ZoneTarget>('GOL');
   const [showAllPositions, setShowAllPositions] = useState(false);
+  const [notasDraft, setNotasDraft] = useState<Record<string, number>>({});
+  const [notasExpanded, setNotasExpanded] = useState(false);
+  const [notasSearch, setNotasSearch] = useState('');
+  const [notasTeamFilter, setNotasTeamFilter] = useState<string>('todos');
 
   // Estado da cédula do Convidado (★ Melhor Jogador)
   const [guestSelectedPlayerId, setGuestSelectedPlayerId] = useState<string>('');
@@ -697,6 +704,10 @@ export function VotacaoCapitaesTab({
     setLinhaEscalacao([]);
     setMelhorCapitaoId('');
     setGuestSelectedPlayerId('');
+    setNotasDraft({});
+    setNotasExpanded(false);
+    setNotasSearch('');
+    setNotasTeamFilter('todos');
     setActiveZone('GOL');
     setShowAllPositions(false);
     setConfirmModalOpen(false);
@@ -828,6 +839,43 @@ export function VotacaoCapitaesTab({
   const guestBallotReady =
     guestName.trim().length >= 2 && Boolean(guestSelectedPlayerId);
 
+  const playersForNotas = useMemo(() => {
+    const selfId = activeMandatoryVoter?.associado.id;
+    return roundPlayersInfo.jogadores.filter(
+      (p) => isJogadorLinhaElegivel(p) && p.id !== selfId
+    );
+  }, [roundPlayersInfo.jogadores, activeMandatoryVoter?.associado.id]);
+
+  const filteredPlayersForNotas = useMemo(() => {
+    const q = notasSearch.trim().toLowerCase();
+    return playersForNotas.filter((p) => {
+      if (notasTeamFilter !== 'todos' && p.timeId !== notasTeamFilter) return false;
+      if (!q) return true;
+      return (
+        (p.nome || '').toLowerCase().includes(q) ||
+        (p.apelido || '').toLowerCase().includes(q) ||
+        String(p.numeroCamisa ?? '').includes(q)
+      );
+    });
+  }, [playersForNotas, notasTeamFilter, notasSearch]);
+
+  const sanitizedNotasToSubmit = useMemo(() => {
+    if (voterRoleMode !== 'capitao' || isSelecaoCampeonato || !activeMandatoryVoter) {
+      return {};
+    }
+    return sanitizeNotasCapitaoMap(notasDraft, {
+      selfId: activeMandatoryVoter.associado.id,
+      allowedPlayerIds: new Set(playersForNotas.map((p) => p.id)),
+      maxKeys: 40,
+    });
+  }, [
+    voterRoleMode,
+    isSelecaoCampeonato,
+    activeMandatoryVoter,
+    notasDraft,
+    playersForNotas,
+  ]);
+
   const handleConfirmSubmit = async () => {
     if (submitting) return;
 
@@ -838,6 +886,7 @@ export function VotacaoCapitaesTab({
       if (!activeMandatoryVoter || !captainBallotReady) return;
       const isPresOnly =
         activeMandatoryVoter.isPresidente && !activeMandatoryVoter.isCapitao;
+      const hasNotas = Object.keys(sanitizedNotasToSubmit).length > 0;
       votoToSend = {
         id: activeDocId,
         rodada: activeRodada,
@@ -851,6 +900,7 @@ export function VotacaoCapitaesTab({
         linhaIds: linhaEscalacao.map((l) => l.associadoId),
         linhaEscalacao,
         melhorJogadorId: melhorCapitaoId,
+        ...(hasNotas ? { notas: sanitizedNotasToSubmit } : {}),
         enviadoEm: nowIso,
       };
     } else {
@@ -967,6 +1017,7 @@ export function VotacaoCapitaesTab({
       linhaIds: resultadoApurado.linhaIds,
       linhaEscalacao: resultadoApurado.linhaEscalacao,
       melhorJogadorVotos: resultadoApurado.melhorJogadorVotos,
+      desempateMelhorPorYuri: resultadoApurado.desempateMelhorPorYuri,
       votosPorJogador: resultadoApurado.votosPorJogador,
     };
     onRevealRodada(rev);
@@ -1225,12 +1276,12 @@ export function VotacaoCapitaesTab({
                     const m =
                       teamMap.get(j.timeMandanteId)?.sigla ||
                       teamMap.get(j.timeMandanteId)?.nomeTime ||
-                      `Time não encontrado (${j.timeMandanteId})`;
+                      (j.fase === 'final' ? '1º Colocado' : `Time não encontrado (${j.timeMandanteId})`);
                     const v =
                       teamMap.get(j.timeVisitanteId)?.sigla ||
                       teamMap.get(j.timeVisitanteId)?.nomeTime ||
-                      `Time não encontrado (${j.timeVisitanteId})`;
-                    return `${m}×${v}`;
+                      (j.fase === 'final' ? '2º Colocado' : `Time não encontrado (${j.timeVisitanteId})`);
+                    return j.fase === 'final' ? `FINAL: ${m}×${v}` : `${m}×${v}`;
                   })
                   .join(' · ')}
               </p>
@@ -1315,6 +1366,7 @@ export function VotacaoCapitaesTab({
             associados={associados}
             times={times}
             isYuri={isYuri}
+            showDiretoriaDetails={nivelAcesso === 'direcao' || isYuri}
             onSelectAssociado={onSelectAssociado}
           />
 
@@ -1437,10 +1489,11 @@ export function VotacaoCapitaesTab({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: voter.time?.corPrimaria || '#A3E635' }}
-                        />
+                        {voter.time ? (
+                          <TeamEscudo team={voter.time} size="sm" />
+                        ) : (
+                          <span className="w-2.5 h-2.5 rounded-full bg-[#A3E635] shrink-0" />
+                        )}
                         <div className="min-w-0">
                           <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
                             {voter.associado.apelido || voter.associado.nome}
@@ -1742,9 +1795,16 @@ export function VotacaoCapitaesTab({
             {roundVotes.length > 0 && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 p-3 space-y-2">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                    {isSelecaoCampeonato ? '★ Melhor Jogador do Campeonato' : '★ Top Melhor Jogador'}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                      {isSelecaoCampeonato ? '★ Melhor Jogador do Campeonato' : '★ Top Melhor Jogador'}
+                    </p>
+                    {resultadoApurado.desempateMelhorPorYuri && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-700 dark:text-[#A3E635] text-[10px] font-bold">
+                        Desempate: voto do Yuri
+                      </span>
+                    )}
+                  </div>
                   {resultadoApurado.rankingMelhor.slice(0, 5).map((item, idx) => (
                     <div key={item.associado.id} className="flex items-center justify-between text-xs gap-2">
                       <span className="font-bold text-slate-900 dark:text-white truncate">
@@ -1826,11 +1886,13 @@ export function VotacaoCapitaesTab({
                     linhaIds: resultadoApurado.linhaIds,
                     linhaEscalacao: resultadoApurado.linhaEscalacao,
                     melhorJogadorVotos: resultadoApurado.melhorJogadorVotos,
+                    desempateMelhorPorYuri: resultadoApurado.desempateMelhorPorYuri,
                     votosPorJogador: resultadoApurado.votosPorJogador,
                   }}
                   associados={associados}
                   times={times}
                   isYuri={true}
+                  showDiretoriaDetails={true}
                   onSelectAssociado={onSelectAssociado}
                 />
               )}
@@ -2111,10 +2173,11 @@ export function VotacaoCapitaesTab({
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0"
-                          style={{ backgroundColor: voter.time?.corPrimaria || '#A3E635' }}
-                        />
+                        {voter.time ? (
+                          <TeamEscudo team={voter.time} size="sm" />
+                        ) : (
+                          <Crown className="w-4 h-4 text-[#A3E635] shrink-0" />
+                        )}
                         <div className="min-w-0">
                           <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
                             {voter.associado.apelido || voter.associado.nome}
@@ -2519,11 +2582,14 @@ export function VotacaoCapitaesTab({
                               {player.apelido || player.nome}
                               {isBest ? ' ★' : ''}
                             </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {team?.nomeTime || 'Baba da Chácara'}
-                              {stat && (stat.gols > 0 || stat.assistencias > 0)
-                                ? ` · ${stat.gols}G ${stat.assistencias}A`
-                                : ''}
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate inline-flex items-center gap-1 max-w-full">
+                              {team && <TeamEscudo team={team} size="2xs" />}
+                              <span className="truncate">
+                                {team?.nomeTime || 'Baba da Chácara'}
+                                {stat && (stat.gols > 0 || stat.assistencias > 0)
+                                  ? ` · ${stat.gols}G ${stat.assistencias}A`
+                                  : ''}
+                              </span>
                             </p>
                             {isSemPosicao && (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-emerald-900/50 text-[10px] font-bold text-slate-600 dark:text-slate-300">
@@ -2548,6 +2614,156 @@ export function VotacaoCapitaesTab({
                       </button>
                     );
                   })}
+                </div>
+              )}
+
+              {/* Etapa opcional (Capitão / Presidente): Notas dos jogadores (0 a 5) */}
+              {voterRoleMode === 'capitao' && !isSelecaoCampeonato && playersForNotas.length > 0 && (
+                <div className="rounded-2xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 p-3.5 sm:p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SlidersHorizontal className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                          4. Notas dos jogadores (Opcional · 0 a 5)
+                        </p>
+                        <span className="px-2 py-0.5 rounded-lg bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635] font-mono text-[10px] font-extrabold">
+                          {Object.keys(sanitizedNotasToSubmit).length}/{playersForNotas.length} avaliado(s)
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Dê notas de 0 a 5 para os jogadores de linha que atuaram nesta rodada (exceto você). Visível apenas para a Direção. Pode pular sem preencher.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {Object.keys(notasDraft).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNotasDraft({})}
+                          className="min-h-[34px] px-2.5 py-1 rounded-xl bg-slate-200 dark:bg-[#112E2B] text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          Limpar notas
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setNotasExpanded((prev) => !prev)}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-xs font-extrabold text-slate-800 dark:text-white inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span>
+                          {notasExpanded ? 'Recolher notas' : 'Avaliar jogadores (opcional)'}
+                        </span>
+                        {notasExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {notasExpanded && (
+                    <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-emerald-900/50">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={notasSearch}
+                            onChange={(e) => setNotasSearch(e.target.value)}
+                            placeholder="Filtrar jogador para dar nota..."
+                            className="w-full min-h-[38px] pl-8 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+                          />
+                        </div>
+                        <select
+                          aria-label="Filtrar time nas notas"
+                          value={notasTeamFilter}
+                          onChange={(e) => setNotasTeamFilter(e.target.value)}
+                          className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs font-bold text-slate-800 dark:text-slate-100"
+                        >
+                          <option value="todos">Todos os times</option>
+                          {times.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.nomeTime}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {filteredPlayersForNotas.length === 0 ? (
+                        <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-3">
+                          Nenhum jogador de linha encontrado para o filtro.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[420px] overflow-y-auto pr-0.5">
+                          {filteredPlayersForNotas.map((player) => {
+                            const team = player.timeId ? teamMap.get(player.timeId) : undefined;
+                            const hasNota = Object.prototype.hasOwnProperty.call(
+                              notasDraft,
+                              player.id
+                            );
+                            const currentNota = hasNota ? notasDraft[player.id] : null;
+                            return (
+                              <div
+                                key={`nota-${player.id}`}
+                                className="rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 p-2.5 space-y-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                                      #{String(player.numeroCamisa ?? 0).padStart(2, '0')}{' '}
+                                      {player.apelido || player.nome}
+                                    </p>
+                                    <p className="text-[10px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 truncate">
+                                      {team && <TeamEscudo team={team} size="2xs" />}
+                                      <span>{team?.nomeTime || 'Baba da Chácara'}</span>
+                                    </p>
+                                  </div>
+                                  {hasNota && (
+                                    <span className="px-2 py-0.5 rounded-lg bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635] font-mono text-[11px] font-extrabold shrink-0">
+                                      Nota {currentNota}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="grid grid-cols-6 gap-1">
+                                  {[0, 1, 2, 3, 4, 5].map((notaVal) => {
+                                    const selected = currentNota === notaVal;
+                                    return (
+                                      <button
+                                        key={notaVal}
+                                        type="button"
+                                        aria-pressed={selected}
+                                        onClick={() =>
+                                          setNotasDraft((prev) => {
+                                            const next = { ...prev };
+                                            if (next[player.id] === notaVal) {
+                                              delete next[player.id];
+                                            } else {
+                                              next[player.id] = notaVal;
+                                            }
+                                            return next;
+                                          })
+                                        }
+                                        className={`min-h-[34px] rounded-lg font-mono text-xs font-extrabold border cursor-pointer transition-colors ${
+                                          selected
+                                            ? 'bg-[#A3E635] text-[#071716] border-[#65A30D]'
+                                            : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60 hover:border-[#A3E635]/60'
+                                        }`}
+                                      >
+                                        {notaVal}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2659,6 +2875,14 @@ export function VotacaoCapitaesTab({
                       })
                       .join(' · ')}
                   </p>
+                  {!isSelecaoCampeonato && (
+                    <p>
+                      <strong>Notas dos jogadores (0 a 5):</strong>{' '}
+                      {Object.keys(sanitizedNotasToSubmit).length > 0
+                        ? `${Object.keys(sanitizedNotasToSubmit).length} jogador(es) avaliado(s)`
+                        : 'Pulado (opcional)'}
+                    </p>
+                  )}
                 </>
               )}
             </div>

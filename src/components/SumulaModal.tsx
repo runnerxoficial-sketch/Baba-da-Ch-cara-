@@ -54,6 +54,7 @@ import {
 } from '../utils/tournamentEngine';
 import { buildTextoSumulaWhatsApp } from '../utils/whatsappShare';
 import { CraqueVotacaoModal } from './CraqueVotacaoModal';
+import { TeamEscudo } from './TeamEscudo';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 import { FullRepairExecutionResult } from '../utils/rosterRepair';
 import { PublicPublishResult } from '../services/firestoreSync';
@@ -1493,9 +1494,11 @@ export function SumulaModal({
           {/* Placar Central Grande */}
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5 bg-[#071716]/80 border border-emerald-900/60 rounded-2xl px-3 sm:px-6 py-3">
             <div className="flex flex-col items-center sm:items-end text-center sm:text-right min-w-0">
-              <span
-                className="w-4 h-4 rounded-full mb-1 border border-white/30"
-                style={{ backgroundColor: mandante?.corPrimaria || '#EF4444' }}
+              <TeamEscudo
+                team={mandante}
+                teamId={jogo.timeMandanteId}
+                size="lg"
+                className="mb-1"
               />
               <span className="font-display text-sm sm:text-lg font-bold text-white leading-tight truncate max-w-full">
                 {mandanteDisplayName}
@@ -1529,9 +1532,11 @@ export function SumulaModal({
             </div>
 
             <div className="flex flex-col items-center sm:items-start text-center sm:text-left min-w-0">
-              <span
-                className="w-4 h-4 rounded-full mb-1 border border-white/30"
-                style={{ backgroundColor: visitante?.corPrimaria || '#EF4444' }}
+              <TeamEscudo
+                team={visitante}
+                teamId={jogo.timeVisitanteId}
+                size="lg"
+                className="mb-1"
               />
               <span className="font-display text-sm sm:text-lg font-bold text-white leading-tight truncate max-w-full">
                 {visitanteDisplayName}
@@ -2822,10 +2827,7 @@ export function SumulaModal({
                         : 'bg-[#071716] text-slate-200 border-emerald-900/60'
                     }`}
                   >
-                    <span
-                      className="w-3 h-3 rounded-full border border-white/40"
-                      style={{ backgroundColor: t.corPrimaria }}
-                    />
+                    <TeamEscudo team={t} size="xs" />
                     <span className="truncate">{t.nomeTime}</span>
                   </button>
                 );

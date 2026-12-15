@@ -1114,102 +1114,216 @@ export function getOrdinalRodadaEscolhaLabel(index1Based: number): string {
   return `${index1Based}ª rodada de escolha`;
 }
 
+function escolherMelhorJogoParaDiaVotacao(a: Jogo, b: Jogo): Jogo {
+  const rank = (j: Jogo) =>
+    (j.status === 'finalizado' ? 1000 : j.status === 'em_andamento' ? 500 : 0) +
+    (j.placarMandante !== null && j.placarVisitante !== null ? 200 : 0) +
+    (j.numeroJogo && j.numeroJogo > 0 ? 50 : 0) +
+    (/^jogo-\d{2}$/.test(j.id) ? 10 : 0);
+  const diff = rank(b) - rank(a);
+  if (diff !== 0) return diff > 0 ? b : a;
+  const numA = a.numeroJogo && a.numeroJogo > 0 ? a.numeroJogo : 9999;
+  const numB = b.numeroJogo && b.numeroJogo > 0 ? b.numeroJogo : 9999;
+  if (numA !== numB) return numA < numB ? a : b;
+  return a.id.localeCompare(b.id) <= 0 ? a : b;
+}
+
 export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
-  const validGames = jogos.filter(
-    (j) => (Number(j.rodada) || 0) >= 1 && (Number(j.rodada) || 0) < RODADA_SELECAO_CAMPEONATO
-  );
+  const validGames = jogos.filter((j) => {
+    const r = Number(j.rodada) || 0;
+    if (j.status === 'cancelado') return false;
+    return (r >= 1 && r < RODADA_SELECAO_CAMPEONATO) || j.fase === 'final';
+  });
 
-  // Agrupa jogos por dia real (dataIso); se faltar dataIso, agrupa por rodada
-  const byDayMap = new Map<string, Jogo[]>();
-  for (const j of ordenarJogos(validGames)) {
-    const iso =
-      j.dataIso && /^\d{4}-\d{2}-\d{2}/.test(j.dataIso)
-        ? j.dataIso.slice(0, 10)
-        : `rodada-${j.rodada}`;
-    const arr = byDayMap.get(iso) || [];
-    arr.push(j);
-    byDayMap.set(iso, arr);
-  }
-
-  const sortedKeys = Array.from(byDayMap.keys()).sort((a, b) => a.localeCompare(b));
-  if (sortedKeys.length === 0) {
+  if (validGames.length === 0) {
     return [
       {
         rodadaRef: 1,
         dataIso: '',
         dataFormatada: 'Data a definir',
-        ordinalLabel: 'Primeira rodada de escolha',
-        tituloCompleto: 'Primeira rodada de escolha',
+        ordinalLabel: '1º Dia de Escolha',
+        tituloCompleto: '1º Dia de Escolha',
         jogosDoDia: [],
       },
     ];
   }
 
-  const usedRefs = new Set<number>();
-  return sortedKeys.map((key, idx) => {
-    const list = byDayMap.get(key) || [];
-    const distinctRodadas = Array.from(
-      new Set(
-        list
-          .map((g) => Math.trunc(Number(g.rodada)))
-          .filter((r) => Number.isFinite(r) && r >= 1 && r < RODADA_SELECAO_CAMPEONATO)
-      )
-    );
-    const preferredByChrono =
-      idx + 1 >= 1 && idx + 1 < RODADA_SELECAO_CAMPEONATO ? idx + 1 : 1;
+  // Remove duplicidades canônicas mantendo jogos manuais extras e partidas válidas distintas
+  const dedupMap = new Map<string, Jogo>();
+  for (const j of ordenarJogos(validGames)) {
+    const key = j.manualExtra
+      ? `manual::${j.id}`
+      : j.fase === 'final'
+      ? 'final::unica'
+      : `${j.fase || 'turno'}::${[
+          String(j.timeMandanteId || ''),
+          String(j.timeVisitanteId || ''),
+        ]
+          .sort()
+          .join('::')}`;
+    const existing = dedupMap.get(key);
+    dedupMap.set(key, existing ? escolherMelhorJogoParaDiaVotacao(existing, j) : j);
+  }
+  const cleanGames = ordenarJogos(Array.from(dedupMap.values()));
 
-    let rodadaRef: number | null = null;
-    if (distinctRodadas.length === 1 && !usedRefs.has(distinctRodadas[0])) {
-      rodadaRef = distinctRodadas[0];
-    } else if (!usedRefs.has(preferredByChrono)) {
-      rodadaRef = preferredByChrono;
+  const nonFinalRodadas = new Set(
+    cleanGames
+      .filter((j) => j.fase !== 'final')
+      .map((j) => Math.trunc(Number(j.rodada) || 1))
+  );
+  const nonFinalDates = Array.from(
+    new Set(
+      cleanGames
+        .filter(
+          (j) =>
+            j.fase !== 'final' &&
+            j.dataIso &&
+            /^\d{4}-\d{2}-\d{2}/.test(j.dataIso)
+        )
+        .map((j) => j.dataIso!.slice(0, 10))
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  const useDateFallbackForBuckets =
+    nonFinalRodadas.size <= 1 && nonFinalDates.length >= 2;
+
+  // Estrutura estrita em até 3 Sábados: Dia 1 (1º Sáb), Dia 2 (2º Sáb), Dia 3 (3º Sáb + Final inclusa)
+  const bucketMap = new Map<1 | 2 | 3, Jogo[]>();
+  for (const j of cleanGames) {
+    let bucket: 1 | 2 | 3;
+    if (j.fase === 'final') {
+      bucket = 3;
+    } else if (useDateFallbackForBuckets && j.dataIso && /^\d{4}-\d{2}-\d{2}/.test(j.dataIso)) {
+      const idx = nonFinalDates.indexOf(j.dataIso.slice(0, 10));
+      bucket = idx === 0 ? 1 : idx === 1 ? 2 : 3;
     } else {
-      for (let cand = 1; cand < RODADA_SELECAO_CAMPEONATO; cand++) {
-        if (!usedRefs.has(cand)) {
-          rodadaRef = cand;
-          break;
-        }
+      const r = Math.trunc(Number(j.rodada) || 1);
+      bucket = r <= 1 ? 1 : r === 2 ? 2 : 3;
+    }
+    const arr = bucketMap.get(bucket) || [];
+    arr.push(j);
+    bucketMap.set(bucket, arr);
+  }
+
+  const bucketsOrder: Array<1 | 2 | 3> = [1, 2, 3];
+  const result: DiaDeVotacaoInfo[] = [];
+
+  for (const bucket of bucketsOrder) {
+    const list = bucketMap.get(bucket);
+    if (!list || list.length === 0) continue;
+
+    // Data principal do dia (prioriza jogos classificatórios do próprio sábado)
+    const dateCounts = new Map<string, number>();
+    const dateSource = list.some((g) => g.fase !== 'final')
+      ? list.filter((g) => g.fase !== 'final')
+      : list;
+    for (const g of dateSource) {
+      if (g.dataIso && /^\d{4}-\d{2}-\d{2}/.test(g.dataIso)) {
+        const iso = g.dataIso.slice(0, 10);
+        dateCounts.set(iso, (dateCounts.get(iso) || 0) + 1);
       }
     }
-    const finalRodadaRef = rodadaRef ?? idx + 1;
-    usedRefs.add(finalRodadaRef);
+    let primaryIso = '';
+    let bestCount = -1;
+    for (const [iso, count] of dateCounts.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        primaryIso = iso;
+      }
+    }
 
-    const isIso = /^\d{4}-\d{2}-\d{2}$/.test(key);
-    const dataFormatada = isIso
-      ? formatDataBrShort(key, list[0]?.rotuloData)
-      : formatDataBrShort(undefined, list[0]?.rotuloData) || `Dia ${idx + 1}`;
-    const ordinalLabel = getOrdinalRodadaEscolhaLabel(idx + 1);
+    const firstWithRotulo = dateSource.find((g) => g.rotuloData) || list[0];
+    const dataFormatada = primaryIso
+      ? formatDataBrShort(primaryIso, firstWithRotulo?.rotuloData)
+      : formatDataBrShort(undefined, firstWithRotulo?.rotuloData) || `${bucket}º Sábado`;
+
+    const hasFinal = list.some((g) => g.fase === 'final');
+    const ordinalLabel =
+      bucket === 1
+        ? '1º Dia de Escolha'
+        : bucket === 2
+        ? '2º Dia de Escolha'
+        : hasFinal || bucket === 3
+        ? '3º Dia de Escolha (com Final)'
+        : '3º Dia de Escolha';
+
     const tituloCompleto = dataFormatada
-      ? `${ordinalLabel} — Dia ${dataFormatada}`
+      ? `${ordinalLabel} — Sábado ${dataFormatada}`
       : ordinalLabel;
 
-    return {
-      rodadaRef: finalRodadaRef,
-      dataIso: isIso ? key : '',
+    result.push({
+      rodadaRef: bucket,
+      dataIso: primaryIso,
       dataFormatada,
       ordinalLabel,
       tituloCompleto,
-      jogosDoDia: list,
-    };
-  });
+      jogosDoDia: ordenarJogos(list),
+    });
+  }
+
+  return result.length > 0
+    ? result
+    : [
+        {
+          rodadaRef: 1,
+          dataIso: '',
+          dataFormatada: 'Data a definir',
+          ordinalLabel: '1º Dia de Escolha',
+          tituloCompleto: '1º Dia de Escolha',
+          jogosDoDia: [],
+        },
+      ];
 }
 
 export function getRodadasCampeonato(jogos: Jogo[] = []): number[] {
-  const nonFinalSet = new Set<number>();
-  const allSet = new Set<number>();
+  const dias = getDiasDeVotacao(jogos);
+  const refs = Array.from(
+    new Set(
+      dias
+        .map((d) => d.rodadaRef)
+        .filter((r) => Number.isInteger(r) && r >= 1 && r <= 3)
+    )
+  ).sort((a, b) => a - b);
+  return refs.length > 0 ? refs : [1];
+}
 
-  for (const j of jogos) {
-    const r = Math.trunc(Number(j.rodada));
-    if (!Number.isFinite(r) || r < 1 || r >= RODADA_SELECAO_CAMPEONATO) continue;
-    allSet.add(r);
-    if (j.fase !== 'final') {
-      nonFinalSet.add(r);
-    }
+export function getJogosDoDiaDeVotacao(
+  jogos: Jogo[],
+  rodada: number,
+  dataIsoFilter?: string
+): Jogo[] {
+  if (rodada === RODADA_SELECAO_CAMPEONATO) {
+    return jogos.filter(
+      (j) =>
+        j.rodada < RODADA_SELECAO_CAMPEONATO &&
+        j.status !== 'cancelado' &&
+        j.status !== 'adiado'
+    );
   }
-
-  const chosen = nonFinalSet.size > 0 ? nonFinalSet : allSet;
-  if (chosen.size === 0) return [1];
-  return Array.from(chosen).sort((a, b) => a - b);
+  const normalizedRef = rodada >= 3 && rodada < RODADA_SELECAO_CAMPEONATO ? 3 : rodada;
+  const dias = getDiasDeVotacao(jogos);
+  const diaMatch = dias.find((d) => d.rodadaRef === normalizedRef);
+  if (diaMatch && diaMatch.jogosDoDia.length > 0) {
+    return diaMatch.jogosDoDia.filter(
+      (j) => j.status !== 'cancelado' && j.status !== 'adiado'
+    );
+  }
+  if (dataIsoFilter) {
+    return jogos.filter(
+      (j) =>
+        j.dataIso?.slice(0, 10) === dataIsoFilter.slice(0, 10) &&
+        j.rodada < RODADA_SELECAO_CAMPEONATO &&
+        j.status !== 'cancelado' &&
+        j.status !== 'adiado'
+    );
+  }
+  return jogos.filter((j) => {
+    if (j.status === 'cancelado' || j.status === 'adiado') return false;
+    if (normalizedRef === 3) {
+      return (j.fase === 'final' || j.rodada >= 3) && j.rodada < RODADA_SELECAO_CAMPEONATO;
+    }
+    return j.rodada === normalizedRef;
+  });
 }
 
 export function getJogadoresQueAtuaramNaRodada(params: {
@@ -1222,25 +1336,7 @@ export function getJogadoresQueAtuaramNaRodada(params: {
   times?: TimeCampeonato[];
 }): JogadoresRodadaResumo {
   const { rodada, dataIsoFilter, jogos, sumulas, eventos, associados, times = [] } = params;
-  const roundGames =
-    rodada === RODADA_SELECAO_CAMPEONATO
-      ? jogos.filter(
-          (j) =>
-            j.rodada < RODADA_SELECAO_CAMPEONATO &&
-            j.status !== 'cancelado' &&
-            j.status !== 'adiado'
-        )
-      : dataIsoFilter
-      ? jogos.filter(
-          (j) =>
-            j.dataIso?.slice(0, 10) === dataIsoFilter.slice(0, 10) &&
-            j.rodada < RODADA_SELECAO_CAMPEONATO &&
-            j.status !== 'cancelado' &&
-            j.status !== 'adiado'
-        )
-      : jogos.filter(
-          (j) => j.rodada === rodada && j.status !== 'cancelado' && j.status !== 'adiado'
-        );
+  const roundGames = getJogosDoDiaDeVotacao(jogos, rodada, dataIsoFilter);
   const roundGameIds = new Set(roundGames.map((j) => j.id));
   const roundEvents = eventos.filter((e) => roundGameIds.has(e.jogoId));
   const roundStats = calcularEstatisticasJogadores(
@@ -1300,6 +1396,7 @@ export interface ResultadoSelecaoLivre {
   linhaEscalacao: LinhaEscalacaoItem[];
   melhorJogadorId: string;
   melhorJogadorVotos: number;
+  desempateMelhorPorYuri?: boolean;
   votosPorJogador: Record<string, number>;
   rankingMelhor: RankingVotoItem[];
   rankingGoleiro: RankingVotoItem[];
@@ -1317,23 +1414,7 @@ export function calcularResultadoSelecaoLivre(params: {
 }): ResultadoSelecaoLivre {
   const { rodada, dataIsoFilter, votos, associados, jogos, eventos, sumulas } = params;
   const assocMap = new Map(associados.map((a) => [a.id, a]));
-  const roundGames =
-    rodada === RODADA_SELECAO_CAMPEONATO
-      ? jogos.filter(
-          (j) =>
-            j.rodada < RODADA_SELECAO_CAMPEONATO &&
-            j.status !== 'cancelado' &&
-            j.status !== 'adiado'
-        )
-      : dataIsoFilter
-      ? jogos.filter(
-          (j) =>
-            j.dataIso?.slice(0, 10) === dataIsoFilter.slice(0, 10) &&
-            j.rodada < RODADA_SELECAO_CAMPEONATO &&
-            j.status !== 'cancelado' &&
-            j.status !== 'adiado'
-        )
-      : jogos.filter((j) => j.rodada === rodada);
+  const roundGames = getJogosDoDiaDeVotacao(jogos, rodada, dataIsoFilter);
   const roundEvents = eventos.filter((e) => roundGames.some((g) => g.id === e.jogoId));
   const roundStats = calcularEstatisticasJogadores(
     associados,
@@ -1428,6 +1509,21 @@ export function calcularResultadoSelecaoLivre(params: {
     return order.reduce((best, z) => (counts[z] > counts[best] ? z : best), 'MEI' as LinhaZona);
   };
 
+  const yuriVote = votos.find((v) => {
+    const rawTipo = v.eleitorTipo as string | undefined;
+    const isGuest =
+      rawTipo === 'convidado' ||
+      rawTipo === 'associado' ||
+      (!rawTipo && Boolean(v.eleitorId?.startsWith('extra-')));
+    if (isGuest) return false;
+    return (
+      rawTipo === 'presidente' ||
+      v.eleitorId === 'assoc-of-01' ||
+      v.capitaoAssociadoId === 'assoc-of-01'
+    );
+  });
+  const yuriMelhorId = yuriVote?.melhorJogadorId || '';
+
   const buildRanked = (
     map: Map<string, number>,
     mode: 'melhor' | 'selecao'
@@ -1452,7 +1548,12 @@ export function calcularResultadoSelecaoLivre(params: {
       .sort((a, b) => {
         if (b.votos !== a.votos) return b.votos - a.votos;
         if (mode === 'melhor') {
-          // Desempate Melhor Jogador: 1) mais votos de capitães -> 2) gols+assist no dia -> 3) ordem alfabética
+          // Desempate Melhor Jogador: 1) voto do Yuri -> 2) mais votos de capitães -> 3) gols+assist no dia -> 4) ordem alfabética
+          if (yuriMelhorId) {
+            const aIsYuri = a.associado.id === yuriMelhorId ? 1 : 0;
+            const bIsYuri = b.associado.id === yuriMelhorId ? 1 : 0;
+            if (bIsYuri !== aIsYuri) return bIsYuri - aIsYuri;
+          }
           const capDiff = (b.votosCapitaes || 0) - (a.votosCapitaes || 0);
           if (capDiff !== 0) return capDiff;
         }
@@ -1483,6 +1584,15 @@ export function calcularResultadoSelecaoLivre(params: {
   const melhorJogadorId =
     melhorTop?.associado.id || linhaIds[0] || goleiroId || '';
   const melhorJogadorVotos = melhorTop?.votos || 0;
+  const tiedTopMelhor = melhorTop
+    ? rankingMelhor.filter((r) => r.votos === melhorTop.votos)
+    : [];
+  const desempateMelhorPorYuri = Boolean(
+    melhorTop &&
+      tiedTopMelhor.length > 1 &&
+      yuriMelhorId &&
+      melhorTop.associado.id === yuriMelhorId
+  );
 
   const votosPorJogador: Record<string, number> = {};
   if (goleiroId) {
@@ -1498,6 +1608,7 @@ export function calcularResultadoSelecaoLivre(params: {
     linhaEscalacao,
     melhorJogadorId,
     melhorJogadorVotos,
+    desempateMelhorPorYuri,
     votosPorJogador,
     rankingMelhor,
     rankingGoleiro,
@@ -2485,14 +2596,23 @@ export function computeMelhoresDaRodadaPorJogador(params: {
     ])
   )
     .filter((r) => Number.isInteger(r) && r >= 1 && r < RODADA_SELECAO_CAMPEONATO)
-    .sort((a, b) => a - b);
+    .map((r) => (r >= 3 ? 3 : r));
+  const uniqueDays = Array.from(new Set(dynamicRounds)).sort((a, b) => a - b);
 
-  for (const r of dynamicRounds) {
-    const rev = (params.revelacoesRodada || []).find((x) => x.rodada === r && x.revelada);
+  for (const r of uniqueDays) {
+    const matchesDia = (rod: number) =>
+      r === 3 ? rod >= 3 && rod < RODADA_SELECAO_CAMPEONATO : rod === r;
+    const rev =
+      (params.revelacoesRodada || []).find((x) => x.rodada === r && x.revelada) ||
+      (r === 3
+        ? (params.revelacoesRodada || []).find(
+            (x) => x.rodada > 3 && x.rodada < RODADA_SELECAO_CAMPEONATO && x.revelada
+          )
+        : undefined);
     let winnerId = rev?.melhorJogadorId;
     if (!winnerId) {
       const closed = isPrazoEncerradoLocal(params.selecaoPrazos?.[r], now);
-      const rVotes = (params.votosCapitaes || []).filter((v) => v.rodada === r);
+      const rVotes = (params.votosCapitaes || []).filter((v) => matchesDia(v.rodada));
       if (closed && rVotes.length > 0) {
         winnerId = calcularResultadoSelecaoLivre({
           rodada: r,

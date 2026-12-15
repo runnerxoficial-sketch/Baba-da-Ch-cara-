@@ -18,10 +18,16 @@ import {
   Associado,
   CalendarioEvento,
   CalendarioPresencaRegistro,
+  Jogo,
+  JogoEvento,
   NivelAcesso,
   RespostaPresenca,
+  SumulaJogo,
+  TimeCampeonato,
   VotacaoPrazoConfig,
 } from '../types/club';
+import { obterPlacarEfetivoJogo, ordenarJogos } from '../utils/tournamentEngine';
+import { TeamEscudo } from './TeamEscudo';
 import { getStatusPrazoVotacao, VotacaoPrazoControls } from './VotacaoPrazoControls';
 
 interface CalendarioTabProps {
@@ -29,6 +35,10 @@ interface CalendarioTabProps {
   loggedAssociado?: Associado | null;
   eventos: CalendarioEvento[];
   associados: Associado[];
+  jogos?: Jogo[];
+  times?: TimeCampeonato[];
+  eventosJogo?: JogoEvento[];
+  sumulas?: SumulaJogo[];
   calendarioPresencas: CalendarioPresencaRegistro[];
   presencaPrazos?: Record<string, VotacaoPrazoConfig>;
   annualSuspendedPlayers?: Array<{
@@ -107,6 +117,10 @@ export function CalendarioTab({
   loggedAssociado = null,
   eventos,
   associados,
+  jogos = [],
+  times = [],
+  eventosJogo = [],
+  sumulas = [],
   calendarioPresencas,
   presencaPrazos = {},
   annualSuspendedPlayers = [],
@@ -146,6 +160,13 @@ export function CalendarioTab({
   const [buscaPresenca, setBuscaPresenca] = useState('');
   const [copiedWhats, setCopiedWhats] = useState(false);
   const [quickPlayerId, setQuickPlayerId] = useState('');
+
+  const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
+
+  const jogosDoDia = useMemo(
+    () => ordenarJogos(jogos).filter((j) => j.dataIso === selectedIso),
+    [jogos, selectedIso]
+  );
 
   const eventosPorData = useMemo(() => {
     const map = new Map<string, CalendarioEvento>();
@@ -633,6 +654,52 @@ export function CalendarioTab({
             </div>
           )}
 
+          {jogosDoDia.length > 0 && (
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 space-y-2">
+              <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Confrontos do Dia ({jogosDoDia.length})
+              </p>
+              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                {jogosDoDia.map((j) => {
+                  const mand = teamMap.get(j.timeMandanteId);
+                  const vis = teamMap.get(j.timeVisitanteId);
+                  const semTimes = !j.timeMandanteId || !j.timeVisitanteId;
+                  const placar = obterPlacarEfetivoJogo(j, eventosJogo, sumulas);
+                  return (
+                    <div
+                      key={j.id}
+                      className="px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200/80 dark:border-emerald-900/40 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
+                        {j.fase === 'final' ? 'FINAL' : `J${String(j.numeroJogo ?? '').padStart(2, '0')}`}
+                        {j.horario ? ` · ${j.horario}` : ''}
+                      </span>
+                      {semTimes ? (
+                        <span className="font-semibold text-[#65A30D] dark:text-[#A3E635] truncate">
+                          {j.rotuloConfronto || '1º Colocado × 2º Colocado'}
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-1.5 min-w-0 justify-end">
+                          <TeamEscudo team={mand} teamId={j.timeMandanteId} size="2xs" />
+                          <span className="font-bold text-slate-900 dark:text-white truncate">
+                            {mand?.sigla || mand?.nomeTime || j.timeMandanteId}
+                          </span>
+                          <span className="font-mono font-extrabold text-[#65A30D] dark:text-[#A3E635] px-1 shrink-0">
+                            {placar ? `${placar.mandante}×${placar.visitante}` : '×'}
+                          </span>
+                          <span className="font-bold text-slate-900 dark:text-white truncate">
+                            {vis?.sigla || vis?.nomeTime || j.timeVisitanteId}
+                          </span>
+                          <TeamEscudo team={vis} teamId={j.timeVisitanteId} size="2xs" />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {(selectedDayInfo.isSaturday ||
             selectedDayInfo.effective?.tipo === 'baba_normal' ||
             selectedDayInfo.effective?.tipo === 'rodada' ||
@@ -915,7 +982,7 @@ export function CalendarioTab({
                             ? 'Afastado / Machucado'
                             : p.ehAssociadoOficial
                             ? 'Associado Oficial'
-                            : 'Convidado'}
+                            : 'Visitante'}
                         </p>
                       </div>
 

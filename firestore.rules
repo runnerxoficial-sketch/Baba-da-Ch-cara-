@@ -311,7 +311,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'rodada', 'eleitorDocId', 'eleitorId', 'eleitorNome',
           'eleitorTipo', 'capitaoAssociadoId', 'timeId', 'token',
-          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao', 'voterUid', 'enviadoEm'
+          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao', 'notas', 'voterUid', 'enviadoEm'
         ]) &&
         isValidId(data.id) &&
         data.rodada is number && data.rodada >= 1 && data.rodada <= 50 &&
@@ -330,7 +330,8 @@ service cloud.firestore {
             data.eleitorTipo == 'convidado' &&
             !('goleiroId' in data) &&
             !('linhaIds' in data) &&
-            !('linhaEscalacao' in data)
+            !('linhaEscalacao' in data) &&
+            !('notas' in data)
           ) ||
           (
             data.eleitorTipo in ['capitao', 'presidente'] &&
@@ -342,7 +343,22 @@ service cloud.firestore {
             data.linhaIds.toSet().size() == 6 &&
             !(data.goleiroId in data.linhaIds) &&
             (data.melhorJogadorId == data.goleiroId || data.melhorJogadorId in data.linhaIds) &&
-            (!('linhaEscalacao' in data) || (data.linhaEscalacao is list && data.linhaEscalacao.size() <= 6))
+            (!('linhaEscalacao' in data) || (data.linhaEscalacao is list && data.linhaEscalacao.size() <= 6)) &&
+            (
+              !('notas' in data) ||
+              (
+                data.notas is map &&
+                data.notas.size() <= 40 &&
+                (
+                  data.notas.size() == 0 ||
+                  (
+                    data.notas.values()[0] is int &&
+                    data.notas.values()[0] >= 0 &&
+                    data.notas.values()[0] <= 5
+                  )
+                )
+              )
+            )
           )
         );
     }
@@ -363,7 +379,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'rodadaId', 'rodada', 'eleitorId', 'eleitorNome',
           'eleitorTipo', 'capitaoAssociadoId', 'timeId',
-          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao',
+          'melhorJogadorId', 'goleiroId', 'linhaIds', 'linhaEscalacao', 'notas',
           'voterUid', 'enviadoEm'
         ]) &&
         isValidId(data.id) &&
@@ -382,7 +398,8 @@ service cloud.firestore {
             data.eleitorTipo == 'convidado' &&
             !('goleiroId' in data) &&
             !('linhaIds' in data) &&
-            !('linhaEscalacao' in data)
+            !('linhaEscalacao' in data) &&
+            !('notas' in data)
           ) ||
           (
             data.eleitorTipo in ['capitao', 'presidente'] &&
@@ -394,7 +411,22 @@ service cloud.firestore {
             data.linhaIds.toSet().size() == 6 &&
             !(data.goleiroId in data.linhaIds) &&
             (data.melhorJogadorId == data.goleiroId || data.melhorJogadorId in data.linhaIds) &&
-            (!('linhaEscalacao' in data) || (data.linhaEscalacao is list && data.linhaEscalacao.size() <= 6))
+            (!('linhaEscalacao' in data) || (data.linhaEscalacao is list && data.linhaEscalacao.size() <= 6)) &&
+            (
+              !('notas' in data) ||
+              (
+                data.notas is map &&
+                data.notas.size() <= 40 &&
+                (
+                  data.notas.size() == 0 ||
+                  (
+                    data.notas.values()[0] is int &&
+                    data.notas.values()[0] >= 0 &&
+                    data.notas.values()[0] <= 5
+                  )
+                )
+              )
+            )
           )
         );
     }
@@ -438,6 +470,35 @@ service cloud.firestore {
         (!('observacao' in data) || (data.observacao is string && data.observacao.size() <= 200)) &&
         data.criadoEm is string && data.criadoEm.size() <= 64 &&
         data.atualizadoEm is string && data.atualizadoEm.size() <= 64;
+    }
+
+    function isValidNotaBaba(data) {
+      return data.keys().hasAll(['ano', 'votanteId', 'notas', 'atualizadoEm']) &&
+        data.keys().hasOnly(['ano', 'votanteId', 'notas', 'atualizadoEm']) &&
+        data.ano is int && data.ano >= 2020 && data.ano <= 2100 &&
+        isValidId(data.votanteId) &&
+        isDiretoriaMembroId(data.votanteId) &&
+        data.notas is map &&
+        data.notas.size() <= 120 &&
+        (
+          data.notas.size() == 0 ||
+          (
+            data.notas.values()[0] is int &&
+            data.notas.values()[0] >= 0 &&
+            data.notas.values()[0] <= 10
+          )
+        ) &&
+        data.atualizadoEm is string &&
+        data.atualizadoEm.size() >= 1 &&
+        data.atualizadoEm.size() <= 64;
+    }
+
+    function isValidNotaResumo(data) {
+      return data.keys().hasAll(['ano', 'atualizadoEm', 'medias']) &&
+        data.keys().hasOnly(['ano', 'atualizadoEm', 'medias']) &&
+        data.ano is number && data.ano >= 2020 && data.ano <= 2100 &&
+        data.atualizadoEm is string && data.atualizadoEm.size() >= 1 && data.atualizadoEm.size() <= 64 &&
+        data.medias is map && data.medias.size() <= 300;
     }
 
     // =========================================================================
@@ -663,6 +724,39 @@ service cloud.firestore {
         incoming().edicaoKey == existing().edicaoKey &&
         incoming().associadoId == existing().associadoId;
       allow delete: if isValidId(inscId) && isDirecaoAutorizada();
+    }
+
+    // Notas anuais do Baba (0 a 10, restrito exclusivamente à Diretoria)
+    match /notas_baba/{notaDocId} {
+      allow get: if isValidId(notaDocId) && isDirecaoAutorizada();
+      allow list: if isDirecaoAutorizada();
+      allow create: if isValidId(notaDocId) &&
+        isDirecaoAutorizada() &&
+        isValidNotaBaba(incoming()) &&
+        notaDocId == string(incoming().ano) + '_' + incoming().votanteId;
+      allow update: if isValidId(notaDocId) &&
+        isDirecaoAutorizada() &&
+        isValidNotaBaba(incoming()) &&
+        notaDocId == string(incoming().ano) + '_' + incoming().votanteId &&
+        incoming().ano == existing().ano &&
+        incoming().votanteId == existing().votanteId;
+      allow delete: if isValidId(notaDocId) && isDirecaoAutorizada();
+    }
+
+    // Resumo anual agregado das médias (sem votos individuais nem nomes de votantes)
+    match /notas_resumo/{anoId} {
+      allow get: if isValidId(anoId);
+      allow list: if true;
+      allow create: if isValidId(anoId) &&
+        isDirecaoAutorizada() &&
+        isValidNotaResumo(incoming()) &&
+        anoId == string(int(incoming().ano));
+      allow update: if isValidId(anoId) &&
+        isDirecaoAutorizada() &&
+        isValidNotaResumo(incoming()) &&
+        anoId == string(int(incoming().ano)) &&
+        incoming().ano == existing().ano;
+      allow delete: if isValidId(anoId) && isDirecaoAutorizada();
     }
   }
 }

@@ -8,8 +8,11 @@ import {
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
+import { getTodayIsoLocal } from './financeiroHelpers';
 import {
+  calcularPlacarPorEventos,
   obterPlacarEfetivoJogo,
+  ordenarJogos,
   VAGAS_CLASSIFICACAO,
 } from './tournamentEngine';
 
@@ -31,6 +34,25 @@ export interface LinhaSimulada extends ClassificacaoLinha {
   pontosMaxPossiveis: number;
 }
 
+export interface JogoEmAndamentoBaseInfo {
+  jogo: Jogo;
+  placarMandante: number;
+  placarVisitante: number;
+}
+
+export interface ValidacaoBaseImportadaResultado {
+  valida: boolean;
+  expectedTotalJogos: number;
+  detalhesPorTime: Array<{
+    timeId: string;
+    nomeTime: string;
+    jogosImportados: number;
+    jogosPendentes: number;
+    soma: number;
+    esperado: number;
+  }>;
+}
+
 export interface SimulacaoSnapshot {
   linhasOficiais: LinhaSimulada[];
   linhasSimuladas: LinhaSimulada[];
@@ -38,6 +60,10 @@ export interface SimulacaoSnapshot {
   usandoBaseImportada: boolean;
   jogosRestantes: Jogo[];
   jogosFinalizadosBase: Jogo[];
+  jogosEmAndamentoBase: JogoEmAndamentoBaseInfo[];
+  duplicadosIgnoradosCount: number;
+  incluirEmAndamento: boolean;
+  jogosPassadoSemResultadoIds: string[];
   mediaGolsLiga: number;
 }
 
@@ -162,6 +188,167 @@ export function samplePoisson(lambda: number, rand: () => number): number {
     p *= rand();
   } while (p > limit && k < 20);
   return k - 1;
+}
+
+function buildParGrupoChaveSimulacao(jogo: Pick<Jogo, 'fase' | 'timeMandanteId' | 'timeVisitanteId'>): string {
+  const fase = jogo.fase || 'turno';
+  const pair = [String(jogo.timeMandanteId || ''), String(jogo.timeVisitanteId || '')].sort();
+  return `${fase}::${pair[0]}::${pair[1]}`;
+}
+
+export function deduplicarJogosClassificatoriosSimulacao(
+  jogos: Jogo[],
+  eventos: JogoEvento[],
+  sumulas: SumulaJogo[]
+): { jogosUnicos: Jogo[]; duplicadosIgnoradosCount: number } {
+  const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const jogosComEventos = new Set(eventos.map((e) => e.jogoId));
+
+  const classificatorios = jogos.filter(
+    (j) =>
+      j.fase !== 'final' &&
+      j.status !== 'cancelado' &&
+      Boolean(j.timeMandanteId) &&
+      Boolean(j.timeVisitanteId) &&
+      j.timeMandanteId !== j.timeVisitanteId
+  );
+
+  const byGroup = new Map<string, Jogo[]>();
+  for (const j of classificatorios) {
+    const key = buildParGrupoChaveSimulacao(j);
+    const list = byGroup.get(key) || [];
+    list.push(j);
+    byGroup.set(key, list);
+  }
+
+  const scorePrioridade = (j: Jogo): number => {
+    const sumula = sumulaByJogo.get(j.id);
+    const temEventos = jogosComEventos.has(j.id);
+    const sumulaIniciada = Boolean(
+      sumula && (sumula.periodoAtual !== 'nao_iniciado' || sumula.encerrada)
+    );
+    const temNumeroValido = (Number(j.numeroJogo) || 0) > 0;
+    const temPlacar = j.placarMandante !== null && j.placarVisitante !== null;
+
+    return (
+      (j.status === 'finalizado' ? 100000 : 0) +
+      (temEventos || sumulaIniciada ? 10000 : 0) +
+      (j.status === 'em_andamento' ? 5000 : 0) +
+      (temPlacar ? 1000 : 0) +
+      (temNumeroValido ? 500 : 0) +
+      (/^jogo-\d{2}$/.test(j.id) ? 50 : 0)
+    );
+  };
+
+  const kept: Jogo[] = [];
+  let duplicadosIgnoradosCount = 0;
+
+  for (const group of byGroup.values()) {
+    if (group.length === 1) {
+      kept.push(group[0]);
+      continue;
+    }
+    const sorted = [...group].sort((a, b) => {
+      const pDiff = scorePrioridade(b) - scorePrioridade(a);
+      if (pDiff !== 0) return pDiff;
+      const numA = Number(a.numeroJogo) > 0 ? Number(a.numeroJogo) : 9999;
+      const numB = Number(b.numeroJogo) > 0 ? Number(b.numeroJogo) : 9999;
+      if (numA !== numB) return numA - numB;
+      return a.id.localeCompare(b.id);
+    });
+    kept.push(sorted[0]);
+    duplicadosIgnoradosCount += sorted.length - 1;
+  }
+
+  return {
+    jogosUnicos: ordenarJogos(kept),
+    duplicadosIgnoradosCount,
+  };
+}
+
+export function isJogoPendenteSimulacao(
+  jogo: Jogo,
+  eventos: JogoEvento[],
+  sumulas: SumulaJogo[]
+): boolean {
+  if (jogo.fase === 'final' || jogo.status === 'cancelado') return false;
+  if (jogo.status !== 'agendado' && jogo.status !== 'adiado') return false;
+  if (jogo.placarMandante !== null || jogo.placarVisitante !== null) return false;
+  if (eventos.some((ev) => ev.jogoId === jogo.id)) return false;
+  const sumula = sumulas.find((s) => s.jogoId === jogo.id);
+  if (sumula && (sumula.periodoAtual !== 'nao_iniciado' || sumula.encerrada)) {
+    return false;
+  }
+  return true;
+}
+
+export function getJogosPendentesSimulacao(
+  jogos: Jogo[],
+  eventos: JogoEvento[],
+  sumulas: SumulaJogo[]
+): Jogo[] {
+  const { jogosUnicos } = deduplicarJogosClassificatoriosSimulacao(jogos, eventos, sumulas);
+  return jogosUnicos.filter((j) => isJogoPendenteSimulacao(j, eventos, sumulas));
+}
+
+export function validarClassificacaoImportadaSimulacao(params: {
+  times: TimeCampeonato[];
+  classificacaoImportada?: ClassificacaoImportadaItem[] | null;
+  jogosPendentes: Jogo[];
+}): ValidacaoBaseImportadaResultado {
+  const { times, classificacaoImportada, jogosPendentes } = params;
+  const expectedTotalJogos = Math.max(0, (times.length - 1) * 2);
+
+  if (!classificacaoImportada || classificacaoImportada.length === 0) {
+    return { valida: true, expectedTotalJogos, detalhesPorTime: [] };
+  }
+
+  const importMap = new Map(classificacaoImportada.map((c) => [c.timeId, c]));
+  const pendentesPorTime = new Map<string, number>();
+  for (const j of jogosPendentes) {
+    pendentesPorTime.set(j.timeMandanteId, (pendentesPorTime.get(j.timeMandanteId) || 0) + 1);
+    pendentesPorTime.set(j.timeVisitanteId, (pendentesPorTime.get(j.timeVisitanteId) || 0) + 1);
+  }
+
+  let valida = true;
+  const detalhesPorTime = times.map((t) => {
+    const imp = importMap.get(t.id);
+    const jogosImportados = imp ? Number(imp.jogos) || 0 : 0;
+    const jogosPendentesTime = pendentesPorTime.get(t.id) || 0;
+    const soma = jogosImportados + jogosPendentesTime;
+    if (!imp || soma !== expectedTotalJogos) {
+      valida = false;
+    }
+    return {
+      timeId: t.id,
+      nomeTime: t.nomeTime,
+      jogosImportados,
+      jogosPendentes: jogosPendentesTime,
+      soma,
+      esperado: expectedTotalJogos,
+    };
+  });
+
+  return { valida, expectedTotalJogos, detalhesPorTime };
+}
+
+function obterPlacarJogoEmAndamentoBase(
+  jogo: Jogo,
+  eventos: JogoEvento[],
+  sumulas: SumulaJogo[]
+): { mandante: number; visitante: number } {
+  const jogoEventos = eventos.filter((ev) => ev.jogoId === jogo.id);
+  const sumula = sumulas.find((s) => s.jogoId === jogo.id);
+  const sumulaIniciada = Boolean(
+    sumula && (sumula.periodoAtual !== 'nao_iniciado' || sumula.encerrada)
+  );
+  if (jogoEventos.length > 0 || sumulaIniciada) {
+    return calcularPlacarPorEventos(jogo, jogoEventos);
+  }
+  if (jogo.placarMandante !== null && jogo.placarVisitante !== null) {
+    return { mandante: jogo.placarMandante, visitante: jogo.placarVisitante };
+  }
+  return calcularPlacarPorEventos(jogo, jogoEventos);
 }
 
 function extrairCartoesPorTime(
@@ -349,18 +536,34 @@ export function rankearSimulado(params: {
   return { sorted, explicacoesDesempate };
 }
 
+function contarPendentesPorTime(jogosPendentes: Jogo[]): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const j of jogosPendentes) {
+    map.set(j.timeMandanteId, (map.get(j.timeMandanteId) || 0) + 1);
+    map.set(j.timeVisitanteId, (map.get(j.timeVisitanteId) || 0) + 1);
+  }
+  return map;
+}
+
 function montarLinhasSimuladas(params: {
   sorted: AcumuladoTime[];
   timesCount: number;
   oficialPosByTimeId?: Map<string, number>;
+  pendingOpenByTeam?: Map<string, number>;
 }): LinhaSimulada[] {
-  const { sorted, timesCount, oficialPosByTimeId } = params;
+  const { sorted, timesCount, oficialPosByTimeId, pendingOpenByTeam } = params;
   const totalJogosPorTime = Math.max(0, (timesCount - 1) * 2);
   const segundo = sorted[VAGAS_CLASSIFICACAO - 1];
-  const todosEncerrados = sorted.every((s) => s.jogos >= totalJogosPorTime && totalJogosPorTime > 0);
+  const todosEncerrados =
+    totalJogosPorTime > 0 &&
+    (pendingOpenByTeam
+      ? sorted.every((s) => (pendingOpenByTeam.get(s.time.id) ?? 0) === 0)
+      : sorted.every((s) => s.jogos >= totalJogosPorTime));
 
   return sorted.map((row, idx) => {
-    const jogosRestantes = Math.max(0, totalJogosPorTime - row.jogos);
+    const jogosRestantes = pendingOpenByTeam
+      ? pendingOpenByTeam.get(row.time.id) ?? 0
+      : Math.max(0, totalJogosPorTime - row.jogos);
     const pontosMaxPossiveis = row.pontos + jogosRestantes * 3;
     let statusVaga: StatusClassificacao = 'na_briga';
 
@@ -370,7 +573,9 @@ function montarLinhasSimuladas(params: {
       } else {
         const podemPassar = sorted.filter((other) => {
           if (other.time.id === row.time.id) return false;
-          const restOther = Math.max(0, totalJogosPorTime - other.jogos);
+          const restOther = pendingOpenByTeam
+            ? pendingOpenByTeam.get(other.time.id) ?? 0
+            : Math.max(0, totalJogosPorTime - other.jogos);
           return other.pontos + restOther * 3 >= row.pontos;
         }).length;
 
@@ -417,19 +622,43 @@ export function buildSimulacaoSnapshot(params: {
   sumulas: SumulaJogo[];
   classificacaoImportada?: ClassificacaoImportadaItem[] | null;
   simulados: SimulacaoEstadoMapa;
+  incluirEmAndamento?: boolean;
+  todayIso?: string;
 }): SimulacaoSnapshot {
-  const { times, jogos, eventos, sumulas, classificacaoImportada, simulados } = params;
+  const {
+    times,
+    jogos,
+    eventos,
+    sumulas,
+    classificacaoImportada,
+    simulados,
+    incluirEmAndamento = true,
+    todayIso = getTodayIsoLocal(),
+  } = params;
   const usandoBaseImportada = Boolean(classificacaoImportada && classificacaoImportada.length > 0);
 
-  const jogosClassificatorios = jogos.filter(
-    (j) => j.fase !== 'final' && j.status !== 'cancelado'
-  );
-  const jogosFinalizadosBase = jogosClassificatorios.filter((j) => j.status === 'finalizado');
-  const jogosRestantes = jogosClassificatorios.filter(
-    (j) => j.status === 'agendado' || j.status === 'em_andamento' || j.status === 'adiado'
-  );
+  const { jogosUnicos, duplicadosIgnoradosCount } =
+    deduplicarJogosClassificatoriosSimulacao(jogos, eventos, sumulas);
 
-  const cartoesPorTime = extrairCartoesPorTime(times, jogos, eventos);
+  const jogosFinalizadosBase = jogosUnicos.filter((j) => j.status === 'finalizado');
+  const jogosRestantes = getJogosPendentesSimulacao(jogos, eventos, sumulas);
+  const pendentesSet = new Set(jogosRestantes.map((j) => j.id));
+
+  const jogosEmAndamentoBase: JogoEmAndamentoBaseInfo[] = jogosUnicos
+    .filter((j) => j.status !== 'finalizado' && !pendentesSet.has(j.id))
+    .map((j) => {
+      const placar = obterPlacarJogoEmAndamentoBase(j, eventos, sumulas);
+      return {
+        jogo: j,
+        placarMandante: placar.mandante,
+        placarVisitante: placar.visitante,
+      };
+    });
+
+  const jogosBaseParaCartoes = incluirEmAndamento
+    ? [...jogosFinalizadosBase, ...jogosEmAndamentoBase.map((e) => e.jogo)]
+    : jogosFinalizadosBase;
+  const cartoesPorTime = extrairCartoesPorTime(times, jogosBaseParaCartoes, eventos);
 
   const partidasBase: PartidaPlacar[] = [];
   if (!usandoBaseImportada) {
@@ -444,7 +673,30 @@ export function buildSimulacaoSnapshot(params: {
         });
       }
     }
+    if (incluirEmAndamento) {
+      for (const em of jogosEmAndamentoBase) {
+        partidasBase.push({
+          timeMandanteId: em.jogo.timeMandanteId,
+          timeVisitanteId: em.jogo.timeVisitanteId,
+          gM: em.placarMandante,
+          gV: em.placarVisitante,
+        });
+      }
+    }
   }
+
+  const pendingTotalByTeam = contarPendentesPorTime(jogosRestantes);
+  const jogosAbertos = jogosRestantes.filter((j) => {
+    const s = simulados[j.id];
+    return !(
+      s &&
+      s.placarMandante !== null &&
+      s.placarVisitante !== null &&
+      Number.isFinite(s.placarMandante) &&
+      Number.isFinite(s.placarVisitante)
+    );
+  });
+  const pendingOpenByTeam = contarPendentesPorTime(jogosAbertos);
 
   const oficialRanked = rankearSimulado({
     times,
@@ -455,6 +707,7 @@ export function buildSimulacaoSnapshot(params: {
   const linhasOficiais = montarLinhasSimuladas({
     sorted: oficialRanked.sorted,
     timesCount: times.length,
+    pendingOpenByTeam: pendingTotalByTeam,
   });
   const oficialPosMap = new Map(linhasOficiais.map((l) => [l.time.id, l.posicaoOficial]));
 
@@ -487,7 +740,16 @@ export function buildSimulacaoSnapshot(params: {
     sorted: simRanked.sorted,
     timesCount: times.length,
     oficialPosByTimeId: oficialPosMap,
+    pendingOpenByTeam,
   });
+
+  const jogosPassadoSemResultadoIds = jogosRestantes
+    .filter(
+      (j) =>
+        Boolean(j.dataIso && /^\d{4}-\d{2}-\d{2}/.test(j.dataIso)) &&
+        j.dataIso!.slice(0, 10) < todayIso
+    )
+    .map((j) => j.id);
 
   // Calcula média real de gols por partida (padrão 2.5 gols/jogo caso não haja jogos)
   const totalGolsLiga = linhasOficiais.reduce((acc, l) => acc + l.golsPro, 0);
@@ -505,6 +767,10 @@ export function buildSimulacaoSnapshot(params: {
     usandoBaseImportada,
     jogosRestantes,
     jogosFinalizadosBase,
+    jogosEmAndamentoBase,
+    duplicadosIgnoradosCount,
+    incluirEmAndamento,
+    jogosPassadoSemResultadoIds,
     mediaGolsLiga,
   };
 }
@@ -705,6 +971,57 @@ function summarizeMonteCarlo(params: {
   };
 }
 
+function buildPartidasPreSimuladasSnapshot(params: {
+  snapshot: SimulacaoSnapshot;
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  simulados: SimulacaoEstadoMapa;
+}): PartidaPlacar[] {
+  const { snapshot, eventos, sumulas, simulados } = params;
+  const out: PartidaPlacar[] = [];
+  if (!snapshot.usandoBaseImportada) {
+    for (const j of snapshot.jogosFinalizadosBase) {
+      const p = obterPlacarEfetivoJogo(j, eventos, sumulas);
+      if (p) {
+        out.push({
+          timeMandanteId: j.timeMandanteId,
+          timeVisitanteId: j.timeVisitanteId,
+          gM: p.mandante,
+          gV: p.visitante,
+        });
+      }
+    }
+    if (snapshot.incluirEmAndamento) {
+      for (const em of snapshot.jogosEmAndamentoBase) {
+        out.push({
+          timeMandanteId: em.jogo.timeMandanteId,
+          timeVisitanteId: em.jogo.timeVisitanteId,
+          gM: em.placarMandante,
+          gV: em.placarVisitante,
+        });
+      }
+    }
+  }
+  for (const j of snapshot.jogosRestantes) {
+    const s = simulados[j.id];
+    if (
+      s &&
+      s.placarMandante !== null &&
+      s.placarVisitante !== null &&
+      Number.isFinite(s.placarMandante) &&
+      Number.isFinite(s.placarVisitante)
+    ) {
+      out.push({
+        timeMandanteId: j.timeMandanteId,
+        timeVisitanteId: j.timeVisitanteId,
+        gM: Math.max(0, Math.min(20, Math.trunc(s.placarMandante))),
+        gV: Math.max(0, Math.min(20, Math.trunc(s.placarVisitante))),
+      });
+    }
+  }
+  return out;
+}
+
 // Executa Monte Carlo Poisson em lotes assíncronos para não travar a interface
 export function runMonteCarloSimulacaoAsync(params: {
   times: TimeCampeonato[];
@@ -714,6 +1031,7 @@ export function runMonteCarloSimulacaoAsync(params: {
   classificacaoImportada?: ClassificacaoImportadaItem[] | null;
   simulados: SimulacaoEstadoMapa;
   considerarMando: boolean;
+  incluirEmAndamento?: boolean;
   onProgress: (resultado: MonteCarloResultado) => void;
 }): () => void {
   const {
@@ -724,6 +1042,7 @@ export function runMonteCarloSimulacaoAsync(params: {
     classificacaoImportada,
     simulados,
     considerarMando,
+    incluirEmAndamento = true,
     onProgress,
   } = params;
 
@@ -734,6 +1053,7 @@ export function runMonteCarloSimulacaoAsync(params: {
     sumulas,
     classificacaoImportada,
     simulados,
+    incluirEmAndamento,
   });
 
   const jogosAbertos = snapshot.jogosRestantes.filter((j) => {
@@ -741,33 +1061,20 @@ export function runMonteCarloSimulacaoAsync(params: {
     return !(s && s.placarMandante !== null && s.placarVisitante !== null);
   });
 
-  const basePreSimulada: PartidaPlacar[] = [];
-  if (!snapshot.usandoBaseImportada) {
-    for (const j of snapshot.jogosFinalizadosBase) {
-      const placar = obterPlacarEfetivoJogo(j, eventos, sumulas);
-      if (placar) {
-        basePreSimulada.push({
-          timeMandanteId: j.timeMandanteId,
-          timeVisitanteId: j.timeVisitanteId,
-          gM: placar.mandante,
-          gV: placar.visitante,
-        });
-      }
-    }
-  }
-  for (const j of snapshot.jogosRestantes) {
-    const s = simulados[j.id];
-    if (s && s.placarMandante !== null && s.placarVisitante !== null) {
-      basePreSimulada.push({
-        timeMandanteId: j.timeMandanteId,
-        timeVisitanteId: j.timeVisitanteId,
-        gM: Math.max(0, Math.min(20, Math.trunc(s.placarMandante))),
-        gV: Math.max(0, Math.min(20, Math.trunc(s.placarVisitante))),
-      });
-    }
-  }
+  const basePreSimulada = buildPartidasPreSimuladasSnapshot({
+    snapshot,
+    eventos,
+    sumulas,
+    simulados,
+  });
 
-  const cartoesPorTime = extrairCartoesPorTime(times, jogos, eventos);
+  const jogosBaseParaCartoes = incluirEmAndamento
+    ? [
+        ...snapshot.jogosFinalizadosBase,
+        ...snapshot.jogosEmAndamentoBase.map((e) => e.jogo),
+      ]
+    : snapshot.jogosFinalizadosBase;
+  const cartoesPorTime = extrairCartoesPorTime(times, jogosBaseParaCartoes, eventos);
   const hw =
     typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
       ? navigator.hardwareConcurrency
@@ -888,6 +1195,7 @@ export function calcularJogosDecisivosParaTime(params: {
   classificacaoImportada?: ClassificacaoImportadaItem[] | null;
   simulados: SimulacaoEstadoMapa;
   considerarMando: boolean;
+  incluirEmAndamento?: boolean;
 }): JogoDecisivoImpacto[] {
   const {
     timeId,
@@ -898,6 +1206,7 @@ export function calcularJogosDecisivosParaTime(params: {
     classificacaoImportada,
     simulados,
     considerarMando,
+    incluirEmAndamento = true,
   } = params;
 
   const snapshot = buildSimulacaoSnapshot({
@@ -907,6 +1216,7 @@ export function calcularJogosDecisivosParaTime(params: {
     sumulas,
     classificacaoImportada,
     simulados,
+    incluirEmAndamento,
   });
 
   const jogosAbertos = snapshot.jogosRestantes.filter((j) => {
@@ -915,34 +1225,20 @@ export function calcularJogosDecisivosParaTime(params: {
   });
   if (jogosAbertos.length === 0) return [];
 
-  const cartoesPorTime = extrairCartoesPorTime(times, jogos, eventos);
+  const jogosBaseParaCartoes = incluirEmAndamento
+    ? [
+        ...snapshot.jogosFinalizadosBase,
+        ...snapshot.jogosEmAndamentoBase.map((e) => e.jogo),
+      ]
+    : snapshot.jogosFinalizadosBase;
+  const cartoesPorTime = extrairCartoesPorTime(times, jogosBaseParaCartoes, eventos);
   const teamMap = new Map(times.map((t) => [t.id, t]));
-  const basePartidas: PartidaPlacar[] = [];
-
-  if (!snapshot.usandoBaseImportada) {
-    for (const j of snapshot.jogosFinalizadosBase) {
-      const p = obterPlacarEfetivoJogo(j, eventos, sumulas);
-      if (p) {
-        basePartidas.push({
-          timeMandanteId: j.timeMandanteId,
-          timeVisitanteId: j.timeVisitanteId,
-          gM: p.mandante,
-          gV: p.visitante,
-        });
-      }
-    }
-  }
-  for (const j of snapshot.jogosRestantes) {
-    const s = simulados[j.id];
-    if (s && s.placarMandante !== null && s.placarVisitante !== null) {
-      basePartidas.push({
-        timeMandanteId: j.timeMandanteId,
-        timeVisitanteId: j.timeVisitanteId,
-        gM: Math.max(0, Math.min(20, Math.trunc(s.placarMandante))),
-        gV: Math.max(0, Math.min(20, Math.trunc(s.placarVisitante))),
-      });
-    }
-  }
+  const basePartidas = buildPartidasPreSimuladasSnapshot({
+    snapshot,
+    eventos,
+    sumulas,
+    simulados,
+  });
 
   const modelo = buildModeloForcaPoisson(
     snapshot.linhasSimuladas,
@@ -1031,9 +1327,19 @@ export function calcularCenarioExtremoTime(params: {
   classificacaoImportada?: ClassificacaoImportadaItem[] | null;
   simulados: SimulacaoEstadoMapa;
   notaCorte90?: number | null;
+  incluirEmAndamento?: boolean;
 }): CenarioExtremoTime | null {
-  const { timeId, times, jogos, eventos, sumulas, classificacaoImportada, simulados, notaCorte90 } =
-    params;
+  const {
+    timeId,
+    times,
+    jogos,
+    eventos,
+    sumulas,
+    classificacaoImportada,
+    simulados,
+    notaCorte90,
+    incluirEmAndamento = true,
+  } = params;
 
   const snapshot = buildSimulacaoSnapshot({
     times,
@@ -1042,42 +1348,30 @@ export function calcularCenarioExtremoTime(params: {
     sumulas,
     classificacaoImportada,
     simulados,
+    incluirEmAndamento,
   });
 
   const linha = snapshot.linhasSimuladas.find((l) => l.time.id === timeId);
   if (!linha) return null;
 
-  const cartoesPorTime = extrairCartoesPorTime(times, jogos, eventos);
+  const jogosBaseParaCartoes = incluirEmAndamento
+    ? [
+        ...snapshot.jogosFinalizadosBase,
+        ...snapshot.jogosEmAndamentoBase.map((e) => e.jogo),
+      ]
+    : snapshot.jogosFinalizadosBase;
+  const cartoesPorTime = extrairCartoesPorTime(times, jogosBaseParaCartoes, eventos);
   const jogosAbertos = snapshot.jogosRestantes.filter((j) => {
     const s = simulados[j.id];
     return !(s && s.placarMandante !== null && s.placarVisitante !== null);
   });
 
-  const basePartidas: PartidaPlacar[] = [];
-  if (!snapshot.usandoBaseImportada) {
-    for (const j of snapshot.jogosFinalizadosBase) {
-      const p = obterPlacarEfetivoJogo(j, eventos, sumulas);
-      if (p) {
-        basePartidas.push({
-          timeMandanteId: j.timeMandanteId,
-          timeVisitanteId: j.timeVisitanteId,
-          gM: p.mandante,
-          gV: p.visitante,
-        });
-      }
-    }
-  }
-  for (const j of snapshot.jogosRestantes) {
-    const s = simulados[j.id];
-    if (s && s.placarMandante !== null && s.placarVisitante !== null) {
-      basePartidas.push({
-        timeMandanteId: j.timeMandanteId,
-        timeVisitanteId: j.timeVisitanteId,
-        gM: Math.max(0, Math.min(20, Math.trunc(s.placarMandante))),
-        gV: Math.max(0, Math.min(20, Math.trunc(s.placarVisitante))),
-      });
-    }
-  }
+  const basePartidas = buildPartidasPreSimuladasSnapshot({
+    snapshot,
+    eventos,
+    sumulas,
+    simulados,
+  });
 
   // Melhor cenário: time selecionado vence todos (2x0); demais jogos empatam (1x1)
   const melhorPartidas: PartidaPlacar[] = [

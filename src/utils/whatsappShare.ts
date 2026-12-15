@@ -517,6 +517,7 @@ export function buildTextoTimeDaRodadaWhatsApp(params: {
 }): string {
   const { campeonato, tituloRodada, dataLabel, melhorJogador, melhorVotos, goleiro, linha, times } =
     params;
+  void melhorVotos;
   const teamMap = new Map(times.map((t) => [t.id, t]));
   const formatPlayer = (a: Associado, prefix: string) => {
     const tNome = a.timeId ? teamMap.get(a.timeId)?.sigla || teamMap.get(a.timeId)?.nomeTime : '';
@@ -528,12 +529,7 @@ export function buildTextoTimeDaRodadaWhatsApp(params: {
     `📌 ${campeonato.rotuloEdicao} · ${campeonato.tema}${dataLabel ? ` · ${dataLabel}` : ''}`,
     '',
     ...(melhorJogador
-      ? [
-          `🏆 *Melhor Jogador:* ${melhorJogador.apelido || melhorJogador.nome}${
-            typeof melhorVotos === 'number' && melhorVotos > 0 ? ` (${melhorVotos} voto(s))` : ''
-          }`,
-          '',
-        ]
+      ? [`🏆 *Melhor Jogador:* ${melhorJogador.apelido || melhorJogador.nome}`, '']
       : []),
     ...(goleiro ? [formatPlayer(goleiro, '🧤 GOL:')] : []),
     ...linha.map((l) => formatPlayer(l.associado, `⚽ ${l.zona}:`)),
@@ -549,6 +545,7 @@ export function buildTextoMvpWhatsApp(params: {
   votos?: number;
 }): string {
   const { campeonato, tituloRodada, dataLabel, melhorJogador, time, votos } = params;
+  void votos;
   return [
     `⭐ *MELHOR JOGADOR — BABA DA CHÁCARA*`,
     `📌 ${tituloRodada}${dataLabel ? ` (${dataLabel})` : ''} · ${campeonato.rotuloEdicao}`,
@@ -557,7 +554,6 @@ export function buildTextoMvpWhatsApp(params: {
       melhorJogador.apelido || melhorJogador.nome
     }*`,
     `🛡️ ${time?.nomeTime || 'Baba da Chácara'}`,
-    ...(typeof votos === 'number' && votos > 0 ? [`🗳️ ${votos} voto(s) na eleição oficial`] : []),
   ].join('\n');
 }
 
@@ -626,4 +622,69 @@ export function buildTextoDisciplinaWhatsApp(params: {
         )),
   ].join('\n');
 }
+
+export function buildTextoMaioresCampeoesWhatsApp(params: {
+  modo: 'jogador' | 'time';
+  items: Array<{
+    posicao: number;
+    nomeDisplay: string;
+    total: number;
+    campeonatos: number;
+    copas: number;
+    recopas: number;
+    aConfirmar?: boolean;
+  }>;
+}): string {
+  const { modo, items } = params;
+  const top10 = items.slice(0, 10);
+  const lines = top10.map((item) => {
+    const medal =
+      item.posicao === 1
+        ? '🥇'
+        : item.posicao === 2
+        ? '🥈'
+        : item.posicao === 3
+        ? '🥉'
+        : `${item.posicao}º`;
+    const parts: string[] = [];
+    if (item.campeonatos > 0) parts.push(`${item.campeonatos} Camp.`);
+    if (item.copas > 0) parts.push(`${item.copas} Copa${item.copas > 1 ? 's' : ''}`);
+    if (item.recopas > 0) parts.push(`${item.recopas} Recopa${item.recopas > 1 ? 's' : ''}`);
+    const det = parts.length > 0 ? ` (${parts.join(' · ')})` : '';
+    const flag = item.aConfirmar ? ' ⚠ a confirmar' : '';
+    return `${medal} *${item.nomeDisplay}* — *${item.total} título${
+      item.total > 1 ? 's' : ''
+    }*${det}${flag}`;
+  });
+
+  return [
+    `🏆 *MAIORES CAMPEÕES (${modo === 'jogador' ? 'POR JOGADOR' : 'POR TIME'}) — BABA DA CHÁCARA*`,
+    `📌 Ranking histórico de taças oficiais`,
+    '',
+    ...(lines.length === 0 ? ['Nenhum título registrado ainda.'] : lines),
+  ].join('\n');
+}
+
+export function buildTextoVirgensDeTitulosWhatsApp(params: {
+  items: Array<{
+    nomeDisplay: string;
+    posicaoCampo?: string;
+    ehGoleiro?: boolean;
+  }>;
+}): string {
+  const { items } = params;
+  const lines = items.map(
+    (item, idx) =>
+      `${idx + 1}. *${item.nomeDisplay}*${item.ehGoleiro ? ' (Goleiro)' : ''}`
+  );
+  return [
+    `🎯 *VIRGENS DE TÍTULOS (${items.length}) — BABA DA CHÁCARA*`,
+    `📌 Quem ainda sonha com a primeira taça`,
+    '',
+    ...(lines.length === 0
+      ? ['Todos os associados oficiais ativos já conquistaram ao menos 1 taça!']
+      : lines),
+  ].join('\n');
+}
+
 

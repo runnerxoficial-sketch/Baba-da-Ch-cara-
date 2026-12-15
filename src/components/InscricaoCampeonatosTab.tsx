@@ -374,7 +374,7 @@ export function InscricaoCampeonatosTab({
                 <option value="">Selecionar atleta...</option>
                 {associadosAtivos.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.apelido || a.nome} ({a.ehAssociadoOficial ? 'Associado' : 'Convidado'})
+                    {a.apelido || a.nome} ({a.ehAssociadoOficial ? 'Associado' : 'Visitante'})
                   </option>
                 ))}
               </select>

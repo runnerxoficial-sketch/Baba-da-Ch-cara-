@@ -6,19 +6,28 @@ import {
   Plus,
   Search,
   Shield,
+  Star,
   UserCheck,
   Users,
   XCircle,
   Zap,
 } from 'lucide-react';
-import { Associado, NivelAcesso, TimeCampeonato } from '../types/club';
+import { Associado, NivelAcesso, NotaResumoDoc, TimeCampeonato } from '../types/club';
 import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
+import {
+  formatNotaMediaPt,
+  isJogadorLinhaElegivel,
+  podeVerNotaDoJogador,
+} from '../utils/notasJogadores';
+import { TeamEscudo } from './TeamEscudo';
 
 interface AssociadosTabProps {
   nivelAcesso: NivelAcesso;
+  currentUserId?: string;
   associados: Associado[];
   times: TimeCampeonato[];
   annualSuspendedIds?: Set<string>;
+  notasResumo?: NotaResumoDoc | null;
   onAddAssociado: (novo: Omit<Associado, 'id'>) => void;
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
   onSelectAssociado: (associado: Associado) => void;
@@ -27,9 +36,11 @@ interface AssociadosTabProps {
 
 export function AssociadosTab({
   nivelAcesso,
+  currentUserId,
   associados,
   times,
   annualSuspendedIds,
+  notasResumo,
   onAddAssociado,
   onUpdateAssociado,
   onSelectAssociado,
@@ -111,9 +122,9 @@ export function AssociadosTab({
       telefone: cel,
       email: '',
       posicao,
-      perfil: 'associado',
+      perfil: (ehAssociadoOficial ? 'associado' : 'visitante') as Associado['perfil'],
       ehAssociadoOficial,
-      cargoDirecao: ehAssociadoOficial ? undefined : 'Convidado Campeonato',
+      cargoDirecao: ehAssociadoOficial ? undefined : 'Visitante Campeonato',
       timeId: timeId || undefined,
       ehGoleiro: posicao === 'Goleiro',
       ehCapitao: false,
@@ -193,14 +204,14 @@ export function AssociadosTab({
                       onUpdateAssociado(p.id, {
                         status: 'ativo',
                         aprovado: true,
-                        perfil: 'associado',
+                        perfil: 'visitante',
                         ehAssociadoOficial: false,
-                        cargoDirecao: 'Convidado Campeonato',
+                        cargoDirecao: 'Visitante Campeonato',
                       })
                     }
                     className="min-h-[36px] px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-600 dark:text-sky-300 text-[11px] font-bold cursor-pointer"
                   >
-                    Liberar Convidado
+                    Liberar Visitante
                   </button>
                   {p.status !== 'inativo' && (
                     <button
@@ -230,10 +241,10 @@ export function AssociadosTab({
           <div>
             <h2 className="font-display text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Users className="w-5 h-5 text-[#65A30D] dark:text-[#A3E635]" />
-              <span>Quadro de Associados &amp; Convidados</span>
+              <span>Quadro de Associados &amp; Visitantes</span>
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {counts.oficiais} Associados Oficiais (mensalidade fixa) · {counts.convidados} Convidados do Campeonato. Toque em um nome para abrir o perfil completo.
+              {counts.oficiais} Associados Oficiais (mensalidade fixa) · {counts.convidados} Visitantes do Campeonato. Toque em um nome para abrir o perfil completo.
             </p>
           </div>
 
@@ -255,7 +266,7 @@ export function AssociadosTab({
                 className="min-h-[40px] px-4 py-2 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>{showAdd ? 'Cancelar' : 'Novo Associado / Convidado'}</span>
+                <span>{showAdd ? 'Cancelar' : 'Novo Associado / Visitante'}</span>
               </button>
             </div>
           )}
@@ -299,7 +310,7 @@ export function AssociadosTab({
                 className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
               >
                 <option value="oficial">Associado Oficial (Mensalidade)</option>
-                <option value="convidado">Convidado Campeonato</option>
+                <option value="convidado">Visitante Campeonato</option>
               </select>
 
               <select
@@ -353,7 +364,7 @@ export function AssociadosTab({
             {(
               [
                 { id: 'oficiais', label: `Oficiais (${counts.oficiais})` },
-                { id: 'convidados', label: `Convidados (${counts.convidados})` },
+                { id: 'convidados', label: `Visitantes (${counts.convidados})` },
                 ...(isDirecao && counts.pendentes > 0
                   ? [{ id: 'pendentes' as const, label: `Pendentes (${counts.pendentes})` }]
                   : []),
@@ -407,7 +418,7 @@ export function AssociadosTab({
                         : 'Aguardando liberação'
                       : a.ehAssociadoOficial
                       ? 'Associado Oficial (A)'
-                      : 'Convidado Campeonato'}
+                      : 'Visitante Campeonato'}
                   </span>
                   {isDiretoriaId(a.id) && (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-[#A3E635] text-[10px] font-bold">
@@ -434,9 +445,12 @@ export function AssociadosTab({
                     </span>
                   )}
                 </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {a.ehGoleiro ? 'Goleiro' : a.posicao}
-                  {team ? ` · ${team.nomeTime} (#${a.numeroCamisa ?? '-'})` : ' · Baba Semanal'}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  {team && <TeamEscudo team={team} size="2xs" />}
+                  <span className="truncate">
+                    {a.ehGoleiro ? 'Goleiro' : a.posicao}
+                    {team ? ` · ${team.nomeTime} (#${a.numeroCamisa ?? '-'})` : ' · Baba Semanal'}
+                  </span>
                 </p>
                 {isDirecao && a.telefone && (
                   <p className="text-[11px] font-mono text-[#65A30D] dark:text-[#A3E635] flex items-center gap-1">
@@ -444,6 +458,44 @@ export function AssociadosTab({
                     <span>{formatarCelular(a.telefone) || a.telefone}</span>
                   </p>
                 )}
+                {podeVerNotaDoJogador({
+                  nivelAcesso,
+                  currentUserId,
+                  alvo: a,
+                }) && (() => {
+                  const isLinha = isJogadorLinhaElegivel(a);
+                  const resumo = notasResumo?.medias?.[a.id];
+                  const hasBaba = typeof resumo?.baba === 'number';
+                  const hasCamp = typeof resumo?.campeonato === 'number';
+                  return (
+                    <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                      {!isLinha ? (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 text-slate-500 dark:text-slate-400">
+                          Goleiros não são avaliados
+                        </span>
+                      ) : !hasBaba && !hasCamp ? (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                          <Star className="w-3 h-3 text-slate-400" />
+                          <span>Sem nota ainda</span>
+                        </span>
+                      ) : (
+                        <>
+                          {hasBaba && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#A3E635]/15 border border-[#A3E635]/40 text-[#3F6212] dark:text-[#A3E635] inline-flex items-center gap-1 tabular-nums">
+                              <Star className="w-3 h-3" />
+                              <span>Baba {formatNotaMediaPt(resumo!.baba, 1)}</span>
+                            </span>
+                          )}
+                          {hasCamp && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/40 text-amber-700 dark:text-amber-300 tabular-nums">
+                              Camp {formatNotaMediaPt(resumo!.campeonato, 1)}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </button>
 
               {isDirecao && (
@@ -455,7 +507,7 @@ export function AssociadosTab({
                         onUpdateAssociado(a.id, {
                           status: 'ativo',
                           aprovado: true,
-                          perfil: 'associado',
+                          perfil: a.ehAssociadoOficial ? 'associado' : 'visitante',
                         })
                       }
                       className="inline-flex items-center gap-1 font-bold text-[#65A30D] dark:text-[#A3E635] cursor-pointer"
@@ -466,16 +518,23 @@ export function AssociadosTab({
                   ) : (
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const nextOficial = !a.ehAssociadoOficial;
                         onUpdateAssociado(a.id, {
-                          ehAssociadoOficial: !a.ehAssociadoOficial,
-                        })
-                      }
+                          ehAssociadoOficial: nextOficial,
+                          perfil: nextOficial ? 'associado' : 'visitante',
+                          cargoDirecao: nextOficial
+                            ? a.cargoDirecao === 'Visitante Campeonato' || a.cargoDirecao === 'Convidado Campeonato'
+                              ? undefined
+                              : a.cargoDirecao
+                            : 'Visitante Campeonato',
+                        });
+                      }}
                       className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-[#A3E635] cursor-pointer"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       <span>
-                        {a.ehAssociadoOficial ? 'Mudar p/ Convidado' : 'Tornar Associado Oficial'}
+                        {a.ehAssociadoOficial ? 'Mudar p/ Visitante' : 'Tornar Associado Oficial'}
                       </span>
                     </button>
                   )}

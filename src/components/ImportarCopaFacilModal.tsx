@@ -1176,9 +1176,9 @@ export function ImportarCopaFacilModal({
         telefone: '',
         email: '',
         posicao: 'Linha',
-        perfil: 'associado',
+        perfil: 'visitante',
         ehAssociadoOficial: false,
-        cargoDirecao: 'Convidado Campeonato',
+        cargoDirecao: 'Visitante Campeonato',
         timeId: timeId || undefined,
         ehGoleiro: false,
         ehCapitao: false,
@@ -2255,8 +2255,8 @@ export function ImportarCopaFacilModal({
                                 }
                                 className="min-h-[30px] px-2 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716]"
                               >
-                                <option value="turno">Turno</option>
-                                <option value="returno">Returno</option>
+                                <option value="turno">1ª Fase</option>
+                                <option value="returno">2ª Fase</option>
                                 <option value="final">Final</option>
                               </select>
                             </div>

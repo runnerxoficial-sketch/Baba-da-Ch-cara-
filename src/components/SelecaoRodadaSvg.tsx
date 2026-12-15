@@ -1,6 +1,7 @@
 import { Award, Eye, Sparkles, Star } from 'lucide-react';
 import { Associado, LinhaEscalacaoItem, RevelacaoRodada, TimeCampeonato } from '../types/club';
 import { RODADA_SELECAO_CAMPEONATO, SelecaoJogadorSlot } from '../utils/tournamentEngine';
+import { TeamEscudo } from './TeamEscudo';
 
 interface SelecaoRodadaSvgProps {
   rodada: number;
@@ -9,6 +10,7 @@ interface SelecaoRodadaSvgProps {
   associados?: Associado[];
   times?: TimeCampeonato[];
   isYuri?: boolean;
+  showDiretoriaDetails?: boolean;
   tituloOverride?: string;
   melhorLabelOverride?: string;
   subtitleOverride?: string;
@@ -98,6 +100,7 @@ export function SelecaoRodadaSvg({
   associados = [],
   times = [],
   isYuri = false,
+  showDiretoriaDetails,
   tituloOverride,
   melhorLabelOverride,
   subtitleOverride,
@@ -258,17 +261,27 @@ export function SelecaoRodadaSvg({
                 {melhorJogador.apelido || melhorJogador.nome}
                 {(melhorJogador.ehCapitao || captainIds.has(melhorJogador.id)) && ' (C)'}
               </p>
-              <p className="text-xs text-slate-300 truncate">
-                {melhorJogadorTeam?.nomeTime || 'Baba da Chácara'}
+              <p className="text-xs text-slate-300 truncate inline-flex items-center gap-1.5">
+                {melhorJogadorTeam && <TeamEscudo team={melhorJogadorTeam} size="2xs" />}
+                <span className="truncate">
+                  {melhorJogadorTeam?.nomeTime || 'Baba da Chácara'}
+                </span>
               </p>
             </div>
           </div>
-          {typeof revelacao?.melhorJogadorVotos === 'number' && revelacao.melhorJogadorVotos > 0 && (
-            <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-mono text-xs font-extrabold shrink-0">
-              {revelacao.melhorJogadorVotos}{' '}
-              {revelacao.melhorJogadorVotos === 1 ? 'voto' : 'votos'} ★
-            </span>
-          )}
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            {typeof revelacao?.melhorJogadorVotos === 'number' && revelacao.melhorJogadorVotos > 0 && (
+              <span className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-mono text-xs font-extrabold">
+                {revelacao.melhorJogadorVotos}{' '}
+                {revelacao.melhorJogadorVotos === 1 ? 'voto' : 'votos'} ★
+              </span>
+            )}
+            {(showDiretoriaDetails ?? isYuri) && revelacao?.desempateMelhorPorYuri && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[#A3E635] text-[10px] font-bold">
+                Desempate: voto do Yuri
+              </span>
+            )}
+          </div>
         </button>
       )}
 
@@ -506,6 +519,12 @@ export function SelecaoRodadaSvg({
                     <span className="px-1.5 py-0.5 rounded bg-[#112E2B] text-[#A3E635] font-mono text-[10px] font-bold shrink-0">
                       {slot.setor}
                     </span>
+                    <TeamEscudo
+                      team={slot.associado.timeId ? teamMap.get(slot.associado.timeId) : null}
+                      teamId={slot.associado.timeId}
+                      nomeTime={slot.timeNome}
+                      size="xs"
+                    />
                     <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                       #{String(slot.associado.numeroCamisa ?? 0).padStart(2, '0')}{' '}
                       {slot.associado.apelido || slot.associado.nome}

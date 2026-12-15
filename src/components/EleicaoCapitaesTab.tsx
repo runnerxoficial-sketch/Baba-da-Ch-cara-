@@ -21,6 +21,7 @@ import {
   TimeCampeonato,
   VotoEleicaoCapitao,
 } from '../types/club';
+import { TeamEscudo } from './TeamEscudo';
 
 interface Props {
   nivelAcesso: NivelAcesso;
@@ -309,7 +310,7 @@ export function EleicaoCapitaesTab({
             </p>
           </div>
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Convidados</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Visitantes</p>
             <p className="text-xs font-bold text-amber-600 dark:text-amber-300 mt-1">
               Não participam
             </p>
@@ -421,7 +422,7 @@ export function EleicaoCapitaesTab({
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-800 dark:text-amber-200 font-semibold flex items-center gap-2.5">
           <ShieldCheck className="w-4 h-4 shrink-0" />
           <span>
-            Seu cadastro está marcado como Convidado do Campeonato. Apenas Associados Oficiais ativos podem votar nesta eleição.
+            Seu cadastro está marcado como Visitante do Campeonato. Apenas Associados Oficiais ativos podem votar nesta eleição.
           </span>
         </div>
       ) : (
@@ -518,9 +519,12 @@ export function EleicaoCapitaesTab({
                           <p className="text-xs font-bold truncate">
                             {cand.apelido || cand.nome}
                           </p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                            {cand.posicao}
-                            {team ? ` · ${team.nomeTime}` : ''}
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate inline-flex items-center gap-1 max-w-full">
+                            {team && <TeamEscudo team={team} size="2xs" />}
+                            <span className="truncate">
+                              {cand.posicao}
+                              {team ? ` · ${team.nomeTime}` : ''}
+                            </span>
                           </p>
                         </div>
                         <span

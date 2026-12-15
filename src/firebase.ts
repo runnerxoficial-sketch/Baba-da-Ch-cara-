@@ -120,8 +120,29 @@ export interface EnsureAuthResult {
   isAnonymous?: boolean;
   anonymousDisabled?: boolean;
   offline?: boolean;
+  timeout?: boolean;
   code?: string;
   message?: string;
+}
+
+const FIREBASE_AUTH_TIMEOUT_MS = 10_000;
+
+function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      reject(new Error('FIREBASE_TIMEOUT'));
+    }, ms);
+    promise.then(
+      (val) => {
+        globalThis.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 export async function ensureAnonymousFirebaseAuth(): Promise<EnsureAuthResult> {
@@ -133,18 +154,26 @@ export async function ensureAnonymousFirebaseAuth(): Promise<EnsureAuthResult> {
     };
   }
   try {
-    const cred = await signInAnonymously(auth);
+    const cred = await raceTimeout(signInAnonymously(auth), FIREBASE_AUTH_TIMEOUT_MS);
     return {
       ok: true,
       uid: cred.user.uid,
       isAnonymous: cred.user.isAnonymous,
     };
   } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === 'FIREBASE_TIMEOUT') {
+      return {
+        ok: false,
+        timeout: true,
+        code: 'auth/timeout',
+        message: 'O servidor demorou a responder. Verifique a internet e tente de novo.',
+      };
+    }
     const code =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code || '')
         : '';
-    const msg = err instanceof Error ? err.message : String(err);
     const anonymousDisabled =
       code === 'auth/operation-not-allowed' ||
       code === 'auth/admin-restricted-operation' ||

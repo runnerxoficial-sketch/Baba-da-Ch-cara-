@@ -7,11 +7,14 @@ import {
   getDoc,
   getDocFromServer,
   getDocsFromServer,
+  limit,
   onSnapshot,
+  query,
   runTransaction,
   setDoc,
   Unsubscribe,
   waitForPendingWrites,
+  where,
 } from 'firebase/firestore';
 import {
   auth,
@@ -41,6 +44,9 @@ import {
   JogoEvento,
   MemorialData,
   MemorialHomenagem,
+  NotaBabaDoc,
+  NotaResumoDoc,
+  NotaResumoJogador,
   Pagamento,
   ParticipacaoMensal,
   PresencaRegistro,
@@ -57,8 +63,15 @@ import {
 import {
   DEFAULT_PASSWORD_HASH,
   hashSenhaCelular,
+  isDiretoriaId,
   SENHA_PADRAO_UNICA,
 } from '../utils/phoneAuth';
+import {
+  buildNotasResumoMediasMap,
+  sanitizeNotasBabaMap,
+  sanitizeNotasCapitaoMap,
+  sanitizeNotasResumoMediasMap,
+} from '../utils/notasJogadores';
 import {
   hasMinimumRosterIntegrity,
   normalizarIdsDeTimes,
@@ -71,6 +84,7 @@ import {
   limparJogosDuplicadosState,
   ordenarJogos,
 } from '../utils/tournamentEngine';
+import { sanitizeStoredEscudoUrl } from '../utils/teamEscudos';
 
 const PUBLIC_DOC_PATH = 'clube_publico/main';
 const PRIVATE_DOC_PATH = 'clube_privado/finance';
@@ -183,7 +197,10 @@ function sanitizeLargeInlineAssets<T>(value: T): T {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (v === undefined) continue;
       if (
-        (k === 'layoutImagemDataUrl' || k === 'fotoDataUrl' || k === 'comprovanteDataUrl') &&
+        (k === 'layoutImagemDataUrl' ||
+          k === 'fotoDataUrl' ||
+          k === 'comprovanteDataUrl' ||
+          k === 'escudoUrl') &&
         typeof v === 'string' &&
         v.length > MAX_INLINE_BASE64_CHARS &&
         !/^https?:\/\//i.test(v)
@@ -358,55 +375,66 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
   // SEGURANÇA: Tokens de eleitores (eleitoresTokens), lista de tokens convidados (eleitoresExtras),
   // anulações (anulacoesVoto) e votos individuais (votos_selecao) NUNCA entram no clube_publico/main.
   // Apenas o resultado agregado publicado/encerrado (revelacoesRodada) fica no documento público.
+  const publicEscudosEquipes: Record<string, string> = {};
+  if (state.escudosEquipes && typeof state.escudosEquipes === 'object') {
+    for (const [k, v] of Object.entries(state.escudosEquipes)) {
+      const clean = sanitizeStoredEscudoUrl(v);
+      if (clean && (clean.length <= MAX_INLINE_BASE64_CHARS || /^https?:\/\//i.test(clean))) {
+        publicEscudosEquipes[k] = clean;
+      }
+    }
+  }
+
   return sanitizeLargeInlineAssets(
     stripUndefinedDeep({
       configuracoes: state.configuracoes,
       campeonatoAtual: publicCampeonatoAtual,
-    times: state.times,
-    elencoJogadores: state.elencoJogadores,
-    jogos: state.jogos,
-    associados: sanitizedAssociados,
-    competencias: state.competencias,
-    calendario: state.calendario,
-    campeoesHistoricos: state.campeoesHistoricos,
-    campeoesSchemaVersion: state.campeoesSchemaVersion ?? 2,
-    gols: state.gols,
-    escalacoes: state.escalacoes,
-    eventos: state.eventos,
-    sumulas: state.sumulas,
-    recopas: state.recopas,
-    disciplinaConfig: state.disciplinaConfig,
-    calendarioPresencas: state.calendarioPresencas || [],
-    revelacoesRodada: state.revelacoesRodada || [],
-    votacaoRodadasLiberadas: state.votacaoRodadasLiberadas || [],
-    selecaoPrazos: state.selecaoPrazos || {},
-    presencaPrazos: state.presencaPrazos || {},
-    mostrarVotosIndividuaisPorRodada: state.mostrarVotosIndividuaisPorRodada || {},
-    copaFacilMeta: state.copaFacilMeta || {
-      link: state.campeonatoAtual.linkCopaFacil,
-      ultimaImportacaoEm: null,
-    },
-    classificacaoImportada: state.classificacaoImportada ?? null,
-    ...(publicFinanceSummary ? { financeiroResumoPublico: publicFinanceSummary } : {}),
-    memorial: publicMemorial,
-    memorialHomenagens: publicHomenagens,
-    eventosPontuacao: state.eventosPontuacao || [],
-    capasConfig: state.capasConfig || {
-      baba: 1,
-      quadrangularCampeao: 2,
-      campeonatoCampeao: 5,
-      campeonatoVice: 3,
-    },
-    disciplinaProcessos: state.disciplinaProcessos || [],
-    disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
-    disciplinaRegulamentoCampeonato: state.disciplinaRegulamentoCampeonato || '',
-    disciplinaScopeVersion: state.disciplinaScopeVersion ?? 2,
-    eleicaoCapitaesConfig: state.eleicaoCapitaesConfig,
-    inscricoes2027Config: state.inscricoes2027Config,
-    ausenciasDia: state.ausenciasDia || {},
-    rodada1SeedVersion: state.rodada1SeedVersion ?? RODADA_1_SEED_VERSION,
-    rodada2SyncVersion: state.rodada2SyncVersion ?? RODADA_2_SYNC_VERSION,
-    rodada3FinalSyncVersion: state.rodada3FinalSyncVersion ?? RODADA_3_FINAL_SYNC_VERSION,
+      times: state.times,
+      escudosEquipes: publicEscudosEquipes,
+      elencoJogadores: state.elencoJogadores,
+      jogos: state.jogos,
+      associados: sanitizedAssociados,
+      competencias: state.competencias,
+      calendario: state.calendario,
+      campeoesHistoricos: state.campeoesHistoricos,
+      campeoesSchemaVersion: state.campeoesSchemaVersion ?? 2,
+      gols: state.gols,
+      escalacoes: state.escalacoes,
+      eventos: state.eventos,
+      sumulas: state.sumulas,
+      recopas: state.recopas,
+      disciplinaConfig: state.disciplinaConfig,
+      calendarioPresencas: state.calendarioPresencas || [],
+      revelacoesRodada: state.revelacoesRodada || [],
+      votacaoRodadasLiberadas: state.votacaoRodadasLiberadas || [],
+      selecaoPrazos: state.selecaoPrazos || {},
+      presencaPrazos: state.presencaPrazos || {},
+      mostrarVotosIndividuaisPorRodada: state.mostrarVotosIndividuaisPorRodada || {},
+      copaFacilMeta: state.copaFacilMeta || {
+        link: state.campeonatoAtual.linkCopaFacil,
+        ultimaImportacaoEm: null,
+      },
+      classificacaoImportada: state.classificacaoImportada ?? null,
+      ...(publicFinanceSummary ? { financeiroResumoPublico: publicFinanceSummary } : {}),
+      memorial: publicMemorial,
+      memorialHomenagens: publicHomenagens,
+      eventosPontuacao: state.eventosPontuacao || [],
+      capasConfig: state.capasConfig || {
+        baba: 1,
+        quadrangularCampeao: 2,
+        campeonatoCampeao: 5,
+        campeonatoVice: 3,
+      },
+      disciplinaProcessos: state.disciplinaProcessos || [],
+      disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
+      disciplinaRegulamentoCampeonato: state.disciplinaRegulamentoCampeonato || '',
+      disciplinaScopeVersion: state.disciplinaScopeVersion ?? 2,
+      eleicaoCapitaesConfig: state.eleicaoCapitaesConfig,
+      inscricoes2027Config: state.inscricoes2027Config,
+      ausenciasDia: state.ausenciasDia || {},
+      rodada1SeedVersion: state.rodada1SeedVersion ?? RODADA_1_SEED_VERSION,
+      rodada2SyncVersion: state.rodada2SyncVersion ?? RODADA_2_SYNC_VERSION,
+      rodada3FinalSyncVersion: state.rodada3FinalSyncVersion ?? RODADA_3_FINAL_SYNC_VERSION,
     })
   );
 }
@@ -475,7 +503,28 @@ export interface DiretoriaPinSessionResult {
   permissionDenied?: boolean;
   anonymousDisabled?: boolean;
   offline?: boolean;
+  timeout?: boolean;
   message?: string;
+}
+
+const LOGIN_SERVER_TIMEOUT_MS = 10_000;
+
+function withServerLoginTimeout<T>(promise: Promise<T>, ms = LOGIN_SERVER_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      reject(new Error('LOGIN_SERVER_TIMEOUT'));
+    }, ms);
+    promise.then(
+      (value) => {
+        globalThis.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        globalThis.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 export async function ativarSessaoDiretoriaPinFirebase(
@@ -504,6 +553,7 @@ export async function ativarSessaoDiretoriaPinFirebase(
       ok: false,
       anonymousDisabled: authRes.anonymousDisabled,
       offline: authRes.offline,
+      timeout: authRes.timeout,
       message:
         authRes.message ||
         'Não foi possível autenticar a sessão no Firebase para validar o PIN.',
@@ -528,15 +578,24 @@ export async function ativarSessaoDiretoriaPinFirebase(
           chave: cleanPin,
           criadoEm: new Date().toISOString(),
         };
-    await setDoc(doc(db, 'diretoria_sessoes', authRes.uid), body);
-    await waitForPendingWrites(db);
+    await withServerLoginTimeout(
+      setDoc(doc(db, 'diretoria_sessoes', authRes.uid), body),
+      LOGIN_SERVER_TIMEOUT_MS
+    );
     return { ok: true, uid: authRes.uid };
   } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === 'LOGIN_SERVER_TIMEOUT') {
+      return {
+        ok: false,
+        timeout: true,
+        message: 'O servidor demorou a responder. Verifique a internet e tente de novo.',
+      };
+    }
     const code =
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code?: unknown }).code || '')
         : '';
-    const msg = err instanceof Error ? err.message : String(err);
     const permissionDenied =
       code === 'permission-denied' ||
       msg.includes('PERMISSION_DENIED') ||
@@ -572,14 +631,20 @@ export async function verificarSessaoDiretoriaNoServidor(
     return true;
   }
   try {
-    const pinSnap = await getDocFromServer(doc(db, 'diretoria_sessoes', user.uid));
+    const pinSnap = await withServerLoginTimeout(
+      getDocFromServer(doc(db, 'diretoria_sessoes', user.uid)),
+      LOGIN_SERVER_TIMEOUT_MS
+    );
     if (pinSnap.exists()) return true;
   } catch {
-    // Sessão PIN não confirmada ou offline
+    // Sessão PIN não confirmada, timeout ou offline
   }
   if (!user.isAnonymous && user.emailVerified) {
     try {
-      const adminSnap = await getDocFromServer(doc(db, 'admins', user.uid));
+      const adminSnap = await withServerLoginTimeout(
+        getDocFromServer(doc(db, 'admins', user.uid)),
+        LOGIN_SERVER_TIMEOUT_MS
+      );
       if (adminSnap.exists()) return true;
     } catch {
       // Sem registro de admin
@@ -1024,11 +1089,34 @@ function mergePublicPayloads(
     ? s.classificacaoImportada
     : l.classificacaoImportada;
 
+  const newerSide = localIsNewer ? l : s;
+  const newerHasEscudosSchema = newerSide.escudosEquipes !== undefined;
+  const mergedTimes = mergeArrayByIdNewest(s.times, l.times, localIsNewer).map((t) => {
+    const sTeam = (Array.isArray(s.times) ? s.times : []).find((st) => st.id === t.id);
+    const lTeam = (Array.isArray(l.times) ? l.times : []).find((lt) => lt.id === t.id);
+    const newerTeam = localIsNewer ? lTeam : sTeam;
+    const olderTeam = localIsNewer ? sTeam : lTeam;
+    const resolvedEscudo = newerHasEscudosSchema
+      ? sanitizeStoredEscudoUrl(newerTeam?.escudoUrl)
+      : sanitizeStoredEscudoUrl(newerTeam?.escudoUrl || olderTeam?.escudoUrl);
+    if (resolvedEscudo) {
+      return { ...t, escudoUrl: resolvedEscudo };
+    }
+    const copy = { ...t };
+    delete copy.escudoUrl;
+    return copy;
+  });
+
+  const mergedEscudosEquipes = localIsNewer
+    ? l.escudosEquipes ?? s.escudosEquipes ?? {}
+    : s.escudosEquipes ?? l.escudosEquipes ?? {};
+
   return sanitizeLargeInlineAssets(
     stripUndefinedDeep({
       ...(localIsNewer ? s : l),
       ...(localIsNewer ? l : s),
-      times: mergeArrayByIdNewest(s.times, l.times, localIsNewer),
+      times: mergedTimes,
+      escudosEquipes: mergedEscudosEquipes,
       elencoJogadores: mergeArrayByIdNewest(
         s.elencoJogadores,
         l.elencoJogadores,
@@ -1815,6 +1903,14 @@ function parseVotoSelecaoDoc(raw: Record<string, unknown>, docId: string): VotoC
     base.linhaEscalacao = Array.isArray(raw.linhaEscalacao)
       ? (raw.linhaEscalacao as VotoCapitaoRodada['linhaEscalacao'])
       : undefined;
+    if (raw.notas && typeof raw.notas === 'object') {
+      const cleanNotas = sanitizeNotasCapitaoMap(raw.notas, {
+        selfId: base.capitaoAssociadoId,
+      });
+      if (Object.keys(cleanNotas).length > 0) {
+        base.notas = cleanNotas;
+      }
+    }
   }
   return base;
 }
@@ -2151,12 +2247,21 @@ export function buildMovedVoteRecord(
     enviadoEm,
   };
 
+  const cleanNotas =
+    !isGuest && voto.notas
+      ? sanitizeNotasCapitaoMap(voto.notas, { selfId: safeCapitaoId })
+      : {};
+  const hasNotas = !isGuest && Object.keys(cleanNotas).length > 0;
+
   if (!isGuest) {
     const uniqueLinha = Array.from(new Set((voto.linhaIds || []).filter(Boolean)));
     firestoreBody.goleiroId = voto.goleiroId;
     firestoreBody.linhaIds = uniqueLinha;
     if (Array.isArray(voto.linhaEscalacao)) {
       firestoreBody.linhaEscalacao = voto.linhaEscalacao.slice(0, 6);
+    }
+    if (hasNotas) {
+      firestoreBody.notas = cleanNotas;
     }
   }
 
@@ -2178,6 +2283,7 @@ export function buildMovedVoteRecord(
           ...(Array.isArray(voto.linhaEscalacao)
             ? { linhaEscalacao: voto.linhaEscalacao.slice(0, 6) }
             : {}),
+          ...(hasNotas ? { notas: cleanNotas } : {}),
         }),
   };
 
@@ -2501,6 +2607,14 @@ export async function submitVotoSelecaoToFirestore(params: {
     body.linhaIds = params.voto.linhaIds;
     if (Array.isArray(params.voto.linhaEscalacao)) {
       body.linhaEscalacao = params.voto.linhaEscalacao.slice(0, 6);
+    }
+    if (params.voto.notas) {
+      const cleanNotas = sanitizeNotasCapitaoMap(params.voto.notas, {
+        selfId: safeCapitaoId,
+      });
+      if (Object.keys(cleanNotas).length > 0) {
+        body.notas = cleanNotas;
+      }
     }
   }
 
@@ -2845,6 +2959,14 @@ export async function migrateLegacyVotesToUnifiedCollection(): Promise<{
         body.linhaIds = v.linhaIds;
         if (Array.isArray(v.linhaEscalacao)) {
           body.linhaEscalacao = v.linhaEscalacao.slice(0, 6);
+        }
+        if (v.notas) {
+          const cleanNotas = sanitizeNotasCapitaoMap(v.notas, {
+            selfId: String(body.capitaoAssociadoId || safeEleitorId),
+          });
+          if (Object.keys(cleanNotas).length > 0) {
+            body.notas = cleanNotas;
+          }
         }
       }
 
@@ -3395,6 +3517,7 @@ export interface RealtimeSubscriptionsCallbacks {
   onEleicaoCapitaesVotos?: (votos: VotoEleicaoCapitao[]) => void;
   onInscricoes2027?: (inscs: InscricaoCampeonatoRegistro[]) => void;
   onCredenciaisAcesso?: (credenciais: Record<string, CredencialAcessoRegistro>) => void;
+  onPublicSettled?: () => void;
   onError?: (err: unknown) => void;
 }
 
@@ -3409,7 +3532,11 @@ export function subscribeRealtimeClubData(
   if (typeof navigator === 'undefined' || navigator.onLine) {
     void getDocFromServer(doc(db, 'clube_publico', 'main'))
       .then((snap) => {
-        if (!active || !snap.exists()) return;
+        if (!active) return;
+        if (!snap.exists()) {
+          callbacks.onPublicSettled?.();
+          return;
+        }
         const raw = snap.data() as {
           payload?: Partial<ClubStoreState>;
           updatedAt?: string;
@@ -3420,6 +3547,8 @@ export function subscribeRealtimeClubData(
             fromCache: false,
             revision: typeof raw.revision === 'number' ? raw.revision : undefined,
           });
+        } else {
+          callbacks.onPublicSettled?.();
         }
       })
       .catch(() => {
@@ -3443,7 +3572,11 @@ export function subscribeRealtimeClubData(
               fromCache: snapshot.metadata.fromCache,
               revision: typeof raw.revision === 'number' ? raw.revision : undefined,
             });
+          } else if (!snapshot.metadata.fromCache) {
+            callbacks.onPublicSettled?.();
           }
+        } else if (!snapshot.metadata.fromCache) {
+          callbacks.onPublicSettled?.();
         }
       },
       (err) => {
@@ -4011,5 +4144,330 @@ export async function resetCredencialAcessoToDefaultInFirestore(params: {
     verificadoPorHash: params.verificadoPorHash,
   });
   return { ...res, senhaHash: defaultHash };
+}
+
+export function buildNotaBabaDocId(ano: number, votanteId: string): string {
+  const safeAno = Math.max(2020, Math.min(2100, Math.trunc(Number(ano) || new Date().getFullYear())));
+  const safeVotante = votanteId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+  return `${safeAno}_${safeVotante}`;
+}
+
+function parseNotaBabaDoc(raw: Record<string, unknown>, docId: string): NotaBabaDoc | null {
+  const ano = Math.trunc(Number(raw.ano) || 0);
+  const votanteId = typeof raw.votanteId === 'string' ? raw.votanteId.trim() : '';
+  if (ano < 2020 || ano > 2100 || !votanteId) return null;
+  const notas = sanitizeNotasBabaMap(raw.notas, { selfId: votanteId, maxKeys: 120 });
+  const atualizadoEm =
+    typeof raw.atualizadoEm === 'string' && raw.atualizadoEm
+      ? raw.atualizadoEm
+      : new Date().toISOString();
+  return {
+    id: docId,
+    ano,
+    votanteId,
+    notas,
+    atualizadoEm,
+  };
+}
+
+export function subscribeNotasBabaPorAnoRealtime(
+  ano: number,
+  callbacks: {
+    onDocs: (docs: NotaBabaDoc[], meta: { fromCache: boolean }) => void;
+    onError: (info: { permissionDenied: boolean; message: string }) => void;
+  }
+): Unsubscribe {
+  const safeAno = Math.max(2020, Math.min(2100, Math.trunc(Number(ano) || new Date().getFullYear())));
+  const q = query(collection(db, 'notas_baba'), where('ano', '==', safeAno), limit(20));
+
+  return onSnapshot(
+    q,
+    { includeMetadataChanges: true },
+    (snap) => {
+      const list = snap.docs
+        .map((d) => parseNotaBabaDoc(d.data() as Record<string, unknown>, d.id))
+        .filter((d): d is NotaBabaDoc => Boolean(d));
+      callbacks.onDocs(list, { fromCache: snap.metadata.fromCache });
+    },
+    (err: unknown) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      const permissionDenied =
+        code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+      handleFirestoreError(err, OperationType.LIST, 'notas_baba');
+      callbacks.onError({
+        permissionDenied,
+        message: permissionDenied
+          ? 'Sem permissão para ler notas_baba. Entre como Direção autenticada e verifique as regras.'
+          : `Erro ao carregar notas do Baba (${code || msg}).`,
+      });
+    }
+  );
+}
+
+export async function fetchNotasBabaPorAno(ano: number): Promise<{
+  ok: boolean;
+  docs?: NotaBabaDoc[];
+  permissionDenied?: boolean;
+  message?: string;
+}> {
+  const safeAno = Math.max(2020, Math.min(2100, Math.trunc(Number(ano) || new Date().getFullYear())));
+  try {
+    const q = query(collection(db, 'notas_baba'), where('ano', '==', safeAno), limit(20));
+    const snap = await getDocsFromServer(q);
+    const docs = snap.docs
+      .map((d) => parseNotaBabaDoc(d.data() as Record<string, unknown>, d.id))
+      .filter((d): d is NotaBabaDoc => Boolean(d));
+    return { ok: true, docs };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const permissionDenied =
+      code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+    handleFirestoreError(err, OperationType.LIST, 'notas_baba');
+    return {
+      ok: false,
+      permissionDenied,
+      message: permissionDenied
+        ? 'Sem permissão para ler notas_baba.'
+        : `Falha ao buscar notas no servidor (${code || msg}).`,
+    };
+  }
+}
+
+export async function saveNotaBabaDoc(params: {
+  ano: number;
+  votanteId: string;
+  notas: Record<string, number>;
+}): Promise<{ ok: boolean; doc?: NotaBabaDoc; error?: string }> {
+  const safeAno = Math.trunc(Number(params.ano) || 0);
+  const safeVotanteId = params.votanteId.trim();
+  if (safeAno < 2020 || safeAno > 2100) {
+    return { ok: false, error: 'Ano inválido para avaliação (use 2020 a 2100).' };
+  }
+  if (!isDiretoriaId(safeVotanteId)) {
+    return { ok: false, error: 'Apenas integrantes da Diretoria podem salvar notas do Baba.' };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, error: 'Sem conexão com a internet. Conecte-se para salvar suas notas.' };
+  }
+
+  const docId = buildNotaBabaDocId(safeAno, safeVotanteId);
+  const cleanNotas = sanitizeNotasBabaMap(params.notas, {
+    selfId: safeVotanteId,
+    maxKeys: 120,
+  });
+  const atualizadoEm = new Date().toISOString();
+  const payload = {
+    ano: safeAno,
+    votanteId: safeVotanteId,
+    notas: cleanNotas,
+    atualizadoEm,
+  };
+
+  try {
+    await setDoc(doc(db, 'notas_baba', docId), payload);
+    await waitForPendingWrites(db);
+    return {
+      ok: true,
+      doc: {
+        id: docId,
+        ...payload,
+      },
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    handleFirestoreError(err, OperationType.WRITE, `notas_baba/${docId}`);
+    return {
+      ok: false,
+      error:
+        code === 'permission-denied' || msg.includes('PERMISSION_DENIED')
+          ? 'Sem permissão no Firestore para salvar notas_baba. Verifique seu acesso de Direção e as regras.'
+          : `Erro ao salvar notas no Firestore (${code || msg}).`,
+    };
+  }
+}
+
+export function buildNotaResumoDocId(ano: number): string {
+  const safeAno = Math.max(2020, Math.min(2100, Math.trunc(Number(ano) || new Date().getFullYear())));
+  return String(safeAno);
+}
+
+function parseNotaResumoDoc(raw: Record<string, unknown>, docId: string): NotaResumoDoc | null {
+  const ano = Math.trunc(Number(raw.ano) || 0);
+  if (ano < 2020 || ano > 2100) return null;
+  const medias = sanitizeNotasResumoMediasMap(raw.medias, 300);
+  const atualizadoEm =
+    typeof raw.atualizadoEm === 'string' && raw.atualizadoEm
+      ? raw.atualizadoEm
+      : new Date().toISOString();
+  return {
+    id: docId,
+    ano,
+    medias,
+    atualizadoEm,
+  };
+}
+
+export function subscribeNotaResumoPorAnoRealtime(
+  ano: number,
+  callbacks: {
+    onDoc: (doc: NotaResumoDoc | null, meta: { fromCache: boolean }) => void;
+    onError?: (info: { permissionDenied: boolean; message: string }) => void;
+  }
+): Unsubscribe {
+  const safeAno = Math.max(2020, Math.min(2100, Math.trunc(Number(ano) || new Date().getFullYear())));
+  const docId = buildNotaResumoDocId(safeAno);
+
+  return onSnapshot(
+    doc(db, 'notas_resumo', docId),
+    { includeMetadataChanges: true },
+    (snap) => {
+      if (!snap.exists()) {
+        callbacks.onDoc(null, { fromCache: snap.metadata.fromCache });
+        return;
+      }
+      const parsed = parseNotaResumoDoc(snap.data() as Record<string, unknown>, snap.id);
+      callbacks.onDoc(parsed, { fromCache: snap.metadata.fromCache });
+    },
+    (err: unknown) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const msg = err instanceof Error ? err.message : String(err);
+      const permissionDenied =
+        code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+      handleFirestoreError(err, OperationType.GET, `notas_resumo/${docId}`);
+      callbacks.onError?.({
+        permissionDenied,
+        message: permissionDenied
+          ? 'Sem permissão para ler notas_resumo.'
+          : `Erro ao carregar resumo de notas (${code || msg}).`,
+      });
+    }
+  );
+}
+
+export async function fetchNotaResumoPorAno(ano: number): Promise<{
+  ok: boolean;
+  doc?: NotaResumoDoc | null;
+  permissionDenied?: boolean;
+  message?: string;
+}> {
+  const safeAno = Math.max(2020, Math.min(2100, Math.trunc(Number(ano) || new Date().getFullYear())));
+  const docId = buildNotaResumoDocId(safeAno);
+  try {
+    const snap = await getDocFromServer(doc(db, 'notas_resumo', docId));
+    if (!snap.exists()) {
+      return { ok: true, doc: null };
+    }
+    return {
+      ok: true,
+      doc: parseNotaResumoDoc(snap.data() as Record<string, unknown>, snap.id),
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const permissionDenied =
+      code === 'permission-denied' || msg.includes('PERMISSION_DENIED') || msg.includes('permission');
+    handleFirestoreError(err, OperationType.GET, `notas_resumo/${docId}`);
+    return {
+      ok: false,
+      permissionDenied,
+      message: permissionDenied
+        ? 'Sem permissão para ler notas_resumo.'
+        : `Falha ao buscar resumo de notas (${code || msg}).`,
+    };
+  }
+}
+
+export async function saveOrSyncNotaResumoParaAno(params: {
+  ano: number;
+  associados: Associado[];
+  notasBabaDocs?: NotaBabaDoc[];
+  votosCapitaes?: VotoCapitaoRodada[];
+  campeonatoAno?: number;
+  existingMedias?: Record<string, NotaResumoJogador>;
+}): Promise<{ ok: boolean; doc?: NotaResumoDoc; error?: string }> {
+  const safeAno = Math.trunc(Number(params.ano) || 0);
+  if (safeAno < 2020 || safeAno > 2100) {
+    return { ok: false, error: 'Ano inválido para resumo de notas (2020 a 2100).' };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, error: 'Sem conexão com a internet para publicar resumo de notas.' };
+  }
+
+  const docId = buildNotaResumoDocId(safeAno);
+  let baseExistingMedias = params.existingMedias;
+
+  if (!baseExistingMedias) {
+    try {
+      const snap = await getDocFromServer(doc(db, 'notas_resumo', docId));
+      if (snap.exists()) {
+        const parsed = parseNotaResumoDoc(snap.data() as Record<string, unknown>, snap.id);
+        baseExistingMedias = parsed?.medias || {};
+      } else {
+        baseExistingMedias = {};
+      }
+    } catch {
+      baseExistingMedias = {};
+    }
+  }
+
+  const medias = buildNotasResumoMediasMap({
+    ano: safeAno,
+    associados: params.associados,
+    notasBabaDocs: params.notasBabaDocs,
+    votosCapitaes: params.votosCapitaes,
+    campeonatoAno: params.campeonatoAno,
+    existingMedias: baseExistingMedias,
+  });
+
+  const atualizadoEm = new Date().toISOString();
+  const payload = {
+    ano: safeAno,
+    atualizadoEm,
+    medias,
+  };
+
+  try {
+    await setDoc(doc(db, 'notas_resumo', docId), payload);
+    await waitForPendingWrites(db);
+    return {
+      ok: true,
+      doc: {
+        id: docId,
+        ...payload,
+      },
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    handleFirestoreError(err, OperationType.WRITE, `notas_resumo/${docId}`);
+    return {
+      ok: false,
+      error:
+        code === 'permission-denied' || msg.includes('PERMISSION_DENIED')
+          ? 'Sem permissão no Firestore para atualizar notas_resumo.'
+          : `Erro ao publicar notas_resumo (${code || msg}).`,
+    };
+  }
 }
 

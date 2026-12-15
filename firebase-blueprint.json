@@ -296,6 +296,7 @@
         "goleiroId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "linhaIds": { "type": "array" },
         "linhaEscalacao": { "type": "array" },
+        "notas": { "type": "object", "description": "Optional captain player ratings (0..5 integer per outfield playerId)." },
         "voterUid": { "type": "string", "maxLength": 128 },
         "enviadoEm": { "type": "string", "maxLength": 64 }
       },
@@ -341,6 +342,7 @@
         "goleiroId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "linhaIds": { "type": "array" },
         "linhaEscalacao": { "type": "array" },
+        "notas": { "type": "object", "description": "Optional captain player ratings (0..5 integer per outfield playerId)." },
         "voterUid": { "type": "string", "maxLength": 128 },
         "enviadoEm": { "type": "string", "maxLength": 64 }
       },
@@ -452,6 +454,51 @@
         }
       },
       "required": ["associadoId", "senhaHash", "usaPadrao", "atualizadoEm"]
+    },
+    "NotaBaba": {
+      "title": "NotaBaba",
+      "description": "Diretoria-only annual Baba player ratings (0..10 integer per outfield playerId), keyed by ${ano}_${votanteId}.",
+      "type": "object",
+      "properties": {
+        "ano": {
+          "type": "number",
+          "description": "Evaluation year (2020..2100)."
+        },
+        "votanteId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "notas": {
+          "type": "object",
+          "description": "Map of player associadoId to integer score 0..10 (max 120 entries)."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["ano", "votanteId", "notas", "atualizadoEm"]
+    },
+    "NotaResumo": {
+      "title": "NotaResumo",
+      "description": "Yearly aggregated average ratings summary per playerId ({ baba?: 0..10, campeonato?: 0..5 }), keyed by ${ano}. Never stores voter IDs or individual ballots.",
+      "type": "object",
+      "properties": {
+        "ano": {
+          "type": "number",
+          "description": "Summary year (2020..2100)."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "medias": {
+          "type": "object",
+          "description": "Map of playerId to { baba?: number, campeonato?: number } (max 300 entries)."
+        }
+      },
+      "required": ["ano", "atualizadoEm", "medias"]
     }
   },
   "firestore": {
@@ -534,6 +581,14 @@
     "/credenciais_acesso/{associadoId}": {
       "schema": { "$ref": "#/entities/CredencialAcesso" },
       "description": "Real-time synced member password hashes (associates and Diretoria, including reset to default)."
+    },
+    "/notas_baba/{notaDocId}": {
+      "schema": { "$ref": "#/entities/NotaBaba" },
+      "description": "Diretoria-only private annual Baba player evaluations (0..10)."
+    },
+    "/notas_resumo/{anoId}": {
+      "schema": { "$ref": "#/entities/NotaResumo" },
+      "description": "Aggregated yearly average ratings per player (no voter IDs or individual ballots), written exclusively by Diretoria."
     }
   }
 }

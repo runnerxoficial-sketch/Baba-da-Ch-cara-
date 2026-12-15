@@ -14,6 +14,7 @@ export type CampeonatoSubTab =
   | 'selecao'
   | 'selecaoCampeonato'
   | 'capitaes'
+  | 'notasCapitaes'
   | 'inscricao2027'
   | 'historico';
 
@@ -23,7 +24,8 @@ export type ClubeSubTab =
   | 'historia'
   | 'memorial'
   | 'capas'
-  | 'disciplina';
+  | 'disciplina'
+  | 'notasBaba';
 
 export type SyncStatus = 'live' | 'syncing' | 'offline';
 
@@ -202,7 +204,28 @@ export interface VotoCapitaoRodada {
   goleiroId?: string;
   linhaIds?: string[];
   linhaEscalacao?: LinhaEscalacaoItem[];
+  notas?: Record<string, number>;
   enviadoEm: string;
+}
+
+export interface NotaBabaDoc {
+  id: string;
+  ano: number;
+  votanteId: string;
+  notas: Record<string, number>;
+  atualizadoEm: string;
+}
+
+export interface NotaResumoJogador {
+  baba?: number;
+  campeonato?: number;
+}
+
+export interface NotaResumoDoc {
+  id: string;
+  ano: number;
+  medias: Record<string, NotaResumoJogador>;
+  atualizadoEm: string;
 }
 
 export interface VotoAnulacaoRegistro {
@@ -228,6 +251,7 @@ export interface RevelacaoRodada {
   linhaEscalacao?: LinhaEscalacaoItem[];
   melhorJogadorVotos?: number;
   votosPorJogador?: Record<string, number>;
+  desempateMelhorPorYuri?: boolean;
   observacao?: string;
 }
 
@@ -393,6 +417,7 @@ export interface TimeCampeonato {
   corPrimaria: string;
   corSecundaria: string;
   capitaoAssociadoId?: string;
+  escudoUrl?: string;
 }
 
 export type ResultadoCurto = 'V' | 'E' | 'D';
@@ -799,6 +824,7 @@ export interface ClubStoreState {
   inscricoes2027Config?: InscricaoCampeonatoConfig;
   inscricoes2027?: InscricaoCampeonatoRegistro[];
   ausenciasDia?: Record<string, string[]>;
+  escudosEquipes?: Record<string, string>;
   rodada1SeedVersion?: number;
   rodada2SyncVersion?: number;
   rodada3FinalSyncVersion?: number;

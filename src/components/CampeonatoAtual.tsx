@@ -74,7 +74,6 @@ import {
   formatDurationMMSS,
   getDiaChaveJogo,
   getDiasDeVotacao,
-  getRodadasCampeonato,
   getRosterPlayersForTeam,
   limparJogosDuplicadosState,
   obterPlacarEfetivoJogo,
@@ -122,10 +121,12 @@ import { CampeoesHistoria } from './CampeoesHistoria';
 import { EleicaoCapitaesTab } from './EleicaoCapitaesTab';
 import { InscricaoCampeonatosTab } from './InscricaoCampeonatosTab';
 import { ModoTelaoModal } from './ModoTelaoModal';
+import { NotasCapitaesTab } from './NotasCapitaesTab';
 import { RankingsTab } from './RankingsTab';
 import { SelecaoRodadaSvg } from './SelecaoRodadaSvg';
 import { ShareMenuButton } from './ShareMenuButton';
 import { SimuladorCampeonato } from './SimuladorCampeonato';
+import { TeamEscudo } from './TeamEscudo';
 import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 
@@ -246,6 +247,10 @@ interface CampeonatoAtualProps {
   onAddRecopa?: (nova: Omit<RecopaEdicao, 'id'>) => void;
   onUpdateRecopa?: (id: string, patch: Partial<RecopaEdicao>) => void;
   onOpenImportarCopaFacilHistorico?: (targetHistId?: string) => void;
+  onOpenEscudoManager?: (opts?: {
+    initialTab?: 'atuais' | 'historicos';
+    focusTeamId?: string | null;
+  }) => void;
 }
 
 const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
@@ -258,6 +263,7 @@ const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
   { id: 'selecao', label: 'Vencedores / Time Ideal' },
   { id: 'selecaoCampeonato', label: 'Seleção do Campeonato' },
   { id: 'capitaes', label: 'Votação de Capitães' },
+  { id: 'notasCapitaes', label: 'Notas dos capitães' },
   { id: 'inscricao2027', label: 'Inscrição 2027' },
   { id: 'historico', label: 'Campeões & Copa V.M.' },
 ];
@@ -355,34 +361,38 @@ export function CampeonatoAtual({
   onAddRecopa,
   onUpdateRecopa,
   onOpenImportarCopaFacilHistorico,
+  onOpenEscudoManager,
 }: CampeonatoAtualProps) {
+  const diasDeVotacao = useMemo(() => getDiasDeVotacao(jogos), [jogos]);
+
   const dynamicRounds = useMemo(
     () =>
       Array.from(
-        new Set([
-          ...getRodadasCampeonato(jogos),
-          ...revelacoesRodada.map((r) => r.rodada),
-          ...votosCapitaes.map((v) => v.rodada),
-          ...Object.keys(selecaoPrazos)
-            .map(Number)
-            .filter((n) => Number.isFinite(n) && n >= 1),
-        ])
-      )
-        .filter((r) => r >= 1 && r < RODADA_SELECAO_CAMPEONATO)
-        .sort((a, b) => a - b),
-    [jogos, revelacoesRodada, votosCapitaes, selecaoPrazos]
+        new Set(
+          diasDeVotacao
+            .map((d) => d.rodadaRef)
+            .filter((r) => Number.isInteger(r) && r >= 1 && r <= 3)
+        )
+      ).sort((a, b) => a - b),
+    [diasDeVotacao]
   );
 
   const isRoundVisiblePublicly = (rodada: number) => {
-    const rev = revelacoesRodada.some((r) => r.rodada === rodada && r.revelada);
+    const matchesDia = (r: number) =>
+      rodada === 3 ? r >= 3 && r < RODADA_SELECAO_CAMPEONATO : r === rodada;
+    const rev = revelacoesRodada.some((r) => matchesDia(r.rodada) && r.revelada);
     if (rev) return true;
     const status = getStatusPrazoVotacao(selecaoPrazos[rodada], Date.now());
-    const hasVotes = votosCapitaes.some((v) => v.rodada === rodada);
+    const hasVotes = votosCapitaes.some((v) => matchesDia(v.rodada));
     return !status.aberta && hasVotes;
   };
   const hasVisibleResultRound = dynamicRounds.some((r) => isRoundVisiblePublicly(r));
+  const isDirecaoOnly = nivelAcesso === 'direcao' || isYuri;
   const effectiveSubTab: CampeonatoSubTab =
-    subTab === 'selecao' && !isYuri && !hasVisibleResultRound ? 'classificacao' : subTab;
+    (subTab === 'selecao' && !isYuri && !hasVisibleResultRound) ||
+    (subTab === 'notasCapitaes' && !isDirecaoOnly)
+      ? 'classificacao'
+      : subTab;
 
   const [rodadaFiltro, setRodadaFiltro] = useState<'todas' | number>('todas');
   const [rodadaSelecao, setRodadaSelecao] = useState<number>(1);
@@ -411,7 +421,6 @@ export function CampeonatoAtual({
   const [shareClassMsg, setShareClassMsg] = useState<string | null>(null);
   const [editingRegCamp, setEditingRegCamp] = useState(false);
   const [regCampDraft, setRegCampDraft] = useState(regulamentoCampeonato);
-  const diasDeVotacao = useMemo(() => getDiasDeVotacao(jogos), [jogos]);
 
   const [dupModalOpen, setDupModalOpen] = useState(false);
   const [dupReport, setDupReport] = useState<DuplicateMatchesCleanupResult | null>(null);
@@ -1141,6 +1150,16 @@ export function CampeonatoAtual({
               <Monitor className="w-3.5 h-3.5" />
               <span>Modo Telão</span>
             </button>
+            {nivelAcesso === 'direcao' && onOpenEscudoManager && (
+              <button
+                type="button"
+                onClick={() => onOpenEscudoManager({ initialTab: 'atuais' })}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Escudos</span>
+              </button>
+            )}
             {nivelAcesso === 'direcao' && (
               <button
                 type="button"
@@ -1310,6 +1329,9 @@ export function CampeonatoAtual({
           {SUB_TABS.filter((t) => {
             if (t.id === 'selecao') {
               return isYuri || hasVisibleResultRound;
+            }
+            if (t.id === 'notasCapitaes') {
+              return isDirecaoOnly;
             }
             return true;
           }).map((t) => {
@@ -1750,10 +1772,7 @@ export function CampeonatoAtual({
                             </td>
                             <td className="py-3 px-2">
                               <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className="w-3 h-3 rounded-full shrink-0"
-                                  style={{ backgroundColor: row.time.corPrimaria }}
-                                />
+                                <TeamEscudo team={row.time} size="sm" />
                                 <span className="font-display font-bold text-slate-900 dark:text-white whitespace-nowrap">
                                   {row.time.nomeTime}
                                 </span>
@@ -1897,11 +1916,29 @@ export function CampeonatoAtual({
                       <span className="text-[11px] font-bold uppercase tracking-wider text-[#A3E635]">
                         Grande Final · Jogo 21
                       </span>
-                      <h3 className="font-display text-lg font-bold">
-                        {finalIsPlaceholder
-                          ? finalJogo.rotuloConfronto || '1º Colocado × 2º Colocado'
-                          : `${finalMandante?.nomeTime || `Time não encontrado (${finalJogo.timeMandanteId})`} × ${finalVisitante?.nomeTime || `Time não encontrado (${finalJogo.timeVisitanteId})`}`}
-                      </h3>
+                      {finalIsPlaceholder ? (
+                        <h3 className="font-display text-lg font-bold">
+                          {finalJogo.rotuloConfronto || '1º Colocado × 2º Colocado'}
+                        </h3>
+                      ) : (
+                        <h3 className="font-display text-lg font-bold flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5">
+                            {finalMandante && <TeamEscudo team={finalMandante} size="sm" />}
+                            <span>
+                              {finalMandante?.nomeTime ||
+                                `Time não encontrado (${finalJogo.timeMandanteId})`}
+                            </span>
+                          </span>
+                          <span className="text-[#A3E635] text-sm">×</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            {finalVisitante && <TeamEscudo team={finalVisitante} size="sm" />}
+                            <span>
+                              {finalVisitante?.nomeTime ||
+                                `Time não encontrado (${finalJogo.timeVisitanteId})`}
+                            </span>
+                          </span>
+                        </h3>
+                      )}
                       <p className="text-xs text-slate-300">
                         {finalJogo.rotuloData} · Em caso de empate, disputa de pênaltis na súmula.
                       </p>
@@ -2216,10 +2253,7 @@ export function CampeonatoAtual({
                                       className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 space-y-2"
                                     >
                                       <div className="flex items-center gap-1.5">
-                                        <span
-                                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                                          style={{ backgroundColor: t.corPrimaria }}
-                                        />
+                                        <TeamEscudo team={t} size="xs" />
                                         <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                                           {t.nomeTime}
                                         </span>
@@ -2325,7 +2359,7 @@ export function CampeonatoAtual({
                                   <span className="font-mono font-semibold text-slate-500 dark:text-slate-400">
                                     {jogo.fase === 'final'
                                       ? 'JOGO 21 · FINAL'
-                                      : `JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')} · ${jogo.fase.toUpperCase()}`}
+                                      : `JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')}`}
                                   </span>
                                   {jogo.status === 'cancelado' ? (
                                     <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-400 font-bold">
@@ -2375,9 +2409,10 @@ export function CampeonatoAtual({
                                       >
                                         {mandante?.nomeTime || `Time não encontrado (${jogo.timeMandanteId})`}
                                       </span>
-                                      <span
-                                        className="w-3 h-3 rounded-full shrink-0"
-                                        style={{ backgroundColor: mandante?.corPrimaria || '#EF4444' }}
+                                      <TeamEscudo
+                                        team={mandante}
+                                        teamId={jogo.timeMandanteId}
+                                        size="sm"
                                       />
                                     </div>
 
@@ -2386,9 +2421,10 @@ export function CampeonatoAtual({
                                     </div>
 
                                     <div className="flex items-center gap-1.5 min-w-0">
-                                      <span
-                                        className="w-3 h-3 rounded-full shrink-0"
-                                        style={{ backgroundColor: visitante?.corPrimaria || '#EF4444' }}
+                                      <TeamEscudo
+                                        team={visitante}
+                                        teamId={jogo.timeVisitanteId}
+                                        size="sm"
                                       />
                                       <span
                                         className={`font-display text-xs sm:text-sm font-bold truncate ${
@@ -2598,10 +2634,7 @@ export function CampeonatoAtual({
                                         {al.associado.apelido || al.associado.nome}
                                       </button>
                                       <span className="inline-flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
-                                        <span
-                                          className="w-2 h-2 rounded-full shrink-0"
-                                          style={{ backgroundColor: al.time.corPrimaria }}
-                                        />
+                                        <TeamEscudo team={al.time} size="2xs" />
                                         <span className="truncate">{al.time.nomeTime}</span>
                                       </span>
                                     </div>
@@ -2721,10 +2754,7 @@ export function CampeonatoAtual({
                         : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-200'
                     }`}
                   >
-                    <span
-                      className="w-3 h-3 rounded-full border border-white/40"
-                      style={{ backgroundColor: t.corPrimaria }}
-                    />
+                    <TeamEscudo team={t} size="xs" />
                     <span>{t.nomeTime}</span>
                     {t.sigla && <span className="font-mono text-[10px] opacity-80">({t.sigla})</span>}
                   </button>
@@ -2808,10 +2838,7 @@ export function CampeonatoAtual({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5">
-                        <span
-                          className="w-5 h-5 rounded-full"
-                          style={{ backgroundColor: currentTeam.corPrimaria }}
-                        />
+                        <TeamEscudo team={currentTeam} size="lg" />
                         <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                           {currentTeam.nomeTime}{' '}
                           {currentTeam.sigla ? `(${currentTeam.sigla})` : ''} · {players.length}{' '}
@@ -2821,6 +2848,21 @@ export function CampeonatoAtual({
 
                       {nivelAcesso === 'direcao' && (
                         <div className="flex flex-wrap items-center gap-2">
+                          {onOpenEscudoManager && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenEscudoManager({
+                                  initialTab: 'atuais',
+                                  focusTeamId: currentTeam.id,
+                                })
+                              }
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Shield className="w-3.5 h-3.5" />
+                              <span>Alterar escudo</span>
+                            </button>
+                          )}
                           <div className="flex items-center gap-1.5">
                             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                               Capitão (C):
@@ -2885,7 +2927,7 @@ export function CampeonatoAtual({
                                 </p>
                                 <p className="text-[10px] text-slate-500 dark:text-slate-400">
                                   {p.ehGoleiro ? 'Goleiro' : p.posicao} ·{' '}
-                                  {p.ehAssociadoOficial ? 'Associado (A)' : 'Convidado'}
+                                  {p.ehAssociadoOficial ? 'Associado (A)' : 'Visitante'}
                                 </p>
                               </div>
                             </div>
@@ -3225,8 +3267,19 @@ export function CampeonatoAtual({
           ? rodadaSelecao
           : availableRounds[0] ?? 1;
         const activeDiaInfo = diasDeVotacao.find((d) => d.rodadaRef === activeRodada) || null;
-        const rev = revelacoesRodada.find((item) => item.rodada === activeRodada) ?? null;
-        const roundVotesForActive = votosCapitaes.filter((v) => v.rodada === activeRodada);
+        const matchesActiveDia = (r: number) =>
+          activeRodada === 3
+            ? r >= 3 && r < RODADA_SELECAO_CAMPEONATO
+            : r === activeRodada;
+        const rev =
+          revelacoesRodada.find((item) => item.rodada === activeRodada) ??
+          (activeRodada === 3
+            ? revelacoesRodada.find(
+                (item) => item.rodada > 3 && item.rodada < RODADA_SELECAO_CAMPEONATO
+              )
+            : undefined) ??
+          null;
+        const roundVotesForActive = votosCapitaes.filter((v) => matchesActiveDia(v.rodada));
         const computed =
           roundVotesForActive.length > 0
             ? calcularResultadoSelecaoLivre({
@@ -3253,6 +3306,7 @@ export function CampeonatoAtual({
               linhaIds: computed.linhaIds,
               linhaEscalacao: computed.linhaEscalacao,
               melhorJogadorVotos: computed.melhorJogadorVotos,
+              desempateMelhorPorYuri: computed.desempateMelhorPorYuri,
               votosPorJogador: computed.votosPorJogador,
             }
           : null;
@@ -3461,6 +3515,7 @@ export function CampeonatoAtual({
               associados={associados}
               times={times}
               isYuri={isYuri}
+              showDiretoriaDetails={nivelAcesso === 'direcao' || isYuri}
               onSelectAssociado={onSelectAssociado}
             />
           </div>
@@ -3500,25 +3555,96 @@ export function CampeonatoAtual({
         />
       )}
 
-      {/* SUB-ABA 8: VOTAÇÃO DE CAPITÃES (SOMENTE ASSOCIADOS) */}
-      {effectiveSubTab === 'capitaes' && eleicaoCapitaesConfig && (
-        <EleicaoCapitaesTab
+      {/* SUB-ABA 8: DEFINIÇÃO MANUAL DE CAPITÃES (DIREÇÃO) + VOTAÇÃO DE CAPITÃES */}
+      {effectiveSubTab === 'capitaes' && (
+        <div className="space-y-4">
+          {nivelAcesso === 'direcao' && (
+            <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                    Definir Capitães dos Times (Manual · Direção)
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Escolha manualmente o capitão de cada equipe (atualiza o time e o marcador (C) no elenco).
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {times.map((team) => {
+                  const roster = getRosterPlayersForTeam(team.id, associados, elencoJogadores);
+                  const currentCapId =
+                    team.capitaoAssociadoId || roster.find((pl) => pl.ehCapitao)?.id || '';
+                  return (
+                    <div
+                      key={`cap-manual-${team.id}`}
+                      className="rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 p-3 space-y-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <TeamEscudo team={team} size="sm" />
+                        <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                          {team.nomeTime}
+                        </span>
+                      </div>
+                      <select
+                        value={currentCapId}
+                        onChange={(e) =>
+                          onUpdateTime(team.id, {
+                            capitaoAssociadoId: e.target.value || undefined,
+                          })
+                        }
+                        aria-label={`Definir capitão do ${team.nomeTime}`}
+                        className="w-full min-h-[38px] px-2.5 rounded-xl border border-amber-400/50 bg-white dark:bg-[#0C2422] text-xs font-bold text-slate-900 dark:text-white"
+                      >
+                        <option value="">Selecionar capitão...</option>
+                        {roster.map((pl) => (
+                          <option key={pl.id} value={pl.id}>
+                            #{String(pl.numeroCamisa ?? 0).padStart(2, '0')}{' '}
+                            {pl.apelido || pl.nome}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {eleicaoCapitaesConfig && (
+            <EleicaoCapitaesTab
+              nivelAcesso={nivelAcesso}
+              loggedAssociado={loggedAssociado || undefined}
+              isYuri={isYuri}
+              associados={associados}
+              times={times}
+              config={eleicaoCapitaesConfig}
+              votos={votosEleicaoCapitaes}
+              onUpdateConfig={(patch) => onUpdateEleicaoCapitaesConfig?.(patch)}
+              onSubmitVoto={
+                onSubmitVotoEleicaoCapitao ||
+                (async () => ({ ok: false, error: 'Handler indisponível.' }))
+              }
+              onDeleteVoto={
+                onDeleteVotoEleicaoCapitao ||
+                (async () => ({ ok: false, error: 'Handler indisponível.' }))
+              }
+              onSelectAssociado={onSelectAssociado}
+            />
+          )}
+        </div>
+      )}
+
+      {/* SUB-ABA: NOTAS DOS CAPITÃES (EXCLUSIVA DA DIREÇÃO) */}
+      {effectiveSubTab === 'notasCapitaes' && isDirecaoOnly && (
+        <NotasCapitaesTab
           nivelAcesso={nivelAcesso}
-          loggedAssociado={loggedAssociado || undefined}
           isYuri={isYuri}
           associados={associados}
           times={times}
-          config={eleicaoCapitaesConfig}
-          votos={votosEleicaoCapitaes}
-          onUpdateConfig={(patch) => onUpdateEleicaoCapitaesConfig?.(patch)}
-          onSubmitVoto={
-            onSubmitVotoEleicaoCapitao ||
-            (async () => ({ ok: false, error: 'Handler indisponível.' }))
-          }
-          onDeleteVoto={
-            onDeleteVotoEleicaoCapitao ||
-            (async () => ({ ok: false, error: 'Handler indisponível.' }))
-          }
+          votosCapitaes={votosCapitaes}
+          diasDeVotacao={diasDeVotacao}
+          onRefreshVotos={onRefreshVotos}
           onSelectAssociado={onSelectAssociado}
         />
       )}
@@ -3552,6 +3678,12 @@ export function CampeonatoAtual({
           configuracoes={configuracoes}
           campeoes={campeoesHistoricos}
           recopas={recopas}
+          associados={associados}
+          times={times}
+          campeonatoAtual={campeonato}
+          jogos={jogos}
+          eventos={eventos}
+          sumulas={sumulas}
           onUpdateConfig={(patch) => onUpdateConfig?.(patch)}
           onAddCampeao={(c) => onAddCampeaoHistorico?.(c)}
           onUpdateCampeao={(id, p) => onUpdateCampeaoHistorico?.(id, p)}
@@ -3559,6 +3691,11 @@ export function CampeonatoAtual({
           onAddRecopa={(r) => onAddRecopa?.(r)}
           onUpdateRecopa={(id, p) => onUpdateRecopa?.(id, p)}
           onOpenImportarCopaFacil={onOpenImportarCopaFacilHistorico}
+          onOpenEscudoManager={
+            onOpenEscudoManager
+              ? () => onOpenEscudoManager({ initialTab: 'historicos' })
+              : undefined
+          }
         />
       )}
 
@@ -4309,8 +4446,8 @@ export function CampeonatoAtual({
                     }
                     className="w-full min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-slate-900 dark:text-white font-semibold"
                   >
-                    <option value="turno">1º Turno / Fase Inicial</option>
-                    <option value="returno">Returno / 2ª Fase</option>
+                    <option value="turno">1ª Fase</option>
+                    <option value="returno">2ª Fase</option>
                     <option value="final">Grande Final</option>
                   </select>
                 </label>

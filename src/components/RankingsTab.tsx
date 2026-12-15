@@ -39,6 +39,7 @@ import {
   RODADA_SELECAO_CAMPEONATO,
 } from '../utils/tournamentEngine';
 import { ShareMenuButton } from './ShareMenuButton';
+import { TeamEscudo } from './TeamEscudo';
 
 interface RankingsTabProps {
   associados: Associado[];
@@ -521,9 +522,12 @@ export function RankingsTab({
                         {idx + 1}
                       </span>
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {item.associado.apelido || item.associado.nome}
-                          {tm ? ` · ${tm.sigla || tm.nomeTime}` : ''}
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate inline-flex items-center gap-1 max-w-full">
+                          {tm && <TeamEscudo team={tm} size="2xs" />}
+                          <span className="truncate">
+                            {item.associado.apelido || item.associado.nome}
+                            {tm ? ` · ${tm.sigla || tm.nomeTime}` : ''}
+                          </span>
                         </p>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                           {item.detalhe}
@@ -757,8 +761,16 @@ export function RankingsTab({
                     {atletaA.nome}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 truncate">
-                    <Shield className="w-3 h-3 text-[#A3E635]" />
-                    <span>
+                    {atletaA.timeId ? (
+                      <TeamEscudo
+                        team={teamMap.get(atletaA.timeId)}
+                        teamId={atletaA.timeId}
+                        size="2xs"
+                      />
+                    ) : (
+                      <Shield className="w-3 h-3 text-[#A3E635]" />
+                    )}
+                    <span className="truncate">
                       {atletaA.timeId ? teamMap.get(atletaA.timeId)?.nomeTime : 'Baba Semanal'} ·{' '}
                       {atletaA.posicao}
                     </span>
@@ -803,8 +815,16 @@ export function RankingsTab({
                     {atletaB.nome}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 truncate">
-                    <Sparkles className="w-3 h-3 text-sky-400" />
-                    <span>
+                    {atletaB.timeId ? (
+                      <TeamEscudo
+                        team={teamMap.get(atletaB.timeId)}
+                        teamId={atletaB.timeId}
+                        size="2xs"
+                      />
+                    ) : (
+                      <Sparkles className="w-3 h-3 text-sky-400" />
+                    )}
+                    <span className="truncate">
                       {atletaB.timeId ? teamMap.get(atletaB.timeId)?.nomeTime : 'Baba Semanal'} ·{' '}
                       {atletaB.posicao}
                     </span>
