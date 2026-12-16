@@ -10,7 +10,13 @@ import {
   TimeCampeonato,
 } from '../types/club';
 import { isPlaceholderTeamName, normalizeTeamEscudoKey } from './teamEscudos';
-import { getRosterPlayersForTeam, obterPlacarEfetivoJogo } from './tournamentEngine';
+import {
+  buildFirstNameTokenCounts,
+  getRecopaEdicaoVencedora,
+  getRosterPlayersForTeam,
+  obterPlacarEfetivoJogo,
+  resolverAssociadoParaItemElenco,
+} from './tournamentEngine';
 
 export type TipoTituloConquista = 'campeonato' | 'copa' | 'recopa';
 
@@ -178,13 +184,7 @@ export function calcularTitulos(input: TitulosCalculoInput): TitulosCalculoResul
     if (key) teamByNormKey.set(key, t);
   }
 
-  const assocByNormName = new Map<string, Associado>();
-  for (const a of associados) {
-    const kNome = normalizePlayerLookupKey(a.nome);
-    const kApelido = normalizePlayerLookupKey(a.apelido);
-    if (kNome && !assocByNormName.has(kNome)) assocByNormName.set(kNome, a);
-    if (kApelido && !assocByNormName.has(kApelido)) assocByNormName.set(kApelido, a);
-  }
+  const firstTokenCounts = buildFirstNameTokenCounts(associados);
 
   const playerAcc = new Map<
     string,
@@ -225,11 +225,18 @@ export function calcularTitulos(input: TitulosCalculoInput): TitulosCalculoResul
     itemConfirmar?: boolean;
   }) => {
     const { associadoId, rawNome, conquista, editionKey, itemConfirmar } = params;
-    const directAssoc = associadoId ? assocById.get(associadoId) : undefined;
     const cleanName = cleanPlayerDisplayName(rawNome);
     const normName = normalizePlayerLookupKey(cleanName || rawNome);
-    const matchedAssoc =
-      directAssoc || (normName ? assocByNormName.get(normName) : undefined);
+    const resolved = resolverAssociadoParaItemElenco(
+      {
+        id: 'lookup',
+        nome: cleanName || rawNome,
+        associadoId,
+      },
+      associados,
+      firstTokenCounts
+    );
+    const matchedAssoc = resolved.associado;
 
     const key = matchedAssoc
       ? `id:${matchedAssoc.id}`
@@ -375,17 +382,54 @@ export function calcularTitulos(input: TitulosCalculoInput): TitulosCalculoResul
   // (b) Recopas anuais
   for (const r of recopas) {
     if (isPlaceholderTeamName(r.vencedorRecopa)) continue;
+    const rotuloRecopa = r.ano ? `RECOPA ${r.ano}` : r.titulo || 'RECOPA';
+    const conquistaRecopa: ConquistaTituloItem = {
+      id: `recopa:${r.id}`,
+      tipo: 'recopa',
+      rotulo: rotuloRecopa,
+      tema: r.titulo && r.titulo !== rotuloRecopa ? r.titulo : undefined,
+      ano: r.ano,
+      timeNome: r.vencedorRecopa,
+    };
+
     addTeamTitle({
       rawTeamName: r.vencedorRecopa,
-      conquista: {
-        id: `recopa:${r.id}`,
-        tipo: 'recopa',
-        rotulo: r.titulo || `RECOPA ${r.ano}`,
-        ano: r.ano,
-        timeNome: r.vencedorRecopa,
-      },
+      conquista: conquistaRecopa,
       editionKey: `recopa:${r.id}`,
     });
+
+    const edicaoVencedora =
+      !r.elencoDetalhado || r.elencoDetalhado.length === 0
+        ? getRecopaEdicaoVencedora(r, campeoesHistoricos)
+        : undefined;
+
+    const recopaRosterItems: CampeaoElencoItem[] =
+      r.elencoDetalhado && r.elencoDetalhado.length > 0
+        ? r.elencoDetalhado
+        : edicaoVencedora
+        ? edicaoVencedora.elencoDetalhado && edicaoVencedora.elencoDetalhado.length > 0
+          ? edicaoVencedora.elencoDetalhado
+          : (edicaoVencedora.jogadoresCampeoes || []).map((nome, idx) => ({
+              id: `leg-rec-${r.id}-${idx}`,
+              nome,
+              confirmar: nome.toLowerCase().includes('confirmar') || undefined,
+              vagaPreencher:
+                nome.toLowerCase().includes('preencher') ||
+                nome.toLowerCase().includes('vago') ||
+                undefined,
+            }))
+        : [];
+
+    for (const item of recopaRosterItems) {
+      if (isPlaceholderPlayerName(item)) continue;
+      addPlayerTitle({
+        associadoId: item.associadoId,
+        rawNome: item.nome,
+        conquista: conquistaRecopa,
+        editionKey: `recopa:${r.id}`,
+        itemConfirmar: Boolean(item.confirmar),
+      });
+    }
   }
 
   // (c) Campeonato atual apenas quando oficialmente finalizado com vencedor da Final definido

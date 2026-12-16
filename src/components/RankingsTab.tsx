@@ -15,17 +15,24 @@ import {
   CalendarioPresencaRegistro,
   CampeaoHistorico,
   Campeonato,
+  CapasConfig,
   DisciplinaConfig,
   EventoPontuacao,
   GolRegistro,
   Jogo,
   JogoEvento,
+  PlanilhaAnualAtletaRegistro,
+  RecopaEdicao,
   RevelacaoRodada,
   SumulaJogo,
   TimeCampeonato,
   VotoCapitaoRodada,
 } from '../types/club';
-import { calcularArtilhariaDoAno } from '../utils/capasArtilharia';
+import {
+  calcularArtilhariaSeparada,
+  calcularRankingCapasDoAno,
+  isAtletaGoleiro,
+} from '../utils/capasArtilharia';
 import { compartilharImagemArtilheiros } from '../utils/compartilharImagem';
 import {
   buildTextoArtilheirosWhatsApp,
@@ -52,8 +59,11 @@ interface RankingsTabProps {
   revelacoesRodada: RevelacaoRodada[];
   melhoresPorJogador: Record<string, number>;
   campeoesHistoricos: CampeaoHistorico[];
+  recopas?: RecopaEdicao[];
   eventosPontuacao?: EventoPontuacao[];
   calendarioPresencas?: CalendarioPresencaRegistro[];
+  capasConfig?: CapasConfig;
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
   disciplinaConfig: DisciplinaConfig;
   campeonato: Campeonato;
   onSelectAssociado: (associado: Associado) => void;
@@ -82,8 +92,16 @@ export function RankingsTab({
   revelacoesRodada,
   melhoresPorJogador,
   campeoesHistoricos,
+  recopas = [],
   eventosPontuacao = [],
   calendarioPresencas = [],
+  capasConfig = {
+    baba: 1,
+    quadrangularCampeao: 2,
+    campeonatoCampeao: 4,
+    campeonatoVice: 2,
+  },
+  planilhaRegistros = [],
   disciplinaConfig,
   campeonato,
   onSelectAssociado,
@@ -139,9 +157,9 @@ export function RankingsTab({
     return counts;
   }, [votosCapitaes, revelacoesRodada]);
 
-  const artilhariaAno = useMemo(
+  const artilhariaSeparada = useMemo(
     () =>
-      calcularArtilhariaDoAno({
+      calcularArtilhariaSeparada({
         associados,
         eventosPontuacao,
         campeonatoAtual: campeonato,
@@ -151,8 +169,24 @@ export function RankingsTab({
         golsLegacy,
         ano: campeonato.ano,
         filtroCompeticao: 'todas',
+        planilhaRegistros,
       }),
-    [associados, eventosPontuacao, campeonato, jogos, eventos, sumulas, golsLegacy]
+    [associados, eventosPontuacao, campeonato, jogos, eventos, sumulas, golsLegacy, planilhaRegistros]
+  );
+
+  const artilhariaAno = artilhariaSeparada.jogadoresLinha;
+
+  const rankingCapasGoleiros = useMemo(
+    () =>
+      calcularRankingCapasDoAno({
+        associados,
+        eventosPontuacao,
+        capasConfig,
+        ano: campeonato.ano,
+        apenasGoleiros: true,
+        planilhaRegistros,
+      }),
+    [associados, eventosPontuacao, capasConfig, campeonato.ano, planilhaRegistros]
   );
 
   const historicoPorAtleta = useMemo(() => {
@@ -160,20 +194,26 @@ export function RankingsTab({
     for (const a of associados) {
       map.set(
         a.id,
-        calcularTitulosEParticipacoesJogador(a, campeoesHistoricos, {
-          rotuloEdicao: campeonato.rotuloEdicao,
-          tema: campeonato.tema,
-          participou: Boolean(a.timeId),
-        })
+        calcularTitulosEParticipacoesJogador(
+          a,
+          campeoesHistoricos,
+          {
+            rotuloEdicao: campeonato.rotuloEdicao,
+            tema: campeonato.tema,
+            participou: Boolean(a.timeId),
+          },
+          recopas,
+          associados
+        )
       );
     }
     return map;
-  }, [associados, campeoesHistoricos, campeonato.rotuloEdicao, campeonato.tema]);
+  }, [associados, campeoesHistoricos, recopas, campeonato.rotuloEdicao, campeonato.tema]);
 
   const rankingArtilharia = useMemo(() => {
     if (escopo === 'atual') {
       return Object.values(statsMap)
-        .filter((s) => s.gols > 0 || s.assistencias > 0)
+        .filter((s) => !isAtletaGoleiro(s.associado) && (s.gols > 0 || s.assistencias > 0))
         .sort(
           (a, b) =>
             b.gols - a.gols ||
@@ -198,14 +238,14 @@ export function RankingsTab({
         rotuloPrincipal: `${item.totalGols}G`,
         detalhe: `Camp: ${item.golsCampeonato} · Baba/Quad: ${
           item.golsBabas + item.golsQuadrangulares
-        } · ${item.eventosDisputados} part.`,
+        }${(item.golsPlanilha || 0) > 0 ? ` · Plan: ${item.golsPlanilha}` : ''} · ${item.eventosDisputados} part.`,
       }));
   }, [escopo, statsMap, artilhariaAno]);
 
   const top5ArtilheirosShare = useMemo(() => {
     if (escopo === 'atual') {
       return Object.values(statsMap)
-        .filter((s) => s.gols > 0)
+        .filter((s) => !isAtletaGoleiro(s.associado) && s.gols > 0)
         .sort(
           (a, b) =>
             b.gols - a.gols ||
@@ -234,11 +274,54 @@ export function RankingsTab({
       }));
   }, [escopo, statsMap, artilhariaAno, teamMap]);
 
+  const rankingGoleiros = useMemo(() => {
+    const capasGkMap = new Map(rankingCapasGoleiros.map((c) => [c.associado.id, c]));
+    const artGkMap = new Map(artilhariaSeparada.goleiros.map((g) => [g.associado.id, g]));
+    return associados
+      .filter((a) => isAtletaGoleiro(a) && (a.status === 'ativo' || Boolean(a.timeId)))
+      .map((a) => {
+        const st = statsMap[a.id];
+        const capaGk = capasGkMap.get(a.id);
+        const artGk = artGkMap.get(a.id);
+        const hist = historicoPorAtleta.get(a.id);
+        const jogosGk =
+          escopo === 'atual'
+            ? st?.jogos ?? 0
+            : Math.max(st?.jogos ?? 0, capaGk?.jogosPlanilha ?? 0, artGk?.eventosDisputados ?? 0);
+        const capasGk = capaGk?.totalCapas ?? 0;
+        const golsSofridosGk = capaGk?.golsSofridos || artGk?.golsSofridos || 0;
+        const golsMarcadosGk = escopo === 'atual' ? st?.gols ?? 0 : artGk?.totalGols ?? st?.gols ?? 0;
+        const destaquesGk = (st?.craquesDoJogo ?? 0) + (st?.melhoresDaRodada ?? 0);
+        return {
+          associado: a,
+          jogos: jogosGk,
+          capas: capasGk,
+          golsSofridos: golsSofridosGk,
+          golsMarcados: golsMarcadosGk,
+          destaques: destaquesGk,
+          titulos: hist?.totalTitulos ?? 0,
+          amarelos: st?.amarelos ?? 0,
+          vermelhos: st?.vermelhos ?? 0,
+        };
+      })
+      .sort((a, b) => {
+        if (escopo === 'historico' && b.capas !== a.capas) return b.capas - a.capas;
+        if (b.jogos !== a.jogos) return b.jogos - a.jogos;
+        if (b.destaques !== a.destaques) return b.destaques - a.destaques;
+        return (a.associado.apelido || a.associado.nome).localeCompare(
+          b.associado.apelido || b.associado.nome,
+          'pt-BR'
+        );
+      });
+  }, [associados, rankingCapasGoleiros, artilhariaSeparada.goleiros, statsMap, historicoPorAtleta, escopo]);
+
   const rankingCraques = useMemo(() => {
     return associados
       .map((a) => {
         const st = statsMap[a.id];
-        const titulos = historicoPorAtleta.get(a.id)?.totalTitulos ?? 0;
+        const hist = historicoPorAtleta.get(a.id);
+        const titulos = hist?.totalTitulos ?? 0;
+        const recopasAtleta = hist?.totalRecopas ?? 0;
         const destaquesAtual = (st?.craquesDoJogo ?? 0) + (st?.melhoresDaRodada ?? 0);
         const votos = votosCraqueRodadaRecebidos.get(a.id) ?? 0;
         const score =
@@ -252,6 +335,7 @@ export function RankingsTab({
           melhoresRodada: st?.melhoresDaRodada ?? 0,
           votos,
           titulos,
+          recopas: recopasAtleta,
           score,
         };
       })
@@ -360,17 +444,20 @@ export function RankingsTab({
 
   const buildCompareMetrics = (atleta: Associado | null) => {
     if (!atleta) {
-      return { jogos: 0, gols: 0, assistencias: 0, destaques: 0, titulos: 0, cartoes: 0 };
+      return { jogos: 0, gols: 0, assistencias: 0, destaques: 0, titulos: 0, recopas: 0, cartoes: 0 };
     }
     const st = statsMap[atleta.id];
     const hist = historicoPorAtleta.get(atleta.id);
-    const anoItem = artilhariaAno.find((x) => x.associado.id === atleta.id);
+    const anoItem =
+      artilhariaAno.find((x) => x.associado.id === atleta.id) ||
+      artilhariaSeparada.goleiros.find((x) => x.associado.id === atleta.id);
     return {
       jogos: escopo === 'atual' ? st?.jogos ?? 0 : anoItem?.eventosDisputados ?? st?.jogos ?? 0,
       gols: escopo === 'atual' ? st?.gols ?? 0 : anoItem?.totalGols ?? st?.gols ?? 0,
       assistencias: st?.assistencias ?? 0,
       destaques: (st?.craquesDoJogo ?? 0) + (st?.melhoresDaRodada ?? 0),
       titulos: hist?.totalTitulos ?? 0,
+      recopas: hist?.totalRecopas ?? 0,
       cartoes: (st?.amarelos ?? 0) + (st?.vermelhos ?? 0) * 2,
     };
   };
@@ -389,6 +476,7 @@ export function RankingsTab({
     { label: 'Assistências', valA: metricsA.assistencias, valB: metricsB.assistencias },
     { label: 'Craque + Melhor da Rodada', valA: metricsA.destaques, valB: metricsB.destaques },
     { label: 'Títulos Históricos', valA: metricsA.titulos, valB: metricsB.titulos },
+    { label: 'Recopas', valA: metricsA.recopas, valB: metricsB.recopas },
     { label: 'Índice Disciplinar (menor é melhor)', valA: metricsA.cartoes, valB: metricsB.cartoes, inverseBetter: true },
   ];
 
@@ -562,6 +650,14 @@ export function RankingsTab({
             </p>
           ) : (
             <div className="space-y-2">
+              {escopo === 'historico' && (
+                <div className="grid grid-cols-[1fr_54px_62px_48px] gap-2 px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <span>Atleta</span>
+                  <span className="text-center">Títulos</span>
+                  <span className="text-center">Recopas</span>
+                  <span className="text-right">Destaq.</span>
+                </div>
+              )}
               {rankingCraques.map((item, idx) => (
                 <button
                   key={item.associado.id}
@@ -569,7 +665,7 @@ export function RankingsTab({
                   onClick={() => onSelectAssociado(item.associado)}
                   className="w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 hover:border-amber-400 text-left cursor-pointer"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <span
                       className={`w-6 h-6 rounded-full text-[11px] font-extrabold flex items-center justify-center shrink-0 ${
                         idx === 0
@@ -585,15 +681,29 @@ export function RankingsTab({
                       </p>
                       <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                         Melhor Rodada: {item.melhoresRodada} · Craque Jogo: {item.craquesJogo}
-                        {escopo === 'historico' ? ` · ${item.titulos} título(s)` : ''}
+                        {escopo === 'historico'
+                          ? ` · ${item.titulos} título(s) · ${item.recopas} Recopa(s)`
+                          : ''}
                       </p>
                     </div>
                   </div>
-                  <span className="font-mono text-xs font-extrabold text-amber-500 shrink-0">
-                    {escopo === 'historico' && item.titulos > 0
-                      ? `${item.titulos}🏆 · ${item.destaquesAtual}★`
-                      : `${item.destaquesAtual}★ (${item.votos}v)`}
-                  </span>
+                  {escopo === 'historico' ? (
+                    <div className="grid grid-cols-[54px_62px_48px] gap-2 items-center font-mono text-xs font-extrabold shrink-0 tabular-nums">
+                      <span className="text-center text-[#65A30D] dark:text-[#A3E635]">
+                        {item.titulos}🏆
+                      </span>
+                      <span className="text-center text-amber-500">
+                        {item.recopas}
+                      </span>
+                      <span className="text-right text-slate-600 dark:text-slate-300">
+                        {item.destaquesAtual}★
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="font-mono text-xs font-extrabold text-amber-500 shrink-0">
+                      {`${item.destaquesAtual}★ (${item.votos}v)`}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -706,6 +816,70 @@ export function RankingsTab({
           )}
         </section>
       </div>
+
+      {/* Quadro Separado — Goleiros (Dados Independentes) */}
+      <section className="bg-white dark:bg-[#0C2422] border border-amber-400/35 dark:border-amber-500/35 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-sm sm:text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+              <Shield className="w-4 h-4 text-amber-500" />
+              <span>Quadro Separado — Goleiros ({rankingGoleiros.length})</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Estatísticas e capas dos goleiros isoladas da artilharia de linha ({escopo === 'atual' ? campeonato.rotuloEdicao : `Temporada ${campeonato.ano}`}).
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/40 text-[10px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+            Pontuação Independente
+          </span>
+        </div>
+
+        {rankingGoleiros.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
+            Nenhum goleiro ativo cadastrado neste recorte.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {rankingGoleiros.map((gk, idx) => {
+              const tm = gk.associado.timeId ? teamMap.get(gk.associado.timeId) : undefined;
+              return (
+                <button
+                  key={gk.associado.id}
+                  type="button"
+                  onClick={() => onSelectAssociado(gk.associado)}
+                  className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/50 hover:border-amber-400 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-6 h-6 rounded-full text-[11px] font-extrabold bg-amber-400/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate inline-flex items-center gap-1 max-w-full">
+                        {tm && <TeamEscudo team={tm} size="2xs" />}
+                        <span className="truncate">
+                          {gk.associado.apelido || gk.associado.nome}
+                          {tm ? ` · ${tm.sigla || tm.nomeTime}` : ''}
+                        </span>
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {gk.jogos}J · {gk.golsSofridos} GS · {gk.golsMarcados}G · {gk.destaques}★ · 🟨{gk.amarelos} 🟥{gk.vermelhos}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="font-mono text-xs font-extrabold text-amber-600 dark:text-amber-300 block">
+                      {escopo === 'historico' ? `${gk.capas} capa(s)` : `${gk.jogos}J`}
+                    </span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+                      {gk.titulos}🏆
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Comparador de Atletas */}
       <section className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">

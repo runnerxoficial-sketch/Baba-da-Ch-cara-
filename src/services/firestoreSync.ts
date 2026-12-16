@@ -13,6 +13,7 @@ import {
   runTransaction,
   setDoc,
   Unsubscribe,
+  updateDoc,
   waitForPendingWrites,
   where,
 } from 'firebase/firestore';
@@ -51,6 +52,7 @@ import {
   ParticipacaoMensal,
   PresencaRegistro,
   SumulaJogo,
+  TimeCampeonato,
   VotoAnulacaoRegistro,
   VotoCapitaoRodada,
   VotoCraque,
@@ -425,6 +427,7 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
         campeonatoCampeao: 5,
         campeonatoVice: 3,
       },
+      capasPlanilhaRegistros: state.capasPlanilhaRegistros || [],
       disciplinaProcessos: state.disciplinaProcessos || [],
       disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
       disciplinaRegulamentoCampeonato: state.disciplinaRegulamentoCampeonato || '',
@@ -659,6 +662,23 @@ export interface PublicSyncFeedback {
   timestampIso?: string;
 }
 
+export type PublishModeType = 'section_update' | 'transaction_merge' | 'transaction_create';
+
+export interface PublishDiagnosticEntry {
+  id: string;
+  timestampIso: string;
+  prepararMs: number;
+  enviarMs: number;
+  confirmarMs: number;
+  totalMs: number;
+  sizeKb: number;
+  fullDocSizeKb?: number;
+  changedKeys: string[];
+  mode: PublishModeType | 'offline_queue' | 'error';
+  ok: boolean;
+  error?: string;
+}
+
 export interface PublicPublishResult {
   ok: boolean;
   needsDirecaoAuth?: boolean;
@@ -668,11 +688,184 @@ export interface PublicPublishResult {
   sizeExceeded?: boolean;
   rosterIncomplete?: boolean;
   sizeKb?: number;
+  prepararMs?: number;
+  enviarMs?: number;
+  confirmarMs?: number;
+  totalMs?: number;
+  changedKeys?: string[];
+  publishMode?: PublishModeType;
   updatedAt?: string;
   newRevision?: number;
   mergedFromServer?: boolean;
   mergedPayload?: Partial<ClubStoreState>;
   message: string;
+}
+
+const PUBLISH_DIAGNOSTICS_STORAGE_KEY = 'baba_publish_diagnostics_v1';
+const MAX_PUBLISH_DIAGNOSTICS = 10;
+
+let inMemoryPublishDiagnostics: PublishDiagnosticEntry[] = [];
+let lastKnownRemotePublicPayload: Record<string, unknown> | null = null;
+let lastKnownRemotePublicRevision = 0;
+let remotePublicDocExists = false;
+
+export function formatDurationSecondsPt(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '0,0 s';
+  const sec = Math.round((ms / 1000) * 10) / 10;
+  return `${sec.toFixed(1).replace('.', ',')} s`;
+}
+
+export function getPublishDiagnosticsHistory(): PublishDiagnosticEntry[] {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(PUBLISH_DIAGNOSTICS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          inMemoryPublishDiagnostics = parsed.slice(0, MAX_PUBLISH_DIAGNOSTICS);
+          return inMemoryPublishDiagnostics;
+        }
+      }
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return inMemoryPublishDiagnostics.slice(0, MAX_PUBLISH_DIAGNOSTICS);
+}
+
+export function clearPublishDiagnosticsHistory(): void {
+  inMemoryPublishDiagnostics = [];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(PUBLISH_DIAGNOSTICS_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function recordPublishDiagnosticEntry(entry: PublishDiagnosticEntry): void {
+  const current = getPublishDiagnosticsHistory();
+  const next = [entry, ...current].slice(0, MAX_PUBLISH_DIAGNOSTICS);
+  inMemoryPublishDiagnostics = next;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PUBLISH_DIAGNOSTICS_STORAGE_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore quota error
+  }
+}
+
+export function setRemotePublicBaselineForSync(
+  payload: Record<string, unknown> | null,
+  revision = 0,
+  exists = Boolean(payload)
+): void {
+  lastKnownRemotePublicPayload = payload ? { ...payload } : null;
+  lastKnownRemotePublicRevision =
+    typeof revision === 'number' && Number.isFinite(revision) ? revision : 0;
+  remotePublicDocExists = Boolean(exists && payload);
+}
+
+export function resetRemotePublicBaselineForSync(): void {
+  lastKnownRemotePublicPayload = null;
+  lastKnownRemotePublicRevision = 0;
+  remotePublicDocExists = false;
+}
+
+export function didTimesStructureChange(
+  prevTimes: TimeCampeonato[] | undefined,
+  nextTimes: TimeCampeonato[] | undefined
+): boolean {
+  const a = Array.isArray(prevTimes) ? prevTimes : [];
+  const b = Array.isArray(nextTimes) ? nextTimes : [];
+  if (a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i++) {
+    const ta = a[i];
+    const tb = b[i];
+    if (
+      ta.id !== tb.id ||
+      ta.nomeTime !== tb.nomeTime ||
+      ta.sigla !== tb.sigla ||
+      ta.corPrimaria !== tb.corPrimaria ||
+      ta.corSecundaria !== tb.corSecundaria ||
+      ta.capitaoAssociadoId !== tb.capitaoAssociadoId
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function didRosterDataChange(
+  prevState: ClubStoreState | undefined,
+  nextState: ClubStoreState
+): boolean {
+  if (!prevState) return true;
+  if (didTimesStructureChange(prevState.times, nextState.times)) return true;
+  if (prevState.associados !== nextState.associados) {
+    if (prevState.associados.length !== nextState.associados.length) return true;
+    for (let i = 0; i < prevState.associados.length; i++) {
+      const pa = prevState.associados[i];
+      const na = nextState.associados[i];
+      if (
+        pa.id !== na.id ||
+        pa.timeId !== na.timeId ||
+        pa.status !== na.status ||
+        pa.aprovado !== na.aprovado ||
+        pa.ehGoleiro !== na.ehGoleiro ||
+        pa.ehAssociadoOficial !== na.ehAssociadoOficial ||
+        pa.numeroCamisa !== na.numeroCamisa
+      ) {
+        return true;
+      }
+    }
+  }
+  if (prevState.elencoJogadores !== nextState.elencoJogadores) return true;
+  return false;
+}
+
+export function computeChangedPublicPayloadKeys(
+  prevPayload: Record<string, unknown>,
+  nextPayload: Record<string, unknown>
+): string[] {
+  const keys = Array.from(
+    new Set([...Object.keys(prevPayload || {}), ...Object.keys(nextPayload || {})])
+  );
+  const changed: string[] = [];
+  for (const k of keys) {
+    const prevVal = prevPayload?.[k];
+    const nextVal = nextPayload?.[k];
+    if (prevVal === nextVal) continue;
+    if (JSON.stringify(prevVal ?? null) !== JSON.stringify(nextVal ?? null)) {
+      changed.push(k);
+    }
+  }
+  return changed;
+}
+
+export function buildSectionUpdatePatch(
+  changedKeys: string[],
+  payload: Record<string, unknown>,
+  meta: {
+    revision: number;
+    updatedAt: string;
+    updatedByUid: string;
+  }
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {
+    schemaVersion: 2,
+    revision: meta.revision,
+    updatedAt: meta.updatedAt,
+    updatedByUid: meta.updatedByUid,
+  };
+  for (const key of changedKeys) {
+    if (Object.prototype.hasOwnProperty.call(payload, key)) {
+      patch[`payload.${key}`] = payload[key];
+    }
+  }
+  return patch;
 }
 
 function mergeArrayByIdNewest<T extends { id: string }>(
@@ -1138,6 +1331,11 @@ function mergePublicPayloads(
         l.eventosPontuacao,
         localIsNewer
       ),
+      capasPlanilhaRegistros: mergeArrayByIdNewest(
+        s.capasPlanilhaRegistros,
+        l.capasPlanilhaRegistros,
+        localIsNewer
+      ),
       disciplinaProcessos: mergeArrayByIdNewest(
         s.disciplinaProcessos,
         l.disciplinaProcessos,
@@ -1166,20 +1364,61 @@ function mergePublicPayloads(
   );
 }
 
+export interface PushPublicStateTransport {
+  runSectionUpdate: (patch: Record<string, unknown>) => Promise<void>;
+  runMergeTransaction: (handler: {
+    localPayload: Record<string, unknown>;
+    baseRevision: number;
+    updatedAt: string;
+    updatedByUid: string;
+    localEditedAtIso?: string;
+  }) => Promise<{
+    finalSizeKb: number;
+    nextRevision: number;
+    mergedFromServer: boolean;
+    finalPayload: Record<string, unknown>;
+    docExistedBefore: boolean;
+  }>;
+}
+
 export async function pushPublicStateConfirmedToFirestore(
   state: ClubStoreState,
   options?: {
     baseRevision?: number;
     localEditedAtIso?: string;
     bypassRosterGuard?: boolean;
+    prevState?: ClubStoreState;
+    runHeavyRepairs?: boolean;
+    skipNormalization?: boolean;
+    forceFullTransaction?: boolean;
+    _transport?: PushPublicStateTransport;
   }
 ): Promise<PublicPublishResult> {
+  const totalStartMs = performance.now();
+  const prepStartMs = totalStartMs;
   const user = auth.currentUser;
-  const normalizedState = normalizarIdsDeTimes(state).nextState;
-  const dedupedState = limparJogosDuplicadosState(normalizedState).nextState;
-  const cleanedState = reconciliarRodada3EFinal(dedupedState).nextState;
+  const updatedByUid = user?.uid || 'diretoria_pin';
 
-  if (!options?.bypassRosterGuard) {
+  const shouldNormalizeAndReconcile =
+    options?.runHeavyRepairs === true ||
+    (!options?.skipNormalization &&
+      Boolean(options?.prevState) &&
+      (didTimesStructureChange(options?.prevState?.times, state.times) ||
+        options?.prevState?.jogos !== state.jogos));
+
+  const cleanedState = shouldNormalizeAndReconcile
+    ? reconciliarRodada3EFinal(
+        limparJogosDuplicadosState(normalizarIdsDeTimes(state).nextState).nextState
+      ).nextState
+    : state;
+
+  const shouldCheckIntegrity =
+    !options?.bypassRosterGuard &&
+    (options?.runHeavyRepairs === true ||
+      (!options?.skipNormalization &&
+        (!options?.prevState || didRosterDataChange(options.prevState, cleanedState))));
+
+  if (shouldCheckIntegrity) {
     const integrity = hasMinimumRosterIntegrity(cleanedState);
     if (!integrity.ok) {
       return {
@@ -1197,26 +1436,46 @@ export async function pushPublicStateConfirmedToFirestore(
     schemaVersion: 2,
     revision: baseRevision + 1,
     updatedAt,
-    updatedByUid: user?.uid || 'diretoria_pin',
+    updatedByUid,
     payload,
   };
 
-  let sizeKb = estimateJsonSizeKb(body);
-  if (sizeKb > 980) {
+  const fullDocSizeKb = estimateJsonSizeKb(body);
+  if (fullDocSizeKb > 980) {
     return {
       ok: false,
       sizeExceeded: true,
-      sizeKb,
+      sizeKb: fullDocSizeKb,
       message: `Os dados públicos do campeonato atingiram ${Math.round(
-        sizeKb
+        fullDocSizeKb
       )} KB (limite 980 KB do Firestore). Remova imagens ou arquivos grandes antes de publicar.`,
     };
   }
-  if (sizeKb > 700) {
+  if (fullDocSizeKb > 700) {
     console.warn(
-      `[Firestore] clube_publico/main aproximando do limite de 1 MB (${sizeKb} KB).`
+      `[Firestore] clube_publico/main aproximando do limite de 1 MB (${fullDocSizeKb} KB).`
     );
   }
+
+  const baselinePayload = lastKnownRemotePublicPayload;
+  const hasBaseline = Boolean(baselinePayload && remotePublicDocExists);
+  const hasKnownConflict = lastKnownRemotePublicRevision > baseRevision;
+  const changedKeys = hasBaseline
+    ? computeChangedPublicPayloadKeys(baselinePayload!, payload)
+    : Object.keys(payload);
+  const hasRemovedTopLevelKey =
+    hasBaseline &&
+    Object.keys(baselinePayload!).some(
+      (k) => !Object.prototype.hasOwnProperty.call(payload, k)
+    );
+
+  const canUseSectionUpdate =
+    hasBaseline &&
+    !hasKnownConflict &&
+    !hasRemovedTopLevelKey &&
+    !options?.forceFullTransaction;
+
+  const prepararMs = Math.max(0, Math.round(performance.now() - prepStartMs));
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     enqueueOfflineMutation({
@@ -1224,98 +1483,246 @@ export async function pushPublicStateConfirmedToFirestore(
       docId: 'main',
       data: { ...body, baseRevision },
     });
+    const totalMs = Math.max(0, Math.round(performance.now() - totalStartMs));
+    recordPublishDiagnosticEntry({
+      id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestampIso: updatedAt,
+      prepararMs,
+      enviarMs: 0,
+      confirmarMs: 0,
+      totalMs,
+      sizeKb: fullDocSizeKb,
+      fullDocSizeKb,
+      changedKeys,
+      mode: 'offline_queue',
+      ok: false,
+      error: 'Sem conexão com a internet (fila offline)',
+    });
     return {
       ok: false,
       offline: true,
       queued: true,
-      sizeKb,
+      sizeKb: fullDocSizeKb,
+      prepararMs,
+      enviarMs: 0,
+      confirmarMs: 0,
+      totalMs,
+      changedKeys,
       message:
         'Sem conexão com a internet. A alteração foi salva neste aparelho e será publicada automaticamente ao reconectar.',
     };
   }
 
+  const defaultTransport: PushPublicStateTransport = {
+    runSectionUpdate: async (patch) => {
+      const publicRef = doc(db, 'clube_publico', 'main');
+      await updateDoc(publicRef, patch);
+    },
+    runMergeTransaction: async ({
+      localPayload,
+      baseRevision: txBaseRev,
+      updatedAt: txUpdatedAt,
+      updatedByUid: txUpdatedByUid,
+      localEditedAtIso,
+    }) => {
+      const publicRef = doc(db, 'clube_publico', 'main');
+      return await runTransaction(db, async (tx) => {
+        const snap = await tx.get(publicRef);
+        const serverData = snap.exists()
+          ? (snap.data() as {
+              revision?: unknown;
+              updatedAt?: string;
+              payload?: Record<string, unknown>;
+            })
+          : null;
+        const serverRevision =
+          typeof serverData?.revision === 'number' && Number.isFinite(serverData.revision)
+            ? serverData.revision
+            : 0;
+
+        const shouldMerge =
+          snap.exists() && Boolean(serverData?.payload) && serverRevision > txBaseRev;
+
+        const finalPayload =
+          shouldMerge && serverData?.payload
+            ? mergePublicPayloads(
+                serverData.payload,
+                localPayload,
+                serverData.updatedAt,
+                localEditedAtIso || txUpdatedAt
+              )
+            : localPayload;
+
+        const nextRevision = serverRevision + 1;
+        const finalBody = {
+          schemaVersion: 2,
+          revision: nextRevision,
+          updatedAt: txUpdatedAt,
+          updatedByUid: txUpdatedByUid,
+          payload: finalPayload,
+        };
+
+        const finalSizeKb = estimateJsonSizeKb(finalBody);
+        if (finalSizeKb > 980) {
+          throw new Error(`SIZE_EXCEEDED::${finalSizeKb}`);
+        }
+
+        tx.set(publicRef, finalBody);
+        return {
+          finalSizeKb,
+          nextRevision,
+          mergedFromServer: shouldMerge,
+          finalPayload,
+          docExistedBefore: snap.exists(),
+        };
+      });
+    },
+  };
+
+  const transport = options?._transport || defaultTransport;
+
   try {
-    const publicRef = doc(db, 'clube_publico', 'main');
-    const txOutcome = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(publicRef);
-      const serverData = snap.exists()
-        ? (snap.data() as {
-            revision?: unknown;
-            updatedAt?: string;
-            payload?: Record<string, unknown>;
-          })
-        : null;
-      const serverRevision =
-        typeof serverData?.revision === 'number' && Number.isFinite(serverData.revision)
-          ? serverData.revision
-          : 0;
+    const sendStartMs = performance.now();
+    let sentSizeKb = fullDocSizeKb;
+    let nextRevision = Math.max(baseRevision, lastKnownRemotePublicRevision) + 1;
+    let mergedFromServer = false;
+    let mergedPayload: Record<string, unknown> | undefined;
+    let usedMode: PublishModeType = canUseSectionUpdate
+      ? 'section_update'
+      : hasKnownConflict
+      ? 'transaction_merge'
+      : 'transaction_create';
+    let enviarMs = 0;
+    let confirmarMs = 0;
 
-      const shouldMerge =
-        snap.exists() &&
-        Boolean(serverData?.payload) &&
-        serverRevision > baseRevision;
-
-      const finalPayload = shouldMerge && serverData?.payload
-        ? mergePublicPayloads(
-            serverData.payload,
-            payload,
-            serverData.updatedAt,
-            options?.localEditedAtIso || updatedAt
-          )
-        : payload;
-
-      const nextRevision = serverRevision + 1;
-      const finalBody = {
-        schemaVersion: 2,
+    if (canUseSectionUpdate) {
+      const sectionPatch = buildSectionUpdatePatch(changedKeys, payload, {
         revision: nextRevision,
         updatedAt,
-        updatedByUid: user?.uid || 'diretoria_pin',
-        payload: finalPayload,
-      };
-
-      const finalSizeKb = estimateJsonSizeKb(finalBody);
-      if (finalSizeKb > 980) {
-        throw new Error(`SIZE_EXCEEDED::${finalSizeKb}`);
+        updatedByUid,
+      });
+      sentSizeKb = estimateJsonSizeKb(sectionPatch);
+      enviarMs = Math.max(0, Math.round(performance.now() - sendStartMs));
+      const confirmStartMs = performance.now();
+      try {
+        await transport.runSectionUpdate(sectionPatch);
+        confirmarMs = Math.max(0, Math.round(performance.now() - confirmStartMs));
+        setRemotePublicBaselineForSync(payload, nextRevision, true);
+      } catch (sectionErr: unknown) {
+        const sCode =
+          typeof sectionErr === 'object' && sectionErr !== null && 'code' in sectionErr
+            ? String((sectionErr as { code?: unknown }).code || '')
+            : '';
+        const sMsg = sectionErr instanceof Error ? sectionErr.message : String(sectionErr);
+        // Se o documento não existir ainda no servidor, faz fallback para criação inicial em transação
+        if (sCode === 'not-found' || sMsg.toLowerCase().includes('no document to update')) {
+          const fallbackSendStart = performance.now();
+          const txOutcome = await transport.runMergeTransaction({
+            localPayload: payload,
+            baseRevision,
+            updatedAt,
+            updatedByUid,
+            localEditedAtIso: options?.localEditedAtIso,
+          });
+          enviarMs = Math.max(0, Math.round(performance.now() - fallbackSendStart));
+          confirmarMs = 0;
+          sentSizeKb = txOutcome.finalSizeKb;
+          nextRevision = txOutcome.nextRevision;
+          mergedFromServer = txOutcome.mergedFromServer;
+          mergedPayload = txOutcome.finalPayload;
+          usedMode = txOutcome.mergedFromServer ? 'transaction_merge' : 'transaction_create';
+          setRemotePublicBaselineForSync(txOutcome.finalPayload, nextRevision, true);
+        } else {
+          throw sectionErr;
+        }
       }
+    } else {
+      const txOutcome = await transport.runMergeTransaction({
+        localPayload: payload,
+        baseRevision,
+        updatedAt,
+        updatedByUid,
+        localEditedAtIso: options?.localEditedAtIso,
+      });
+      enviarMs = Math.max(0, Math.round(performance.now() - sendStartMs));
+      const confirmStartMs = performance.now();
+      sentSizeKb = txOutcome.finalSizeKb;
+      nextRevision = txOutcome.nextRevision;
+      mergedFromServer = txOutcome.mergedFromServer;
+      mergedPayload = txOutcome.finalPayload;
+      usedMode = txOutcome.mergedFromServer
+        ? 'transaction_merge'
+        : txOutcome.docExistedBefore
+        ? 'transaction_merge'
+        : 'transaction_create';
+      setRemotePublicBaselineForSync(txOutcome.finalPayload, nextRevision, true);
+      confirmarMs = Math.max(0, Math.round(performance.now() - confirmStartMs));
+    }
 
-      tx.set(publicRef, finalBody);
-      return {
-        finalSizeKb,
-        nextRevision,
-        mergedFromServer: shouldMerge,
-        finalPayload,
-      };
-    });
-
-    await waitForPendingWrites(db);
-    sizeKb = txOutcome.finalSizeKb;
+    const totalMs = Math.max(0, Math.round(performance.now() - totalStartMs));
 
     const cleanQueue = readOfflineQueue().filter(
       (item) => !(item.kind === 'public_state' && item.docId === 'main')
     );
     writeOfflineQueue(cleanQueue);
 
+    recordPublishDiagnosticEntry({
+      id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestampIso: updatedAt,
+      prepararMs,
+      enviarMs,
+      confirmarMs,
+      totalMs,
+      sizeKb: sentSizeKb,
+      fullDocSizeKb,
+      changedKeys,
+      mode: usedMode,
+      ok: true,
+    });
+
     return {
       ok: true,
       updatedAt,
-      sizeKb,
-      newRevision: txOutcome.nextRevision,
-      mergedFromServer: txOutcome.mergedFromServer,
-      mergedPayload: txOutcome.mergedFromServer
-        ? (txOutcome.finalPayload as Partial<ClubStoreState>)
-        : undefined,
-      message: txOutcome.mergedFromServer
+      sizeKb: sentSizeKb,
+      prepararMs,
+      enviarMs,
+      confirmarMs,
+      totalMs,
+      changedKeys,
+      publishMode: usedMode,
+      newRevision: nextRevision,
+      mergedFromServer,
+      mergedPayload: mergedFromServer ? (mergedPayload as Partial<ClubStoreState>) : undefined,
+      message: mergedFromServer
         ? 'Publicado com mesclagem automática das alterações feitas por outra pessoa.'
         : 'Classificação oficial salva e sincronizada para todos.',
     };
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : String(err);
+    const totalMs = Math.max(0, Math.round(performance.now() - totalStartMs));
     if (rawMsg.startsWith('SIZE_EXCEEDED::')) {
       const exceededKb = Number(rawMsg.split('::')[1] || 980);
+      recordPublishDiagnosticEntry({
+        id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestampIso: updatedAt,
+        prepararMs,
+        enviarMs: 0,
+        confirmarMs: 0,
+        totalMs,
+        sizeKb: exceededKb,
+        fullDocSizeKb: exceededKb,
+        changedKeys,
+        mode: 'error',
+        ok: false,
+        error: `Limite de 980 KB excedido (${Math.round(exceededKb)} KB)`,
+      });
       return {
         ok: false,
         sizeExceeded: true,
         sizeKb: exceededKb,
+        prepararMs,
+        totalMs,
+        changedKeys,
         message: `Após mesclar com o servidor, o documento atingiu ${Math.round(
           exceededKb
         )} KB (limite 980 KB do Firestore). Remova arquivos grandes antes de publicar.`,
@@ -1328,6 +1735,21 @@ export async function pushPublicStateConfirmedToFirestore(
         ? String((err as { code?: unknown }).code || '')
         : '';
 
+    recordPublishDiagnosticEntry({
+      id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestampIso: updatedAt,
+      prepararMs,
+      enviarMs: Math.max(0, totalMs - prepararMs),
+      confirmarMs: 0,
+      totalMs,
+      sizeKb: fullDocSizeKb,
+      fullDocSizeKb,
+      changedKeys,
+      mode: 'error',
+      ok: false,
+      error: code ? `${code}: ${rawMsg}` : rawMsg,
+    });
+
     if (
       code === 'permission-denied' ||
       rawMsg.includes('PERMISSION_DENIED') ||
@@ -1336,6 +1758,9 @@ export async function pushPublicStateConfirmedToFirestore(
       return {
         ok: false,
         permissionDenied: true,
+        prepararMs,
+        totalMs,
+        changedKeys,
         message:
           'Permissão negada no Firestore ao gravar clube_publico/main. Verifique o PIN da Diretoria e as regras do Firestore.',
       };
@@ -1355,7 +1780,10 @@ export async function pushPublicStateConfirmedToFirestore(
         ok: false,
         offline: true,
         queued: true,
-        sizeKb,
+        sizeKb: fullDocSizeKb,
+        prepararMs,
+        totalMs,
+        changedKeys,
         message:
           'Conexão instável com o Firestore. Alteração colocada na fila local para reenvio automático.',
       };
@@ -1363,6 +1791,9 @@ export async function pushPublicStateConfirmedToFirestore(
 
     return {
       ok: false,
+      prepararMs,
+      totalMs,
+      changedKeys,
       message: `Falha ao salvar Classificação Oficial no Firestore (${code || rawMsg}).`,
     };
   }
@@ -1405,11 +1836,13 @@ export async function forceFetchPublicStateFromServer(): Promise<{
         message: 'Documento público no servidor ainda sem conteúdo.',
       };
     }
+    const rev = typeof raw.revision === 'number' ? raw.revision : 0;
+    setRemotePublicBaselineForSync(raw.payload as Record<string, unknown>, rev, true);
     return {
       ok: true,
       payload: raw.payload,
       updatedAt: raw.updatedAt || new Date().toISOString(),
-      revision: typeof raw.revision === 'number' ? raw.revision : 0,
+      revision: rev,
     };
   } catch (err: unknown) {
     handleFirestoreError(err, OperationType.GET, PUBLIC_DOC_PATH);
@@ -3543,6 +3976,8 @@ export function subscribeRealtimeClubData(
           revision?: number;
         };
         if (raw?.payload) {
+          const rev = typeof raw.revision === 'number' ? raw.revision : 0;
+          setRemotePublicBaselineForSync(raw.payload as Record<string, unknown>, rev, true);
           callbacks.onPublicPayload(raw.payload, raw.updatedAt || new Date().toISOString(), {
             fromCache: false,
             revision: typeof raw.revision === 'number' ? raw.revision : undefined,
@@ -3568,6 +4003,10 @@ export function subscribeRealtimeClubData(
             revision?: number;
           };
           if (raw?.payload) {
+            const rev = typeof raw.revision === 'number' ? raw.revision : 0;
+            if (!snapshot.metadata.fromCache || !lastKnownRemotePublicPayload) {
+              setRemotePublicBaselineForSync(raw.payload as Record<string, unknown>, rev, true);
+            }
             callbacks.onPublicPayload(raw.payload, raw.updatedAt || new Date().toISOString(), {
               fromCache: snapshot.metadata.fromCache,
               revision: typeof raw.revision === 'number' ? raw.revision : undefined,

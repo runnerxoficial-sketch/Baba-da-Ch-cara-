@@ -529,6 +529,414 @@ async function startServer() {
     }
   });
 
+  // Extração estruturada por imagem (Upload / Ctrl+V) para Capas do Ano & Artilheiros do Ano
+  app.post('/api/capas/extract-image', async (req, res) => {
+    const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+    const rawMime =
+      typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'image/jpeg';
+    const modoRaw =
+      typeof req.body?.modo === 'string' ? req.body.modo.trim().toLowerCase() : 'ambos';
+    const anoSugerido =
+      typeof req.body?.anoSugerido === 'number' && Number.isInteger(req.body.anoSugerido)
+        ? req.body.anoSugerido
+        : new Date().getFullYear();
+
+    const cleanBase64 = rawBase64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+
+    if (!cleanBase64 || !allowedMimes.has(mimeType)) {
+      res.status(400).json({
+        ok: false,
+        message: 'Envie ou cole uma imagem válida (PNG, JPG ou WebP).',
+      });
+      return;
+    }
+
+    if (cleanBase64.length > 16 * 1024 * 1024) {
+      res.status(413).json({
+        ok: false,
+        message: 'Imagem muito grande. Recorte ou envie uma imagem menor.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(400).json({
+        ok: false,
+        message:
+          'Chave GEMINI_API_KEY não configurada no servidor. Você ainda pode preencher ou editar os dados manualmente na planilha abaixo.',
+      });
+      return;
+    }
+
+    const focoTexto =
+      modoRaw === 'capas'
+        ? 'Foco principal: Ranking / Capa do Ano (pontos ou capas por jogador e por goleiro).'
+        : modoRaw === 'artilharia'
+        ? 'Foco principal: Artilheiros do Ano (gols e jogos por jogador e quadro separado de goleiros).'
+        : 'Extraia todos os dados disponíveis de Capa do Ano (capas/pontos) e Artilheiros do Ano (gols), mantendo Goleiros separados.';
+
+    const systemInstruction = `Você é um extrator de tabelas e planilhas esportivas do clube amador Baba da Chácara.
+Analise a imagem fornecida (print de planilha, arte, tabela do WhatsApp ou placar de Capas do Ano / Artilheiros do Ano) e retorne APENAS JSON válido seguindo o schema solicitado.
+
+REGRAS OBRIGATÓRIAS:
+1. NUNCA invente nomes ou números que não estejam legíveis na imagem. Se algum número estiver vazio ou "-", retorne 0.
+2. Separe explicitamente:
+   - "jogadoresLinha": atletas de linha.
+   - "goleiros": goleiros (sempre que houver coluna/seção/rótulo "Goleiro", "Goleiros", "GOL", "(G)", quadro separado de goleiros ou estatísticas de gols sofridos).
+3. Para cada linha extraída, preserve o nome/apelido exatamente como aparece na imagem em "nome" (sem inventar sobrenome).
+4. Extraia "capas" (pontos de Capa do Ano / estrelas / pontuação), "gols", "jogos" (partidas) e, para goleiros, "golsSofridos" se constar na tabela.
+5. Se detectar o ano da temporada (ex.: 2025, 2026) ou título da edição/capa na imagem, preencha "ano" e "edicaoTitulo". Caso não apareça ano, use ${anoSugerido}.`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction: systemInstruction,
+        input: [
+          {
+            type: 'image',
+            mime_type: mimeType as 'image/png' | 'image/jpeg' | 'image/webp',
+            data: cleanBase64,
+          },
+          {
+            type: 'text',
+            text: `${focoTexto}\nExtraia os dados organizados em JSON para revisão manual antes de salvar.`,
+          },
+        ],
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              ano: { type: 'integer' },
+              edicaoTitulo: { type: 'string' },
+              competenciaLabel: { type: 'string' },
+              jogadoresLinha: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    nome: { type: 'string' },
+                    capas: { type: 'number' },
+                    gols: { type: 'integer' },
+                    jogos: { type: 'integer' },
+                    observacao: { type: 'string' },
+                  },
+                  required: ['nome', 'capas', 'gols', 'jogos'],
+                },
+              },
+              goleiros: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    nome: { type: 'string' },
+                    capas: { type: 'number' },
+                    gols: { type: 'integer' },
+                    jogos: { type: 'integer' },
+                    golsSofridos: { type: 'integer' },
+                    observacao: { type: 'string' },
+                  },
+                  required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
+                },
+              },
+              observacoes: { type: 'string' },
+            },
+            required: [
+              'ano',
+              'edicaoTitulo',
+              'competenciaLabel',
+              'jogadoresLinha',
+              'goleiros',
+              'observacoes',
+            ],
+          },
+        },
+      });
+
+      let rawText =
+        typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+      if (!rawText && Array.isArray(interaction.steps)) {
+        for (const step of interaction.steps) {
+          if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+            for (const part of step.content) {
+              if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+                rawText = part.text.trim();
+                break;
+              }
+            }
+          }
+          if (rawText) break;
+        }
+      }
+
+      if (!rawText) {
+        res.status(502).json({
+          ok: false,
+          message:
+            'A leitura da imagem não retornou dados estruturados. Tente uma imagem mais nítida ou edite manualmente.',
+        });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const sanitizeLinha = (Array.isArray(parsed.jogadoresLinha) ? parsed.jogadoresLinha : [])
+        .map((row) => {
+          const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
+          const nome = typeof r.nome === 'string' ? r.nome.trim() : '';
+          if (!nome) return null;
+          return {
+            nome,
+            capas: Math.max(0, Number(r.capas) || 0),
+            gols: Math.max(0, Math.trunc(Number(r.gols) || 0)),
+            jogos: Math.max(0, Math.trunc(Number(r.jogos) || 0)),
+            observacao: typeof r.observacao === 'string' ? r.observacao.trim() : '',
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      const sanitizeGoleiros = (Array.isArray(parsed.goleiros) ? parsed.goleiros : [])
+        .map((row) => {
+          const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
+          const nome = typeof r.nome === 'string' ? r.nome.trim() : '';
+          if (!nome) return null;
+          return {
+            nome,
+            capas: Math.max(0, Number(r.capas) || 0),
+            gols: Math.max(0, Math.trunc(Number(r.gols) || 0)),
+            jogos: Math.max(0, Math.trunc(Number(r.jogos) || 0)),
+            golsSofridos: Math.max(0, Math.trunc(Number(r.golsSofridos) || 0)),
+            observacao: typeof r.observacao === 'string' ? r.observacao.trim() : '',
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      const parsedAno = Number(parsed.ano);
+      res.json({
+        ok: true,
+        extracted: {
+          ano: Number.isInteger(parsedAno) && parsedAno >= 2015 && parsedAno <= 2035 ? parsedAno : anoSugerido,
+          edicaoTitulo:
+            typeof parsed.edicaoTitulo === 'string' && parsed.edicaoTitulo.trim()
+              ? parsed.edicaoTitulo.trim()
+              : `Planilha ${anoSugerido}`,
+          competenciaLabel:
+            typeof parsed.competenciaLabel === 'string' ? parsed.competenciaLabel.trim() : '',
+          jogadoresLinha: sanitizeLinha,
+          goleiros: sanitizeGoleiros,
+          observacoes: typeof parsed.observacoes === 'string' ? parsed.observacoes.trim() : '',
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao analisar a imagem.';
+      res.status(500).json({
+        ok: false,
+        message: `Falha ao ler a imagem: ${msg}. Você pode editar os itens manualmente abaixo.`,
+      });
+    }
+  });
+
+  // Consulta automática ao Regulamento Anual da Comissão Disciplinar via Gemini Interactions API
+  app.post('/api/disciplina/analisar-regulamento', async (req, res) => {
+    const regulamentoRaw =
+      typeof req.body?.regulamentoAnual === 'string' ? req.body.regulamentoAnual.trim() : '';
+    const ocorrencia =
+      req.body?.ocorrencia && typeof req.body.ocorrencia === 'object'
+        ? (req.body.ocorrencia as Record<string, unknown>)
+        : null;
+
+    const descricao =
+      ocorrencia && typeof ocorrencia.descricao === 'string' ? ocorrencia.descricao.trim() : '';
+
+    if (!regulamentoRaw) {
+      res.status(400).json({
+        ok: false,
+        message: 'O texto do regulamento anual vigente não foi informado.',
+      });
+      return;
+    }
+    if (!descricao) {
+      res.status(400).json({
+        ok: false,
+        message: 'Informe o relato da ocorrência antes de consultar o regulamento.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(400).json({
+        ok: false,
+        message:
+          'Chave GEMINI_API_KEY não configurada no servidor. Configure GEMINI_API_KEY em Settings > Secrets para consultar o regulamento automaticamente.',
+      });
+      return;
+    }
+
+    const atletaNome =
+      ocorrencia && typeof ocorrencia.atletaNome === 'string'
+        ? ocorrencia.atletaNome.trim().slice(0, 120)
+        : 'Atleta';
+    const dataIso =
+      ocorrencia && typeof ocorrencia.dataIso === 'string'
+        ? ocorrencia.dataIso.trim().slice(0, 20)
+        : '';
+    const origem =
+      ocorrencia && ocorrencia.origem === 'campeonato' ? 'Campeonato' : 'Baba de Sábado';
+    const tipoOcorrencia =
+      ocorrencia && typeof ocorrencia.tipoOcorrencia === 'string'
+        ? ocorrencia.tipoOcorrencia.trim().slice(0, 80)
+        : '';
+    const resultadoDisciplinar =
+      ocorrencia && typeof ocorrencia.resultadoDisciplinar === 'string'
+        ? ocorrencia.resultadoDisciplinar.trim().slice(0, 40)
+        : '';
+    const decisaoMulta =
+      ocorrencia && typeof ocorrencia.decisaoMulta === 'string'
+        ? ocorrencia.decisaoMulta.trim().slice(0, 40)
+        : '';
+    const valorMulta =
+      ocorrencia && typeof ocorrencia.valorMulta === 'number' ? ocorrencia.valorMulta : 0;
+    const suspensaoDecisao =
+      ocorrencia && typeof ocorrencia.suspensaoDecisao === 'string'
+        ? ocorrencia.suspensaoDecisao.trim().slice(0, 40)
+        : '';
+    const suspensaoBabas =
+      ocorrencia && typeof ocorrencia.suspensaoBabas === 'number'
+        ? ocorrencia.suspensaoBabas
+        : 0;
+    const decisaoComissao =
+      ocorrencia && typeof ocorrencia.decisaoComissao === 'string'
+        ? ocorrencia.decisaoComissao.trim().slice(0, 800)
+        : '';
+
+    const systemInstruction = `Você é o assessor jurídico-esportivo da Comissão Disciplinar do clube amador Baba da Chácara.
+Sua função é analisar o relato de uma ocorrência e consultar EXCLUSIVAMENTE o texto integral do Regulamento Anual vigente enviado pelo clube.
+
+REGRAS RÍGIDAS (OBRIGATÓRIAS):
+1. Consulte APENAS o regulamento anual fornecido abaixo.
+2. NUNCA invente artigos, itens, incisos, parágrafos ou penalidades que não existam literalmente no texto do regulamento enviado.
+3. NUNCA presuma culpa do jogador: trate a descrição como "relato registrado" e respeite integralmente o resultado disciplinar já escolhido pela Comissão (ex.: absolvido, responsável ou advertência) e suas decisões independentes sobre multa e suspensão.
+4. Identifique a conduta atribuída no relato e localize o artigo, item ou parágrafo aplicável no regulamento. Reproduza exatamente o identificador (ex.: "Item 3 do Regulamento Anual") e o trecho correspondente em "trechoRegra".
+5. Em "explicacaoAplicacao", explique de forma objetiva e formal (2 a 3 frases) por que a regra identificada se relaciona ao caso analisado — ou, caso o jogador tenha sido absolvido, como a regra foi examinada na análise.
+6. Se o regulamento anual vigente NÃO trouxer base específica suficiente para o caso, defina "baseEncontrada": false, "dispositivoRegulamentar": "Sem dispositivo específico no regulamento anual vigente", "trechoRegra": "", e "explicacaoAplicacao": "O regulamento anual vigente não apresenta fundamentação específica suficiente para este caso."
+7. Se o relato for ambíguo, incompleto ou houver margem de dúvida quanto à infração, defina "haDuvidaParaComissao": true e registre em "ressalvaComissao" uma observação neutra recomendando verificação/avaliação da Comissão. Caso contrário, defina "haDuvidaParaComissao": false e "ressalvaComissao": "".
+8. Responda em português do Brasil formal, claro e objetivo, no JSON solicitado.`;
+
+    const promptInput = `REGULAMENTO ANUAL VIGENTE (TEXTO INTEGRAL):
+"""
+${regulamentoRaw.slice(0, 60000)}
+"""
+
+DADOS DO PROCESSO DISCIPLINAR:
+- Atleta: ${atletaNome}
+- Data da ocorrência: ${dataIso}
+- Ambiente: ${origem}
+- Tipo classificado: ${tipoOcorrencia}
+- Relato da ocorrência: ${descricao.slice(0, 3000)}
+
+DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
+- Resultado disciplinar: ${resultadoDisciplinar || 'não informado'}
+- Decisão sobre multa: ${decisaoMulta || 'não informada'}${valorMulta > 0 ? ` (Valor: R$ ${valorMulta.toFixed(2)})` : ''}
+- Decisão sobre suspensão: ${suspensaoDecisao || 'não informada'}${suspensaoBabas > 0 ? ` (${suspensaoBabas} baba(s)/jogo(s))` : ''}
+- Parecer da Comissão: ${decisaoComissao || 'não informado'}`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction: systemInstruction,
+        input: promptInput,
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              baseEncontrada: { type: 'boolean' },
+              dispositivoRegulamentar: { type: 'string' },
+              trechoRegra: { type: 'string' },
+              explicacaoAplicacao: { type: 'string' },
+              haDuvidaParaComissao: { type: 'boolean' },
+              ressalvaComissao: { type: 'string' },
+            },
+            required: [
+              'baseEncontrada',
+              'dispositivoRegulamentar',
+              'trechoRegra',
+              'explicacaoAplicacao',
+              'haDuvidaParaComissao',
+              'ressalvaComissao',
+            ],
+          },
+        },
+      });
+
+      let rawText = typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+      if (!rawText && Array.isArray(interaction.steps)) {
+        for (const step of interaction.steps) {
+          if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+            for (const part of step.content) {
+              if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+                rawText = part.text.trim();
+                break;
+              }
+            }
+          }
+          if (rawText) break;
+        }
+      }
+
+      if (!rawText) {
+        res.status(502).json({
+          ok: false,
+          message: 'A análise do regulamento não retornou resposta válida. Tente novamente.',
+        });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const baseEncontrada = Boolean(parsed.baseEncontrada);
+      const dispositivoRegulamentar =
+        typeof parsed.dispositivoRegulamentar === 'string' && parsed.dispositivoRegulamentar.trim()
+          ? parsed.dispositivoRegulamentar.trim()
+          : baseEncontrada
+          ? 'Regulamento Anual vigente da Comissão Disciplinar'
+          : 'Sem dispositivo específico no regulamento anual vigente';
+      const trechoRegra =
+        typeof parsed.trechoRegra === 'string' ? parsed.trechoRegra.trim() : '';
+      const explicacaoAplicacao =
+        typeof parsed.explicacaoAplicacao === 'string' && parsed.explicacaoAplicacao.trim()
+          ? parsed.explicacaoAplicacao.trim()
+          : 'O regulamento anual vigente não apresenta fundamentação específica suficiente para este caso.';
+      const haDuvidaParaComissao = Boolean(parsed.haDuvidaParaComissao);
+      const ressalvaComissao =
+        typeof parsed.ressalvaComissao === 'string' ? parsed.ressalvaComissao.trim() : '';
+
+      res.json({
+        ok: true,
+        analise: {
+          baseEncontrada,
+          dispositivoRegulamentar,
+          trechoRegra,
+          explicacaoAplicacao,
+          haDuvidaParaComissao,
+          ressalvaComissao,
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao consultar o regulamento.';
+      res.status(500).json({
+        ok: false,
+        message: `Não foi possível consultar o regulamento automaticamente: ${msg}`,
+      });
+    }
+  });
+
   // ROTAS DO MURAL DO MEMORIAL (permite associados enviarem homenagens com moderação da Direção)
   const MEMORIAL_RELAY_FILE = path.join('/tmp', 'baba_chacara_memorial_relay.json');
   interface RelayMemorialItem {

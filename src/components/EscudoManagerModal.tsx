@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   Link2,
   Loader2,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { CampeaoHistorico, RecopaEdicao, TimeCampeonato } from '../types/club';
+import { formatTimeHHMM } from '../utils/rosterRepair';
 import {
   collectKnownHistoricalTeamNames,
   comprimirEscudoParaBase64,
@@ -39,7 +41,7 @@ interface EscudoManagerModalProps {
   focusTeamId?: string | null;
   onSaveAndPublish: (
     payload: EscudoSavePayload
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; updatedAt?: string; totalMs?: number; sizeKb?: number }>;
 }
 
 export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
@@ -61,14 +63,22 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
   const [newTeamName, setNewTeamName] = useState('');
   const [customAddedNames, setCustomAddedNames] = useState<string[]>([]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [savePhase, setSavePhase] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [feedback, setFeedback] = useState<{
-    type: 'ok' | 'err';
+    type: 'ok' | 'err' | 'saving';
     msg: string;
   } | null>(null);
+  const wasOpenRef = useRef(false);
+  const saveSeqRef = useRef(0);
+  const lastFailedPayloadRef = useRef<EscudoSavePayload | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setActiveTab(initialTab);
     const tInit: Record<string, string> = {};
     const uInit: Record<string, string> = {};
@@ -91,7 +101,9 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
     setBrokenKeys({});
     setCustomAddedNames([]);
     setNewTeamName('');
+    setSavePhase('idle');
     setFeedback(null);
+    lastFailedPayloadRef.current = null;
   }, [isOpen, initialTab, times, escudosEquipes]);
 
   const historicalTeams = useMemo(() => {
@@ -121,6 +133,63 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
 
   if (!isOpen) return null;
 
+  const buildSavePayload = (
+    nextTimesMap: Record<string, string>,
+    nextHistMap: Record<string, string>
+  ): EscudoSavePayload => {
+    const timesEscudos: Record<string, string | undefined> = {};
+    for (const t of times) {
+      timesEscudos[t.id] = sanitizeStoredEscudoUrl(nextTimesMap[t.id]);
+    }
+    const cleanHistoricos: Record<string, string> = {};
+    for (const [k, v] of Object.entries(nextHistMap)) {
+      const clean = sanitizeStoredEscudoUrl(v);
+      if (clean) cleanHistoricos[k] = clean;
+    }
+    return {
+      timesEscudos,
+      escudosEquipes: cleanHistoricos,
+    };
+  };
+
+  const publishPayloadInBackground = async (payload: EscudoSavePayload) => {
+    const seq = ++saveSeqRef.current;
+    lastFailedPayloadRef.current = payload;
+    setSavePhase('saving');
+    setFeedback({
+      type: 'saving',
+      msg: 'Salvando escudo…',
+    });
+
+    try {
+      const res = await onSaveAndPublish(payload);
+      if (seq !== saveSeqRef.current) return;
+      if (!res.ok) {
+        setSavePhase('error');
+        setFeedback({
+          type: 'err',
+          msg: res.error || 'Não foi possível salvar o escudo no Firestore.',
+        });
+      } else {
+        lastFailedPayloadRef.current = null;
+        setSavePhase('saved');
+        const hora = formatTimeHHMM(res.updatedAt || new Date().toISOString());
+        const extraKb = typeof res.sizeKb === 'number' ? ` · ${Math.round(res.sizeKb)} KB` : '';
+        setFeedback({
+          type: 'ok',
+          msg: `✔ Escudo salvo às ${hora}${extraKb}`,
+        });
+      }
+    } catch (err) {
+      if (seq !== saveSeqRef.current) return;
+      setSavePhase('error');
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Falha ao salvar o escudo.',
+      });
+    }
+  };
+
   const handleUploadTeam = async (
     kind: 'team' | 'hist',
     keyOrId: string,
@@ -129,22 +198,23 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
     if (!file) return;
     const lockId = `${kind}:${keyOrId}`;
     setBusyKey(lockId);
-    setFeedback(null);
     try {
       const dataUrl = await comprimirEscudoParaBase64(file);
       setBrokenKeys((prev) => ({ ...prev, [lockId]: false }));
+      let nextTimes = draftTimes;
+      let nextHist = draftHistoricos;
       if (kind === 'team') {
-        setDraftTimes((prev) => ({ ...prev, [keyOrId]: dataUrl }));
+        nextTimes = { ...draftTimes, [keyOrId]: dataUrl };
+        setDraftTimes(nextTimes);
       } else {
-        setDraftHistoricos((prev) => ({ ...prev, [keyOrId]: dataUrl }));
+        nextHist = { ...draftHistoricos, [keyOrId]: dataUrl };
+        setDraftHistoricos(nextHist);
       }
       setUrlInputs((prev) => ({ ...prev, [lockId]: '' }));
-      const kb = Math.max(1, Math.round(dataUrl.length / 1024));
-      setFeedback({
-        type: 'ok',
-        msg: `Escudo comprimido (${kb} KB) e pré-carregado. Clique em "Salvar e Publicar" para sincronizar.`,
-      });
+      // Exibe imediatamente e salva em segundo plano sem travar o modal
+      void publishPayloadInBackground(buildSavePayload(nextTimes, nextHist));
     } catch (err) {
+      setSavePhase('error');
       setFeedback({
         type: 'err',
         msg: err instanceof Error ? err.message : 'Falha ao processar imagem.',
@@ -169,34 +239,33 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
       return;
     }
     setBrokenKeys((prev) => ({ ...prev, [lockId]: false }));
+    let nextTimes = draftTimes;
+    let nextHist = draftHistoricos;
     if (kind === 'team') {
-      setDraftTimes((prev) => ({ ...prev, [keyOrId]: raw }));
+      nextTimes = { ...draftTimes, [keyOrId]: raw };
+      setDraftTimes(nextTimes);
     } else {
-      setDraftHistoricos((prev) => ({ ...prev, [keyOrId]: raw }));
+      nextHist = { ...draftHistoricos, [keyOrId]: raw };
+      setDraftHistoricos(nextHist);
     }
-    setFeedback({
-      type: 'ok',
-      msg: 'URL aplicada na prévia. Clique em "Salvar e Publicar" para confirmar.',
-    });
+    void publishPayloadInBackground(buildSavePayload(nextTimes, nextHist));
   };
 
   const handleResetDefault = (kind: 'team' | 'hist', keyOrId: string) => {
     const lockId = `${kind}:${keyOrId}`;
     setBrokenKeys((prev) => ({ ...prev, [lockId]: false }));
+    let nextTimes = draftTimes;
+    let nextHist = draftHistoricos;
     if (kind === 'team') {
-      setDraftTimes((prev) => ({ ...prev, [keyOrId]: '' }));
+      nextTimes = { ...draftTimes, [keyOrId]: '' };
+      setDraftTimes(nextTimes);
     } else {
-      setDraftHistoricos((prev) => {
-        const next = { ...prev };
-        delete next[keyOrId];
-        return next;
-      });
+      nextHist = { ...draftHistoricos };
+      delete nextHist[keyOrId];
+      setDraftHistoricos(nextHist);
     }
     setUrlInputs((prev) => ({ ...prev, [lockId]: '' }));
-    setFeedback({
-      type: 'ok',
-      msg: 'Restaurado para o emblema padrão oficial. Salve para aplicar a todos.',
-    });
+    void publishPayloadInBackground(buildSavePayload(nextTimes, nextHist));
   };
 
   const handleAddHistoricalTeam = () => {
@@ -207,51 +276,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
   };
 
   const handleSave = async () => {
-    setSaving(true);
-    setFeedback(null);
-    try {
-      const timesEscudos: Record<string, string | undefined> = {};
-      for (const t of times) {
-        const v = sanitizeStoredEscudoUrl(draftTimes[t.id]);
-        timesEscudos[t.id] = v;
-      }
-
-      const cleanHistoricos: Record<string, string> = {};
-      for (const [k, v] of Object.entries(draftHistoricos)) {
-        const clean = sanitizeStoredEscudoUrl(v);
-        if (clean) cleanHistoricos[k] = clean;
-      }
-
-      // Espelha também os times atuais pelo nome normalizado para garantir fallback em snapshots
-      for (const t of times) {
-        const v = timesEscudos[t.id];
-        const norm = normalizeTeamEscudoKey(t.nomeTime);
-        if (v && norm) {
-          cleanHistoricos[norm] = v;
-        } else if (!v && norm) {
-          delete cleanHistoricos[norm];
-        }
-      }
-
-      const res = await onSaveAndPublish({
-        timesEscudos,
-        escudosEquipes: cleanHistoricos,
-      });
-
-      if (!res.ok) {
-        setFeedback({
-          type: 'err',
-          msg: res.error || 'Não foi possível publicar os escudos no Firestore.',
-        });
-      } else {
-        setFeedback({
-          type: 'ok',
-          msg: 'Escudos salvos e sincronizados em tempo real com todos os perfis e telas!',
-        });
-      }
-    } finally {
-      setSaving(false);
-    }
+    await publishPayloadInBackground(buildSavePayload(draftTimes, draftHistoricos));
   };
 
   return (
@@ -316,21 +341,41 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
           </span>
         </div>
 
-        {/* Feedback */}
+        {/* Feedback / Status de salvamento em segundo plano */}
         {feedback && (
           <div
-            className={`mx-5 mt-3 px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
-              feedback.type === 'ok'
+            className={`mx-5 mt-3 px-3.5 py-2.5 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
+              feedback.type === 'saving'
+                ? 'bg-amber-400/15 border-amber-400/40 text-amber-200'
+                : feedback.type === 'ok'
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
                 : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
             }`}
           >
-            {feedback.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+            <div className="flex items-center gap-2 min-w-0">
+              {feedback.type === 'saving' ? (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin text-amber-300" />
+              ) : feedback.type === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              )}
+              <span>{feedback.msg}</span>
+            </div>
+            {feedback.type === 'err' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const payload =
+                    lastFailedPayloadRef.current || buildSavePayload(draftTimes, draftHistoricos);
+                  void publishPayloadInBackground(payload);
+                }}
+                className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Tentar de novo</span>
+              </button>
             )}
-            <span>{feedback.msg}</span>
           </div>
         )}
 
@@ -607,16 +652,15 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={saving}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs shadow-lg shadow-emerald-950/50 transition-all"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow-lg shadow-emerald-950/50 transition-all cursor-pointer"
             >
-              {saving ? (
+              {savePhase === 'saving' ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <Save className="w-4 h-4" />
               )}
-              <span>{saving ? 'Publicando...' : 'Salvar e Publicar no Firestore'}</span>
+              <span>{savePhase === 'saving' ? 'Salvando escudo…' : 'Salvar e Publicar no Firestore'}</span>
             </button>
           </div>
         </div>

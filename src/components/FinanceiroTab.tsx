@@ -54,6 +54,7 @@ import {
   getTodayIsoLocal,
   imprimirPrestacaoContasPDF,
   isFutureDateIso,
+  isMultaDisciplinarAtiva,
 } from '../utils/financeiroHelpers';
 
 type FinanceiroSubTab = 'resumo' | 'areceber' | 'entradas' | 'saidas' | 'extrato';
@@ -722,7 +723,7 @@ export function FinanceiroTab({
     const minhasMultasComissao = loggedAssociado
       ? disciplinaProcessos.filter((proc) => {
           if (proc.associadoId !== loggedAssociado.id) return false;
-          if (!proc.geraMulta || (proc.valorMulta || 0) <= 0 || proc.statusMulta === 'isento') {
+          if (!isMultaDisciplinarAtiva(proc)) {
             return false;
           }
           const linkedPagId = proc.pagamentoMultaId || `pag-multa-${proc.id}`;
@@ -1019,8 +1020,8 @@ export function FinanceiroTab({
           </div>
         </div>
 
-        {/* Sub-abas horizontais */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {/* Sub-abas responsivas sem barra de rolagem horizontal */}
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5">
           {subTabs.map((t) => {
             const active = effectiveSubTab === t.id;
             return (
@@ -1028,10 +1029,10 @@ export function FinanceiroTab({
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id)}
-                className={`min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold text-center border transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#A3E635] text-[#071716]'
-                    : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-[#112E2B]'
+                    ? 'bg-[#A3E635] text-[#071716] border-[#A3E635] shadow-sm'
+                    : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-emerald-900/60 hover:bg-slate-200 dark:hover:bg-[#112E2B] hover:text-slate-900 dark:hover:text-[#A3E635]'
                 }`}
               >
                 {t.label}

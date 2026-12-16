@@ -8,9 +8,17 @@ import {
   GolRegistro,
   Jogo,
   JogoEvento,
+  PlanilhaAnualAtletaRegistro,
   SumulaJogo,
 } from '../types/club';
-import { calcularEstatisticasJogadores } from './tournamentEngine';
+import {
+  buildAssociadoCandidateTokens,
+  buildFirstNameTokenCounts,
+  calcularEstatisticasJogadores,
+  getAssociadoApelidosList,
+  normalizePersonToken,
+  resolverAssociadoParaItemElenco,
+} from './tournamentEngine';
 
 export interface CapaEventoDetalhe {
   eventoId: string;
@@ -27,6 +35,9 @@ export interface RankingCapasItem {
   babas: number;
   quadrangulares: number;
   campeonatos: number;
+  planilhaCapas?: number;
+  golsSofridos?: number;
+  jogosPlanilha?: number;
   eventosDetalhe: CapaEventoDetalhe[];
 }
 
@@ -36,8 +47,182 @@ export interface ArtilhariaAnoItem {
   golsBabas: number;
   golsQuadrangulares: number;
   golsCampeonato: number;
+  golsPlanilha?: number;
+  golsSofridos?: number;
   eventosDisputados: number;
   mediaPorEvento: number;
+}
+
+export type AuditMatchStatus =
+  | 'vinculado_exato'
+  | 'vinculado_apelido'
+  | 'ambiguo'
+  | 'sem_vinculo';
+
+export interface NomeAuditResultado {
+  nomeOriginal: string;
+  nomeNormalizado: string;
+  status: AuditMatchStatus;
+  associado?: Associado;
+  motivo: string;
+  sugestoes: Associado[];
+}
+
+export function isAtletaGoleiro(
+  a?: Pick<Associado, 'ehGoleiro' | 'posicao'> | null
+): boolean {
+  if (!a) return false;
+  return Boolean(a.ehGoleiro || a.posicao === 'Goleiro');
+}
+
+export function atribuirApelidoSemDuplicar(
+  associado: Associado,
+  novoApelidoRaw: string
+): Pick<Associado, 'apelidos' | 'apelidosHistoricos'> {
+  const cleaned = (novoApelidoRaw || '').trim();
+  const existentes = getAssociadoApelidosList(associado);
+  if (!cleaned) {
+    return {
+      apelidos: existentes,
+      apelidosHistoricos: existentes,
+    };
+  }
+  const normNovo = normalizePersonToken(cleaned);
+  const normNome = normalizePersonToken(associado.nome);
+  const normApelidoMain = normalizePersonToken(associado.apelido || '');
+  const jaExiste =
+    normNovo === normNome ||
+    normNovo === normApelidoMain ||
+    existentes.some((al) => normalizePersonToken(al) === normNovo);
+
+  const listaFinal = jaExiste ? existentes : [...existentes, cleaned];
+  return {
+    apelidos: listaFinal,
+    apelidosHistoricos: listaFinal,
+  };
+}
+
+export function auditarNomeExtraidoContraAssociados(params: {
+  rawNome: string;
+  associados: Associado[];
+  explicitAssociadoId?: string;
+  preferGoleiro?: boolean;
+  firstTokenCounts?: Map<string, number>;
+}): NomeAuditResultado {
+  const {
+    rawNome,
+    associados,
+    explicitAssociadoId,
+    preferGoleiro,
+    firstTokenCounts: providedCounts,
+  } = params;
+  const cleaned = (rawNome || '').trim();
+  const norm = normalizePersonToken(cleaned);
+  const counts = providedCounts || buildFirstNameTokenCounts(associados);
+
+  if (!norm) {
+    return {
+      nomeOriginal: rawNome,
+      nomeNormalizado: '',
+      status: 'sem_vinculo',
+      motivo: 'Nome vazio',
+      sugestoes: [],
+    };
+  }
+
+  // 1) Usa exatamente o mesmo resolvedor oficial da Auditoria de Títulos (rankingTitulos.ts / tournamentEngine.ts)
+  const resolved = resolverAssociadoParaItemElenco(
+    {
+      id: 'audit-img',
+      nome: cleaned,
+      associadoId: explicitAssociadoId,
+    },
+    associados,
+    counts
+  );
+
+  if (resolved.status === 'vinculado' && resolved.associado) {
+    const a = resolved.associado;
+    const normNome = normalizePersonToken(a.nome);
+    const normApelido = normalizePersonToken(a.apelido || '');
+    const isExactPrimary = norm === normNome || (normApelido.length >= 3 && norm === normApelido);
+    return {
+      nomeOriginal: rawNome,
+      nomeNormalizado: norm,
+      status: isExactPrimary && !explicitAssociadoId ? 'vinculado_exato' : 'vinculado_apelido',
+      associado: a,
+      motivo:
+        resolved.matchSource === 'id'
+          ? 'Vinculado ao perfil selecionado'
+          : isExactPrimary
+          ? 'Correspondência exata (Auditoria de Títulos)'
+          : 'Reconhecido por apelido/variação (Auditoria de Títulos)',
+      sugestoes: [],
+    };
+  }
+
+  // 2) Detecta ambiguidade ou gera sugestões ordenadas por afinidade (considerando posição e apelidos)
+  const rawTokens = norm.split(' ').filter((t) => t.length >= 2);
+  const candidateScores: Array<{ a: Associado; score: number }> = [];
+
+  for (const a of associados) {
+    const tokens = buildAssociadoCandidateTokens(a, counts);
+    const aNormNome = normalizePersonToken(a.nome);
+    const aNormAp = normalizePersonToken(a.apelido || '');
+    const aliasesNorm = getAssociadoApelidosList(a).map((al) => normalizePersonToken(al));
+    let score = 0;
+
+    if (tokens.has(norm)) score += 100;
+    else if (aliasesNorm.some((al) => al === norm)) score += 95;
+    else {
+      const wordsInA = new Set(
+        [aNormNome, aNormAp, ...aliasesNorm]
+          .join(' ')
+          .split(' ')
+          .filter((t) => t.length >= 2)
+      );
+      let hits = 0;
+      for (const rt of rawTokens) {
+        if (wordsInA.has(rt)) hits += 1;
+        else {
+          for (const wa of wordsInA) {
+            if (wa.startsWith(rt) || rt.startsWith(wa)) {
+              hits += 0.6;
+              break;
+            }
+          }
+        }
+      }
+      if (hits > 0) score += Math.round((hits / Math.max(1, rawTokens.length)) * 70);
+    }
+
+    if (score > 0 && typeof preferGoleiro === 'boolean') {
+      if (isAtletaGoleiro(a) === preferGoleiro) score += 12;
+    }
+    if (score > 0) candidateScores.push({ a, score });
+  }
+
+  candidateScores.sort(
+    (x, y) =>
+      y.score - x.score ||
+      (x.a.apelido || x.a.nome).localeCompare(y.a.apelido || y.a.nome, 'pt-BR')
+  );
+
+  const sugestoes = candidateScores.slice(0, 6).map((c) => c.a);
+  const firstTok = rawTokens[0] || '';
+  const isAmbiguo =
+    (firstTok.length >= 3 && (counts.get(firstTok) || 0) > 1) ||
+    candidateScores.filter((c) => c.score >= 70).length > 1;
+
+  return {
+    nomeOriginal: rawNome,
+    nomeNormalizado: norm,
+    status: isAmbiguo ? 'ambiguo' : 'sem_vinculo',
+    motivo: isAmbiguo
+      ? 'Mais de um atleta compatível — confirme ou atribua o apelido'
+      : 'Sem vínculo encontrado na Auditoria de Títulos — atribua a um perfil existente',
+    sugestoes,
+  };
 }
 
 export function normalizeNameKey(raw: string): string {
@@ -78,18 +263,33 @@ export function calcularRankingCapasDoAno(params: {
   capasConfig: CapasConfig;
   ano: number;
   apenasGoleiros?: boolean;
+  apenasLinha?: boolean;
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
 }): RankingCapasItem[] {
-  const { associados, eventosPontuacao, capasConfig, ano, apenasGoleiros = false } = params;
+  const {
+    associados,
+    eventosPontuacao,
+    capasConfig,
+    ano,
+    apenasGoleiros = false,
+    apenasLinha = false,
+    planilhaRegistros = [],
+  } = params;
   const map = new Map<string, RankingCapasItem>();
 
   for (const a of associados) {
-    if (apenasGoleiros && !(a.ehGoleiro || a.posicao === 'Goleiro')) continue;
+    const gk = isAtletaGoleiro(a);
+    if (apenasGoleiros && !gk) continue;
+    if (apenasLinha && gk) continue;
     map.set(a.id, {
       associado: a,
       totalCapas: 0,
       babas: 0,
       quadrangulares: 0,
       campeonatos: 0,
+      planilhaCapas: 0,
+      golsSofridos: 0,
+      jogosPlanilha: 0,
       eventosDetalhe: [],
     });
   }
@@ -156,6 +356,48 @@ export function calcularRankingCapasDoAno(params: {
     }
   }
 
+  // Soma registros importados/editados via Planilha Anual (respeitando separação Linha × Goleiros)
+  const firstCounts = buildFirstNameTokenCounts(associados);
+  for (const reg of planilhaRegistros) {
+    if (Number(reg.ano) !== ano) continue;
+    if (apenasGoleiros && !reg.ehGoleiro) continue;
+    if (apenasLinha && reg.ehGoleiro) continue;
+
+    const resolved = resolverAssociadoParaItemElenco(
+      {
+        id: reg.id,
+        nome: reg.nomeExtraido,
+        associadoId: reg.associadoId,
+      },
+      associados,
+      firstCounts
+    );
+    const pid = resolved.associado?.id || reg.associadoId;
+    if (!pid) continue;
+    const item = map.get(pid);
+    if (!item) continue;
+
+    const capasVal = Math.max(0, Number(reg.capas) || 0);
+    const gsVal = Math.max(0, Math.trunc(Number(reg.golsSofridos) || 0));
+    const jogosVal = Math.max(0, Math.trunc(Number(reg.jogos) || 0));
+
+    item.planilhaCapas = (item.planilhaCapas || 0) + capasVal;
+    item.golsSofridos = (item.golsSofridos || 0) + gsVal;
+    item.jogosPlanilha = (item.jogosPlanilha || 0) + jogosVal;
+    item.totalCapas += capasVal;
+
+    if (capasVal > 0) {
+      item.eventosDetalhe.push({
+        eventoId: `planilha-${reg.id}`,
+        titulo: reg.observacao?.trim() || `Planilha Anual ${ano}${reg.ehGoleiro ? ' (Goleiros)' : ''}`,
+        data: `${ano}-12-31`,
+        tipo: 'baba',
+        papel: 'campeao',
+        pontos: capasVal,
+      });
+    }
+  }
+
   return Array.from(map.values()).sort((a, b) => {
     if (b.totalCapas !== a.totalCapas) return b.totalCapas - a.totalCapas;
     if (b.campeonatos !== a.campeonatos) return b.campeonatos - a.campeonatos;
@@ -165,6 +407,30 @@ export function calcularRankingCapasDoAno(params: {
       'pt-BR'
     );
   });
+}
+
+export function calcularRankingCapasSeparado(params: {
+  associados: Associado[];
+  eventosPontuacao: EventoPontuacao[];
+  capasConfig: CapasConfig;
+  ano: number;
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
+}): {
+  jogadoresLinha: RankingCapasItem[];
+  goleiros: RankingCapasItem[];
+} {
+  return {
+    jogadoresLinha: calcularRankingCapasDoAno({
+      ...params,
+      apenasLinha: true,
+      apenasGoleiros: false,
+    }),
+    goleiros: calcularRankingCapasDoAno({
+      ...params,
+      apenasLinha: false,
+      apenasGoleiros: true,
+    }),
+  };
 }
 
 export interface AvulsoResumoItem {
@@ -247,6 +513,9 @@ export function calcularArtilhariaDoAno(params: {
   golsLegacy?: GolRegistro[];
   ano: number;
   filtroCompeticao?: 'todas' | 'baba' | 'quadrangular' | 'campeonato';
+  apenasGoleiros?: boolean;
+  apenasLinha?: boolean;
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
 }): ArtilhariaAnoItem[] {
   const {
     associados,
@@ -258,6 +527,9 @@ export function calcularArtilhariaDoAno(params: {
     golsLegacy = [],
     ano,
     filtroCompeticao = 'todas',
+    apenasGoleiros = false,
+    apenasLinha = false,
+    planilhaRegistros = [],
   } = params;
 
   const map = new Map<
@@ -267,17 +539,26 @@ export function calcularArtilhariaDoAno(params: {
       golsBabas: number;
       golsQuadrangulares: number;
       golsCampeonato: number;
+      golsPlanilha: number;
+      golsSofridos: number;
+      jogosPlanilha: number;
       eventosBabaQuad: Set<string>;
       jogosCampeonato: number;
     }
   >();
 
   for (const a of associados) {
+    const gk = isAtletaGoleiro(a);
+    if (apenasGoleiros && !gk) continue;
+    if (apenasLinha && gk) continue;
     map.set(a.id, {
       associado: a,
       golsBabas: 0,
       golsQuadrangulares: 0,
       golsCampeonato: 0,
+      golsPlanilha: 0,
+      golsSofridos: 0,
+      jogosPlanilha: 0,
       eventosBabaQuad: new Set(),
       jogosCampeonato: 0,
     });
@@ -329,6 +610,41 @@ export function calcularArtilhariaDoAno(params: {
     }
   }
 
+  // 3) Gols e jogos importados via Planilha Anual (respeitando separação Linha × Goleiros)
+  if (filtroCompeticao === 'todas' || filtroCompeticao === 'baba') {
+    const firstCounts = buildFirstNameTokenCounts(associados);
+    for (const reg of planilhaRegistros) {
+      if (Number(reg.ano) !== ano) continue;
+      if (apenasGoleiros && !reg.ehGoleiro) continue;
+      if (apenasLinha && reg.ehGoleiro) continue;
+
+      const resolved = resolverAssociadoParaItemElenco(
+        {
+          id: reg.id,
+          nome: reg.nomeExtraido,
+          associadoId: reg.associadoId,
+        },
+        associados,
+        firstCounts
+      );
+      const pid = resolved.associado?.id || reg.associadoId;
+      if (!pid) continue;
+      const rec = map.get(pid);
+      if (!rec) continue;
+
+      const gVal = Math.max(0, Math.trunc(Number(reg.gols) || 0));
+      const jVal = Math.max(0, Math.trunc(Number(reg.jogos) || 0));
+      const gsVal = Math.max(0, Math.trunc(Number(reg.golsSofridos) || 0));
+
+      rec.golsPlanilha += gVal;
+      rec.jogosPlanilha += jVal;
+      rec.golsSofridos += gsVal;
+      if (filtroCompeticao === 'baba') {
+        rec.golsBabas += gVal;
+      }
+    }
+  }
+
   return Array.from(map.values())
     .map((rec): ArtilhariaAnoItem => {
       const totalGols =
@@ -338,14 +654,16 @@ export function calcularArtilhariaDoAno(params: {
           ? rec.golsQuadrangulares
           : filtroCompeticao === 'campeonato'
           ? rec.golsCampeonato
-          : rec.golsBabas + rec.golsQuadrangulares + rec.golsCampeonato;
+          : rec.golsBabas + rec.golsQuadrangulares + rec.golsCampeonato + rec.golsPlanilha;
 
       const eventosDisputados =
-        filtroCompeticao === 'baba' || filtroCompeticao === 'quadrangular'
+        filtroCompeticao === 'baba'
+          ? rec.eventosBabaQuad.size + rec.jogosPlanilha
+          : filtroCompeticao === 'quadrangular'
           ? rec.eventosBabaQuad.size
           : filtroCompeticao === 'campeonato'
           ? rec.jogosCampeonato
-          : rec.eventosBabaQuad.size + rec.jogosCampeonato;
+          : rec.eventosBabaQuad.size + rec.jogosCampeonato + rec.jogosPlanilha;
 
       const mediaPorEvento =
         eventosDisputados > 0
@@ -358,6 +676,8 @@ export function calcularArtilhariaDoAno(params: {
         golsBabas: rec.golsBabas,
         golsQuadrangulares: rec.golsQuadrangulares,
         golsCampeonato: rec.golsCampeonato,
+        golsPlanilha: rec.golsPlanilha,
+        golsSofridos: rec.golsSofridos,
         eventosDisputados,
         mediaPorEvento,
       };
@@ -371,6 +691,35 @@ export function calcularArtilhariaDoAno(params: {
         'pt-BR'
       );
     });
+}
+
+export function calcularArtilhariaSeparada(params: {
+  associados: Associado[];
+  eventosPontuacao: EventoPontuacao[];
+  campeonatoAtual: Campeonato;
+  jogos: Jogo[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  golsLegacy?: GolRegistro[];
+  ano: number;
+  filtroCompeticao?: 'todas' | 'baba' | 'quadrangular' | 'campeonato';
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
+}): {
+  jogadoresLinha: ArtilhariaAnoItem[];
+  goleiros: ArtilhariaAnoItem[];
+} {
+  return {
+    jogadoresLinha: calcularArtilhariaDoAno({
+      ...params,
+      apenasLinha: true,
+      apenasGoleiros: false,
+    }),
+    goleiros: calcularArtilhariaDoAno({
+      ...params,
+      apenasLinha: false,
+      apenasGoleiros: true,
+    }),
+  };
 }
 
 function shuffleArray<T>(arr: T[]): T[] {

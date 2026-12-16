@@ -1,5 +1,6 @@
 import {
   Associado,
+  CampeaoElencoItem,
   CampeaoHistorico,
   Campeonato,
   ClassificacaoImportadaItem,
@@ -11,6 +12,7 @@ import {
   Jogo,
   JogoEvento,
   LinhaEscalacaoItem,
+  RecopaEdicao,
   ResultadoCurto,
   RevelacaoRodada,
   StatusClassificacao,
@@ -1853,6 +1855,7 @@ export async function gerarImagemSumulaPNG(params: {
 
 export interface TituloAtletaResumo {
   campeaoId: string;
+  tipo?: 'campeonato' | 'recopa';
   rotuloEdicao: string;
   temaCampeonato: string;
   nomeTimeCampeao: string;
@@ -1866,11 +1869,12 @@ export interface TituloAtletaResumo {
 
 export interface HistoricoAtletaResumo {
   totalTitulos: number;
+  totalRecopas: number;
   titulos: TituloAtletaResumo[];
   edicoesDisputadas: string[];
 }
 
-function normalizePersonToken(txt: string): string {
+export function normalizePersonToken(txt: string): string {
   return txt
     .toLowerCase()
     .normalize('NFD')
@@ -1890,6 +1894,166 @@ const KNOWN_HISTORICAL_ALIASES: Record<string, string[]> = {
   'assoc-of-22': ['mbappe'],
 };
 
+function isVencedorPlaceholder(raw?: string | null): boolean {
+  const low = (raw || '').trim().toLowerCase();
+  if (!low) return true;
+  return (
+    low.startsWith('a definir') ||
+    low.startsWith('a preencher') ||
+    low.startsWith('em disputa') ||
+    low.startsWith('vago')
+  );
+}
+
+function normalizeTeamTokenLocal(raw?: string | null): string {
+  return (raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildFirstNameTokenCounts(associados: Associado[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const a of associados) {
+    const tokens = new Set<string>();
+    const firstNome = normalizePersonToken(a.nome).split(' ')[0] || '';
+    const firstApelido = normalizePersonToken(a.apelido || '').split(' ')[0] || '';
+    if (firstNome.length >= 3) tokens.add(firstNome);
+    if (firstApelido.length >= 3) tokens.add(firstApelido);
+    for (const tok of tokens) {
+      counts.set(tok, (counts.get(tok) || 0) + 1);
+    }
+  }
+  return counts;
+}
+
+export function getAssociadoApelidosList(
+  associado?: Pick<Associado, 'apelidos' | 'apelidosHistoricos'> | null
+): string[] {
+  if (!associado) return [];
+  const raw = [...(associado.apelidos || []), ...(associado.apelidosHistoricos || [])];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const trimmed = String(item || '').trim();
+    if (!trimmed) continue;
+    const norm = normalizePersonToken(trimmed);
+    const dedupKey = norm || trimmed.toLowerCase();
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function buildAssociadoCandidateTokens(
+  associado: Associado,
+  firstTokenCounts?: Map<string, number>
+): Set<string> {
+  const normNome = normalizePersonToken(associado.nome);
+  const normApelido = normalizePersonToken(associado.apelido || '');
+  const extraAliases = (KNOWN_HISTORICAL_ALIASES[associado.id] || []).map((al) =>
+    normalizePersonToken(al)
+  );
+  const customAliases = getAssociadoApelidosList(associado).map((al) =>
+    normalizePersonToken(al)
+  );
+
+  const tokens = new Set(
+    [normNome, normApelido, ...extraAliases, ...customAliases].filter((t) => t.length >= 3)
+  );
+
+  // Primeiro nome completo do apelido (e do nome) só casa isoladamente se não houver ambiguidade entre associados
+  const firstApelido = normApelido.split(' ')[0] || '';
+  const firstNome = normNome.split(' ')[0] || '';
+  if (firstApelido.length >= 3) {
+    const count = firstTokenCounts ? firstTokenCounts.get(firstApelido) ?? 0 : 1;
+    if (count === 1) tokens.add(firstApelido);
+  }
+  if (firstNome.length >= 3) {
+    const count = firstTokenCounts ? firstTokenCounts.get(firstNome) ?? 0 : 1;
+    if (count === 1) tokens.add(firstNome);
+  }
+
+  return tokens;
+}
+
+export function resolverAssociadoParaItemElenco(
+  item: CampeaoElencoItem,
+  associados: Associado[],
+  firstTokenCounts?: Map<string, number>
+): {
+  status: 'vaga' | 'vinculado' | 'sem_vinculo';
+  associado?: Associado;
+  matchSource?: 'id' | 'nome';
+} {
+  const normItem = normalizePersonToken(item.nome || '');
+  if (
+    item.vagaPreencher ||
+    !normItem ||
+    normItem.startsWith('a preencher') ||
+    normItem.startsWith('a definir') ||
+    normItem.startsWith('vago')
+  ) {
+    return { status: 'vaga' };
+  }
+
+  if (item.associadoId) {
+    const direct = associados.find((a) => a.id === item.associadoId);
+    if (direct) {
+      return { status: 'vinculado', associado: direct, matchSource: 'id' };
+    }
+    return { status: 'sem_vinculo' };
+  }
+
+  const counts = firstTokenCounts || buildFirstNameTokenCounts(associados);
+  const matches: Associado[] = [];
+  for (const a of associados) {
+    const cand = buildAssociadoCandidateTokens(a, counts);
+    if (cand.has(normItem)) {
+      matches.push(a);
+    }
+  }
+
+  if (matches.length === 1) {
+    return { status: 'vinculado', associado: matches[0], matchSource: 'nome' };
+  }
+  return { status: 'sem_vinculo' };
+}
+
+export function getRecopaEdicaoVencedora(
+  recopa: RecopaEdicao,
+  campeoesHistoricos: CampeaoHistorico[]
+): CampeaoHistorico | undefined {
+  if (recopa.edicaoVencedoraId) {
+    const byId = campeoesHistoricos.find((c) => c.id === recopa.edicaoVencedoraId);
+    if (byId) return byId;
+  }
+
+  const normVencedor = normalizeTeamTokenLocal(recopa.vencedorRecopa);
+  if (!normVencedor) return undefined;
+
+  const candidatosSemestre = [recopa.edicaoCampeao1Id, recopa.edicaoCampeao2Id]
+    .filter((id): id is string => Boolean(id))
+    .map((id) => campeoesHistoricos.find((c) => c.id === id))
+    .filter((c): c is CampeaoHistorico => Boolean(c));
+
+  const matchCand = candidatosSemestre.find(
+    (c) => normalizeTeamTokenLocal(c.nomeTimeCampeao) === normVencedor
+  );
+  if (matchCand) return matchCand;
+
+  return campeoesHistoricos.find(
+    (c) =>
+      c.ano === recopa.ano &&
+      normalizeTeamTokenLocal(c.nomeTimeCampeao) === normVencedor
+  );
+}
+
 export function calcularTitulosEParticipacoesJogador(
   associado: Associado,
   campeoesHistoricos: CampeaoHistorico[],
@@ -1897,14 +2061,21 @@ export function calcularTitulosEParticipacoesJogador(
     rotuloEdicao: string;
     tema: string;
     participou?: boolean;
-  }
+  },
+  recopas: RecopaEdicao[] = [],
+  todosAssociados: Associado[] = []
 ): HistoricoAtletaResumo {
-  const normNome = normalizePersonToken(associado.nome);
-  const normApelido = normalizePersonToken(associado.apelido || '');
-  const extraAliases = KNOWN_HISTORICAL_ALIASES[associado.id] || [];
-  const candidateTokens = new Set(
-    [normNome, normApelido, ...extraAliases].filter((t) => t.length >= 3)
-  );
+  const firstTokenCounts =
+    todosAssociados.length > 0 ? buildFirstNameTokenCounts(todosAssociados) : undefined;
+  const candidateTokens = buildAssociadoCandidateTokens(associado, firstTokenCounts);
+
+  const matchElencoItem = (item: CampeaoElencoItem): boolean => {
+    if (item.vagaPreencher) return false;
+    if (item.associadoId) return item.associadoId === associado.id;
+    const tok = normalizePersonToken(item.nome);
+    if (!tok || tok.includes('preencher') || tok.includes('vago')) return false;
+    return candidateTokens.has(tok);
+  };
 
   const titulos: TituloAtletaResumo[] = [];
   const edicoesSet = new Set<string>();
@@ -1914,15 +2085,13 @@ export function calcularTitulosEParticipacoesJogador(
   }
 
   for (const camp of campeoesHistoricos) {
-    let matchedElenco = camp.elencoDetalhado?.find(
-      (item) =>
-        !item.vagaPreencher &&
-        (item.associadoId === associado.id ||
-          candidateTokens.has(normalizePersonToken(item.nome)))
-    );
+    const matchedElenco = camp.elencoDetalhado?.find(matchElencoItem);
 
     let matchedLegacyName = false;
-    if (!matchedElenco && Array.isArray(camp.jogadoresCampeoes)) {
+    if (
+      (!camp.elencoDetalhado || camp.elencoDetalhado.length === 0) &&
+      Array.isArray(camp.jogadoresCampeoes)
+    ) {
       matchedLegacyName = camp.jogadoresCampeoes.some((raw) => {
         const tok = normalizePersonToken(raw);
         return Boolean(tok) && !tok.includes('preencher') && candidateTokens.has(tok);
@@ -1936,28 +2105,78 @@ export function calcularTitulosEParticipacoesJogador(
           : camp.rotuloEdicao;
       edicoesSet.add(labelEd);
 
-      if (
-        camp.nomeTimeCampeao &&
-        camp.nomeTimeCampeao !== 'A preencher'
-      ) {
+      const isEmDisputa = (camp.nomeTimeCampeao || '')
+        .trim()
+        .toLowerCase()
+        .startsWith('em disputa');
+      if (!isEmDisputa) {
         titulos.push({
           campeaoId: camp.id,
+          tipo: 'campeonato',
           rotuloEdicao: camp.rotuloEdicao,
           temaCampeonato: camp.temaCampeonato,
-          nomeTimeCampeao: camp.nomeTimeCampeao,
+          nomeTimeCampeao: camp.nomeTimeCampeao || 'A definir',
           nomeCopa: camp.nomeCopa,
           ano: camp.ano,
           semestre: camp.semestre,
           ehGoleiro: matchedElenco?.ehGoleiro,
           ehCapitao: matchedElenco?.ehCapitao,
-          confirmar: camp.confirmar || matchedElenco?.confirmar,
+          confirmar:
+            camp.confirmar ||
+            matchedElenco?.confirmar ||
+            isVencedorPlaceholder(camp.nomeTimeCampeao) ||
+            undefined,
         });
       }
     }
   }
 
+  // Recopas com vencedor definido
+  for (const recopa of recopas) {
+    if (isVencedorPlaceholder(recopa.vencedorRecopa)) continue;
+
+    let matchedRecopaElenco: CampeaoElencoItem | undefined;
+    let matchedLegacyRecopa = false;
+
+    if (recopa.elencoDetalhado && recopa.elencoDetalhado.length > 0) {
+      matchedRecopaElenco = recopa.elencoDetalhado.find(matchElencoItem);
+    } else {
+      const edicaoVencedora = getRecopaEdicaoVencedora(recopa, campeoesHistoricos);
+      if (edicaoVencedora) {
+        if (edicaoVencedora.elencoDetalhado && edicaoVencedora.elencoDetalhado.length > 0) {
+          matchedRecopaElenco = edicaoVencedora.elencoDetalhado.find(matchElencoItem);
+        } else if (Array.isArray(edicaoVencedora.jogadoresCampeoes)) {
+          matchedLegacyRecopa = edicaoVencedora.jogadoresCampeoes.some((raw) => {
+            const tok = normalizePersonToken(raw);
+            return Boolean(tok) && !tok.includes('preencher') && candidateTokens.has(tok);
+          });
+        }
+      }
+    }
+
+    if (matchedRecopaElenco || matchedLegacyRecopa) {
+      const rotuloRecopa = `RECOPA ${recopa.ano}`;
+      edicoesSet.add(rotuloRecopa);
+      titulos.push({
+        campeaoId: recopa.id,
+        tipo: 'recopa',
+        rotuloEdicao: rotuloRecopa,
+        temaCampeonato: recopa.titulo || rotuloRecopa,
+        nomeTimeCampeao: recopa.vencedorRecopa,
+        ano: recopa.ano,
+        semestre: null,
+        ehGoleiro: matchedRecopaElenco?.ehGoleiro,
+        ehCapitao: matchedRecopaElenco?.ehCapitao,
+        confirmar: matchedRecopaElenco?.confirmar,
+      });
+    }
+  }
+
+  const totalRecopas = titulos.filter((t) => t.tipo === 'recopa').length;
+
   return {
     totalTitulos: titulos.length,
+    totalRecopas,
     titulos,
     edicoesDisputadas: Array.from(edicoesSet),
   };

@@ -2124,8 +2124,8 @@ export function ImportarCopaFacilModal({
                 </div>
               </div>
 
-              {/* Abas das categorias */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {/* Abas das categorias sem rolagem horizontal */}
+              <div className="flex flex-wrap items-center gap-1.5">
                 {categoryTabs.map((tab) => {
                   const active = activeCategory === tab.id;
                   return (
@@ -2133,10 +2133,10 @@ export function ImportarCopaFacilModal({
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveCategory(tab.id)}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                         active
                           ? 'bg-[#A3E635] text-[#071716]'
-                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-300'
+                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-300 hover:dark:bg-[#112E2B]'
                       }`}
                     >
                       <span>{tab.label}</span>

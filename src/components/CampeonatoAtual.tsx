@@ -38,6 +38,7 @@ import {
   CampeaoHistorico,
   Campeonato,
   CampeonatoSubTab,
+  CapasConfig,
   ClassificacaoImportadaItem,
   ClassificacaoLinha,
   ClubStoreState,
@@ -53,6 +54,8 @@ import {
   Jogo,
   JogoEvento,
   NivelAcesso,
+  PlanilhaAnualAtletaRegistro,
+  ProcessoDisciplinarAnual,
   RecopaEdicao,
   RevelacaoRodada,
   SumulaJogo,
@@ -63,6 +66,7 @@ import {
   VotoCraque,
   VotoEleicaoCapitao,
 } from '../types/club';
+import { formatDataBR } from '../utils/financeiroHelpers';
 import { calcularAproveitamentoPct, formatarAproveitamento } from '../utils/simuladorEngine';
 import {
   calcularAlertaFinalDia15Min,
@@ -129,6 +133,11 @@ import { SimuladorCampeonato } from './SimuladorCampeonato';
 import { TeamEscudo } from './TeamEscudo';
 import { VotacaoCapitaesTab, VotosSelecaoSyncStatus } from './VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
+import {
+  ComissaoDecisaoModal,
+  ComissaoStatusBadge,
+  getComissaoDecisaoSummary,
+} from './ComissaoDecisaoModal';
 
 interface CampeonatoAtualProps {
   subTab: CampeonatoSubTab;
@@ -173,6 +182,8 @@ interface CampeonatoAtualProps {
   campeoesHistoricos?: CampeaoHistorico[];
   eventosPontuacao?: EventoPontuacao[];
   calendarioPresencas?: CalendarioPresencaRegistro[];
+  capasConfig?: CapasConfig;
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
   ausenciasDia?: Record<string, string[]>;
   onToggleAusenciaDia?: (diaChave: string, associadoId: string, ausente: boolean) => void;
   explicacoesDesempate: string[];
@@ -251,6 +262,8 @@ interface CampeonatoAtualProps {
     initialTab?: 'atuais' | 'historicos';
     focusTeamId?: string | null;
   }) => void;
+  disciplinaProcessos?: ProcessoDisciplinarAnual[];
+  onUpdateProcesso?: (id: string, patch: Partial<ProcessoDisciplinarAnual>) => void;
 }
 
 const SUB_TABS: Array<{ id: CampeonatoSubTab; label: string }> = [
@@ -307,6 +320,8 @@ export function CampeonatoAtual({
   campeoesHistoricos = [],
   eventosPontuacao = [],
   calendarioPresencas = [],
+  capasConfig,
+  planilhaRegistros = [],
   ausenciasDia = {},
   onToggleAusenciaDia,
   explicacoesDesempate,
@@ -362,6 +377,8 @@ export function CampeonatoAtual({
   onUpdateRecopa,
   onOpenImportarCopaFacilHistorico,
   onOpenEscudoManager,
+  disciplinaProcessos = [],
+  onUpdateProcesso,
 }: CampeonatoAtualProps) {
   const diasDeVotacao = useMemo(() => getDiasDeVotacao(jogos), [jogos]);
 
@@ -418,6 +435,7 @@ export function CampeonatoAtual({
   const [refreshStatusMsg, setRefreshStatusMsg] = useState<string | null>(null);
   const [modoTabela, setModoTabela] = useState<'oficial' | 'simulador'>('oficial');
   const [telaoOpen, setTelaoOpen] = useState(false);
+  const [comissaoModalProcId, setComissaoModalProcId] = useState<string | null>(null);
   const [shareClassMsg, setShareClassMsg] = useState<string | null>(null);
   const [editingRegCamp, setEditingRegCamp] = useState(false);
   const [regCampDraft, setRegCampDraft] = useState(regulamentoCampeonato);
@@ -2965,8 +2983,11 @@ export function CampeonatoAtual({
           revelacoesRodada={revelacoesRodada}
           melhoresPorJogador={melhoresPorJogador}
           campeoesHistoricos={campeoesHistoricos}
+          recopas={recopas}
           eventosPontuacao={eventosPontuacao}
           calendarioPresencas={calendarioPresencas}
+          capasConfig={capasConfig}
+          planilhaRegistros={planilhaRegistros}
           disciplinaConfig={disciplinaConfig}
           campeonato={campeonato}
           onSelectAssociado={onSelectAssociado}
@@ -3105,6 +3126,83 @@ export function CampeonatoAtual({
               )}
             </div>
           </div>
+
+          {/* Ocorrências & Decisões da Comissão no Campeonato */}
+          {(() => {
+            const processosCamp = disciplinaProcessos
+              .filter((p) => p.origem === 'campeonato')
+              .slice()
+              .sort((a, b) => (b.dataIso || '').localeCompare(a.dataIso || ''));
+            if (processosCamp.length === 0) return null;
+            return (
+              <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-500" />
+                    <span>Ocorrências &amp; Decisões da Comissão ({processosCamp.length})</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {nivelAcesso === 'direcao'
+                      ? 'Clique no status (ex.: Na comissão) para registrar ou editar a decisão'
+                      : 'Clique no status para consultar os detalhes da Comissão'}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {processosCamp.map((proc) => {
+                    const assoc = associados.find((a) => a.id === proc.associadoId);
+                    const summary = getComissaoDecisaoSummary(proc);
+                    return (
+                      <div
+                        key={proc.id}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-[#071716]/75 border border-slate-200 dark:border-emerald-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <ComissaoStatusBadge
+                              status={proc.status}
+                              canDecide={nivelAcesso === 'direcao'}
+                              onClick={() => setComissaoModalProcId(proc.id)}
+                            />
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {formatDataBR(proc.dataIso)}
+                            </span>
+                            {assoc ? (
+                              <button
+                                type="button"
+                                onClick={() => onSelectAssociado(assoc)}
+                                className="text-xs font-bold text-slate-900 dark:text-white hover:underline cursor-pointer"
+                              >
+                                {assoc.nome}
+                              </button>
+                            ) : (
+                              <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                Atleta ({proc.associadoId})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300">
+                            {proc.descricao}
+                          </p>
+                          <p
+                            className={`text-[11px] font-semibold ${
+                              summary.isPending && summary.headline === 'Sem decisão registrada'
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-emerald-700 dark:text-[#A3E635]'
+                            }`}
+                          >
+                            {summary.headline}
+                            {summary.details && summary.headline !== summary.details
+                              ? ` · ${summary.details}`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Configurações de Disciplina (Direção) */}
           <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
@@ -4524,6 +4622,27 @@ export function CampeonatoAtual({
           </div>
         </div>
       )}
+
+      {(() => {
+        const modalProc = comissaoModalProcId
+          ? disciplinaProcessos.find((p) => p.id === comissaoModalProcId) || null
+          : null;
+        return (
+          <ComissaoDecisaoModal
+            open={Boolean(modalProc)}
+            onClose={() => setComissaoModalProcId(null)}
+            processo={modalProc}
+            atleta={
+              modalProc
+                ? associados.find((a) => a.id === modalProc.associadoId) || null
+                : null
+            }
+            nivelAcesso={nivelAcesso}
+            loggedAssociado={loggedAssociado}
+            onSaveProcesso={onUpdateProcesso}
+          />
+        );
+      })()}
     </div>
   );
 }

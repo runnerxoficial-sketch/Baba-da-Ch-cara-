@@ -87,6 +87,7 @@ import {
   flushOfflineQueue,
   forceFetchPublicStateFromServer,
   forceFetchVotosSelecaoFromServer,
+  formatDurationSecondsPt,
   getAllVotacaoRounds,
   getOfflineQueueCount,
   mergeAssociadosContacts,
@@ -139,6 +140,7 @@ import {
   reconciliarRodada3EFinal,
 } from './utils/rosterRepair';
 import { buildNotasResumoMediasMap } from './utils/notasJogadores';
+import { atribuirApelidoSemDuplicar } from './utils/capasArtilharia';
 import { sanitizeStoredEscudoUrl } from './utils/teamEscudos';
 import {
   AmbienteApp,
@@ -172,6 +174,7 @@ import {
   NotaResumoDoc,
   Pagamento,
   ParticipacaoMensal,
+  PlanilhaAnualAtletaRegistro,
   ProcessoDisciplinarAnual,
   RecopaEdicao,
   RespostaPresenca,
@@ -185,7 +188,11 @@ import {
   VotoCraque,
   VotoEleicaoCapitao,
 } from './types/club';
-import { getTodayIsoLocal, isFutureDateIso } from './utils/financeiroHelpers';
+import {
+  getTodayIsoLocal,
+  isFutureDateIso,
+  isMultaDisciplinarAtiva,
+} from './utils/financeiroHelpers';
 import {
   buildInitialLineupForSumula,
   calcularClassificacaoComImportada,
@@ -249,10 +256,23 @@ function hydrateStore(
             typeof a.ehAssociadoOficial === 'boolean'
               ? a.ehAssociadoOficial
               : seedMatch?.ehAssociadoOficial ?? true;
+          const mergedAliases = Array.from(
+            new Set(
+              [...(a.apelidos || []), ...(a.apelidosHistoricos || [])]
+                .map((x) => String(x || '').trim())
+                .filter(Boolean)
+            )
+          );
           return {
             ...a,
             nome: a.id === 'assoc-of-23' ? 'Lismar' : a.nome,
             apelido: a.id === 'assoc-of-23' && a.apelido === 'Linsmar' ? 'Lismar' : a.apelido,
+            ...(mergedAliases.length > 0 || Array.isArray(a.apelidos) || Array.isArray(a.apelidosHistoricos)
+              ? {
+                  apelidos: mergedAliases,
+                  apelidosHistoricos: mergedAliases,
+                }
+              : {}),
             telefone:
               a.id === 'assoc-of-01'
                 ? normalizarCelular(a.telefone) || ADMIN_CELULAR
@@ -523,6 +543,9 @@ function hydrateStore(
       parsed.capasConfig && typeof parsed.capasConfig === 'object'
         ? { ...INITIAL_CAPAS_CONFIG, ...parsed.capasConfig }
         : INITIAL_CAPAS_CONFIG,
+    capasPlanilhaRegistros: Array.isArray(parsed.capasPlanilhaRegistros)
+      ? parsed.capasPlanilhaRegistros
+      : [],
     disciplinaProcessos: (() => {
       const rawList = Array.isArray(parsed.disciplinaProcessos) ? parsed.disciplinaProcessos : [];
       const currentScopeVersion =
@@ -741,6 +764,7 @@ export default function App() {
   });
   const [lastServerUpdatedIso, setLastServerUpdatedIso] = useState<string | null>(null);
   const [publishedGreenMsg, setPublishedGreenMsg] = useState<string | null>(null);
+  const [lastPublishPerfLabel, setLastPublishPerfLabel] = useState<string | null>(null);
   const [publishingGlobalBanner, setPublishingGlobalBanner] = useState(false);
   const [repairingGlobalBanner, setRepairingGlobalBanner] = useState(false);
   const [publicSyncFeedback, setPublicSyncFeedback] = useState<PublicSyncFeedback>({
@@ -1238,18 +1262,33 @@ export default function App() {
     []
   );
 
-  const triggerPublishedGreenBanner = useCallback((iso?: string, sizeKb?: number) => {
-    const hora = formatTimeHHMM(iso || new Date().toISOString());
-    const sizeLabel = typeof sizeKb === 'number' ? ` (${Math.round(sizeKb)} KB)` : '';
-    setPublishedGreenMsg(`✅ Publicado para todos às ${hora}${sizeLabel}`);
-    if (publishedGreenTimerRef.current !== null) {
-      window.clearTimeout(publishedGreenTimerRef.current);
-    }
-    publishedGreenTimerRef.current = window.setTimeout(() => {
-      setPublishedGreenMsg(null);
-      publishedGreenTimerRef.current = null;
-    }, 6500);
-  }, []);
+  const triggerPublishedGreenBanner = useCallback(
+    (iso?: string, sizeKb?: number, totalMs?: number, customText?: string) => {
+      if (customText) {
+        const perfPart =
+          typeof totalMs === 'number' ? ` · Salvo em ${formatDurationSecondsPt(totalMs)}` : '';
+        const kbPart = typeof sizeKb === 'number' ? ` · ${Math.round(sizeKb)} KB` : '';
+        setPublishedGreenMsg(`✅ ${customText}${perfPart}${kbPart}`);
+      } else {
+        const hora = formatTimeHHMM(iso || new Date().toISOString());
+        const durationPart =
+          typeof totalMs === 'number'
+            ? `Salvo em ${formatDurationSecondsPt(totalMs)}`
+            : `Publicado para todos às ${hora}`;
+        const sizeLabel = typeof sizeKb === 'number' ? ` · ${Math.round(sizeKb)} KB` : '';
+        const horaSuffix = typeof totalMs === 'number' ? ` (${hora})` : '';
+        setPublishedGreenMsg(`✅ ${durationPart}${sizeLabel}${horaSuffix}`);
+      }
+      if (publishedGreenTimerRef.current !== null) {
+        window.clearTimeout(publishedGreenTimerRef.current);
+      }
+      publishedGreenTimerRef.current = window.setTimeout(() => {
+        setPublishedGreenMsg(null);
+        publishedGreenTimerRef.current = null;
+      }, 6500);
+    },
+    []
+  );
 
   const authCheckSeqRef = useRef(0);
 
@@ -1836,7 +1875,12 @@ export default function App() {
     async (
       nextStore: ClubStoreState,
       includeFinance = false,
-      showFeedback = false
+      showFeedback = false,
+      syncOptions?: {
+        prevState?: ClubStoreState;
+        runHeavyRepairs?: boolean;
+        skipNormalization?: boolean;
+      }
     ): Promise<PublicPublishResult> => {
       if (applyingRemoteRef.current) {
         return { ok: true, message: '' };
@@ -1852,13 +1896,16 @@ export default function App() {
       if (showFeedback) {
         setPublicSyncFeedback({
           status: 'saving',
-          message: 'Salvando e sincronizando Classificação Oficial no Firestore…',
+          message: 'Salvando e sincronizando no Firestore…',
         });
       }
 
       const pubRes = await pushPublicStateConfirmedToFirestore(nextStore, {
         baseRevision: lastKnownServerRevisionRef.current,
         localEditedAtIso: lastLocalEditedAtRef.current || undefined,
+        prevState: syncOptions?.prevState,
+        runHeavyRepairs: syncOptions?.runHeavyRepairs,
+        skipNormalization: syncOptions?.skipNormalization,
       });
       let okPriv = true;
       if (includeFinance) {
@@ -1889,11 +1936,19 @@ export default function App() {
         }
 
         const hora = formatTimeHHMM(ts);
-        const sizePart = typeof pubRes.sizeKb === 'number' ? ` (${Math.round(pubRes.sizeKb)} KB)` : '';
-        const successText = `✅ Publicado às ${hora}${sizePart}`;
+        const perfStr =
+          typeof pubRes.totalMs === 'number'
+            ? `Salvo em ${formatDurationSecondsPt(pubRes.totalMs)}${
+                typeof pubRes.sizeKb === 'number' ? ` · ${Math.round(pubRes.sizeKb)} KB` : ''
+              }`
+            : typeof pubRes.sizeKb === 'number'
+            ? `Publicado (${Math.round(pubRes.sizeKb)} KB)`
+            : 'Salvo';
+        setLastPublishPerfLabel(perfStr);
+        const successText = `✅ ${perfStr} (${hora})`;
 
         if (showFeedback) {
-          triggerPublishedGreenBanner(ts, pubRes.sizeKb);
+          triggerPublishedGreenBanner(ts, pubRes.sizeKb, pubRes.totalMs);
           setPublicSyncFeedback({
             status: 'saved',
             message: successText,
@@ -1927,11 +1982,12 @@ export default function App() {
       includeFinance = false,
       showPublicFeedback = false
     ) => {
-      const next = updater(storeRef.current);
+      const prev = storeRef.current;
+      const next = updater(prev);
       storeRef.current = next;
       setStore(next);
       lastLocalEditedAtRef.current = new Date().toISOString();
-      void syncStoreToCloud(next, includeFinance, showPublicFeedback);
+      void syncStoreToCloud(next, includeFinance, showPublicFeedback, { prevState: prev });
     },
     [syncStoreToCloud]
   );
@@ -1939,13 +1995,19 @@ export default function App() {
   const commitStoreConfirmed = useCallback(
     async (
       updater: (prev: ClubStoreState) => ClubStoreState,
-      includeFinance = false
+      includeFinance = false,
+      syncOptions?: { runHeavyRepairs?: boolean; skipNormalization?: boolean }
     ): Promise<PublicPublishResult> => {
-      const next = updater(storeRef.current);
+      const prev = storeRef.current;
+      const next = updater(prev);
       storeRef.current = next;
       setStore(next);
       lastLocalEditedAtRef.current = new Date().toISOString();
-      return syncStoreToCloud(next, includeFinance, true);
+      return syncStoreToCloud(next, includeFinance, true, {
+        prevState: prev,
+        runHeavyRepairs: syncOptions?.runHeavyRepairs,
+        skipNormalization: syncOptions?.skipNormalization,
+      });
     },
     [syncStoreToCloud]
   );
@@ -1956,11 +2018,12 @@ export default function App() {
       showFeedback = false
     ): Promise<PublicPublishResult> => {
       setSumulaSyncStatus({ status: 'saving' });
-      const next = updater(storeRef.current);
+      const prev = storeRef.current;
+      const next = updater(prev);
       storeRef.current = next;
       setStore(next);
       lastLocalEditedAtRef.current = new Date().toISOString();
-      const pubRes = await syncStoreToCloud(next, false, showFeedback);
+      const pubRes = await syncStoreToCloud(next, false, showFeedback, { prevState: prev });
       if (pubRes.ok) {
         setSumulaSyncStatus({
           status: 'saved',
@@ -2028,9 +2091,14 @@ export default function App() {
     if (!isDiretoriaAtivaRef.current) return null;
     downloadStoreBackupJson(storeRef.current, 'baba_antes_reparar_tudo');
     const repair = executarReparoCompletoState(storeRef.current);
-    const publishRes = await commitStoreConfirmed(() => repair.nextState, true);
+    const publishRes = await commitStoreConfirmed(() => repair.nextState, true, {
+      runHeavyRepairs: true,
+    });
     if (publishRes.ok) {
       triggerPublishedGreenBanner(
+        publishRes.updatedAt,
+        publishRes.sizeKb,
+        publishRes.totalMs,
         `Reparo completo aplicado! Times: ${repair.after.timesCount}, Jogos: ${repair.after.jogosCount}, Jogadores: ${repair.after.jogadoresValidosCount}`
       );
     }
@@ -2722,7 +2790,7 @@ export default function App() {
         proc.origem !== 'baba' ||
         proc.suspensaoStatus !== 'pendente' ||
         proc.suspensaoBabas <= 0 ||
-        proc.status === 'absolvido'
+        (proc.status === 'absolvido' && proc.suspensaoDecisao !== 'aplicada')
       ) {
         continue;
       }
@@ -3565,37 +3633,59 @@ export default function App() {
   };
 
   const handleSaveEscudosAndPublish = useCallback(
-    async (payload: EscudoSavePayload): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      payload: EscudoSavePayload
+    ): Promise<{ ok: boolean; error?: string; updatedAt?: string; totalMs?: number; sizeKb?: number }> => {
       if (!isDiretoriaAtivaRef.current) {
         return {
           ok: false,
           error: 'Ative o Acesso Diretoria para alterar e publicar escudos.',
         };
       }
-      const res = await commitStoreConfirmed((prev) => {
-        const nextTimes = prev.times.map((t) => {
-          if (!Object.prototype.hasOwnProperty.call(payload.timesEscudos, t.id)) {
-            return t;
-          }
-          const clean = sanitizeStoredEscudoUrl(payload.timesEscudos[t.id]);
-          const nextTeam = { ...t };
-          if (clean) {
-            nextTeam.escudoUrl = clean;
-          } else {
-            delete nextTeam.escudoUrl;
-          }
-          return nextTeam;
-        });
-        return {
-          ...prev,
-          times: nextTimes,
-          escudosEquipes: payload.escudosEquipes,
-        };
-      }, false);
+      const res = await commitStoreConfirmed(
+        (prev) => {
+          const nextTimes = prev.times.map((t) => {
+            if (!Object.prototype.hasOwnProperty.call(payload.timesEscudos, t.id)) {
+              return t;
+            }
+            const clean = sanitizeStoredEscudoUrl(payload.timesEscudos[t.id]);
+            if (clean === sanitizeStoredEscudoUrl(t.escudoUrl)) {
+              return t;
+            }
+            const nextTeam = { ...t };
+            if (clean) {
+              nextTeam.escudoUrl = clean;
+            } else {
+              delete nextTeam.escudoUrl;
+            }
+            return nextTeam;
+          });
+          const escudosChanged =
+            JSON.stringify(prev.escudosEquipes || {}) !==
+            JSON.stringify(payload.escudosEquipes || {});
+          return {
+            ...prev,
+            times: nextTimes,
+            ...(escudosChanged ? { escudosEquipes: payload.escudosEquipes } : {}),
+          };
+        },
+        false,
+        { skipNormalization: true }
+      );
 
       if (res.ok) {
-        triggerPublishedGreenBanner('Escudos das equipes salvos e publicados no Firestore!');
-        return { ok: true };
+        triggerPublishedGreenBanner(
+          res.updatedAt,
+          res.sizeKb,
+          res.totalMs,
+          'Escudos salvos'
+        );
+        return {
+          ok: true,
+          updatedAt: res.updatedAt,
+          totalMs: res.totalMs,
+          sizeKb: res.sizeKb,
+        };
       }
       return { ok: false, error: res.message };
     },
@@ -3721,7 +3811,7 @@ export default function App() {
   ): Pagamento[] => {
     const targetId = proc.pagamentoMultaId || `pag-multa-${proc.id}`;
     const filtered = pagamentos.filter((p) => p.id !== targetId);
-    if (!proc.geraMulta || (proc.valorMulta || 0) <= 0 || proc.statusMulta === 'isento') {
+    if (!isMultaDisciplinarAtiva(proc)) {
       return filtered;
     }
     const isPaid = proc.statusMulta === 'pago';
@@ -3744,7 +3834,7 @@ export default function App() {
   ) => {
     if (!isDiretoriaAtiva) return;
     const id = `proc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const hasMulta = Boolean(novo.geraMulta && (novo.valorMulta || 0) > 0);
+    const hasMulta = isMultaDisciplinarAtiva(novo);
     const created: ProcessoDisciplinarAnual = {
       ...novo,
       id,
@@ -3775,7 +3865,7 @@ export default function App() {
         const nextList = list.map((p) => {
           if (p.id !== id) return p;
           const merged: ProcessoDisciplinarAnual = { ...p, ...patch };
-          if (merged.geraMulta && (merged.valorMulta || 0) > 0 && !merged.pagamentoMultaId) {
+          if (isMultaDisciplinarAtiva(merged) && !merged.pagamentoMultaId) {
             merged.pagamentoMultaId = `pag-multa-${merged.id}`;
           }
           updatedTarget = merged;
@@ -4273,6 +4363,17 @@ export default function App() {
                   {syncStatus === 'live' ? 'Ao vivo' : syncStatus === 'syncing' ? 'Sincr.' : 'Offline'}
                 </span>
               </div>
+
+              {isDiretoriaAtiva && lastPublishPerfLabel && (
+                <button
+                  type="button"
+                  onClick={() => setDiagModalOpen(true)}
+                  title="Ver detalhes das últimas 10 gravações no Firebase"
+                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#A3E635]/12 border border-[#A3E635]/35 text-[#65A30D] dark:text-[#A3E635] hover:bg-[#A3E635]/20 cursor-pointer"
+                >
+                  <span>{lastPublishPerfLabel}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -4724,6 +4825,7 @@ export default function App() {
                   onOpenBabaRapido={isYuri ? () => openBabaRapido() : undefined}
                   eventosPontuacao={store.eventosPontuacao || []}
                   capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
+                  planilhaRegistros={store.capasPlanilhaRegistros || []}
                   notasResumo={notasResumoAno}
                   notasResumoAno={currentNotesYear}
                   onApproveAssociado={(id: string) => {
@@ -4813,6 +4915,8 @@ export default function App() {
                   campeoesHistoricos={store.campeoesHistoricos}
                   eventosPontuacao={store.eventosPontuacao || []}
                   calendarioPresencas={store.calendarioPresencas || []}
+                  capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
+                  planilhaRegistros={store.capasPlanilhaRegistros || []}
                   ausenciasDia={store.ausenciasDia || {}}
                   onToggleAusenciaDia={isDiretoriaAtiva ? handleToggleAusenciaDia : undefined}
                   explicacoesDesempate={explicacoesDesempate}
@@ -5095,6 +5199,8 @@ export default function App() {
                           })
                       : undefined
                   }
+                  disciplinaProcessos={store.disciplinaProcessos || []}
+                  onUpdateProcesso={handleUpdateProcessoDisciplinar}
                 />
               )}
 
@@ -5244,8 +5350,8 @@ export default function App() {
                     </button>
                   )}
 
-                  {/* Sub-abas da aba Clube */}
-                  <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-2 flex items-center gap-1.5 overflow-x-auto">
+                  {/* Sub-abas da aba Clube sem rolagem horizontal */}
+                  <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-2 grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap items-stretch gap-1.5">
                     {(
                       [
                         {
@@ -5280,15 +5386,15 @@ export default function App() {
                           key={sub.id}
                           type="button"
                           onClick={() => setClubeSubTab(sub.id)}
-                          className={`min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center text-center leading-tight gap-1.5 border transition-colors cursor-pointer ${
                             active
                               ? sub.id === 'memorial'
-                                ? 'bg-[#C9A227] text-[#0B0F13]'
-                                : 'bg-[#A3E635] text-[#071716]'
-                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#112E2B]'
+                                ? 'bg-[#C9A227] text-[#0B0F13] border-[#C9A227]'
+                                : 'bg-[#A3E635] text-[#071716] border-[#A3E635] shadow-sm'
+                              : 'bg-slate-50/70 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-emerald-900/60 hover:bg-slate-100 dark:hover:bg-[#112E2B] dark:hover:text-[#A3E635]'
                           }`}
                         >
-                          <Icon className="w-4 h-4" />
+                          <Icon className="w-4 h-4 shrink-0" />
                           <span>{sub.label}</span>
                         </button>
                       );
@@ -5357,6 +5463,7 @@ export default function App() {
                   {clubeSubTab === 'capas' && (
                     <CapasDoAnoTab
                       isYuri={isYuri}
+                      isDirecao={isDiretoriaAtiva}
                       associados={store.associados}
                       eventosPontuacao={store.eventosPontuacao || []}
                       capasConfig={store.capasConfig || INITIAL_CAPAS_CONFIG}
@@ -5367,6 +5474,7 @@ export default function App() {
                       golsLegacy={store.gols}
                       campeoesHistoricos={store.campeoesHistoricos}
                       calendarioPresencas={store.calendarioPresencas || []}
+                      planilhaRegistros={store.capasPlanilhaRegistros || []}
                       championshipTimes={store.times}
                       onOpenBabaRapido={isYuri ? (ev) => openBabaRapido(ev) : undefined}
                       onSaveCapasConfig={(next: CapasConfig) => {
@@ -5382,6 +5490,27 @@ export default function App() {
                           ...prev,
                           eventosPontuacao: next,
                         }));
+                      }}
+                      onSavePlanilhaRegistros={(next: PlanilhaAnualAtletaRegistro[]) => {
+                        if (!isDiretoriaAtiva) return;
+                        commitStore((prev) => ({
+                          ...prev,
+                          capasPlanilhaRegistros: next,
+                        }));
+                      }}
+                      onAssignApelidoAssociado={(associadoId: string, novoApelido: string) => {
+                        if (!isDiretoriaAtiva) return;
+                        commitStore(
+                          (prev) => ({
+                            ...prev,
+                            associados: prev.associados.map((a) =>
+                              a.id === associadoId
+                                ? { ...a, ...atribuirApelidoSemDuplicar(a, novoApelido) }
+                                : a
+                            ),
+                          }),
+                          true
+                        );
                       }}
                     />
                   )}
@@ -5659,6 +5788,9 @@ export default function App() {
           syncStatus={sumulaSyncStatus}
           onRetrySync={handlePublishClassificacaoOficial}
           onRepararTudo={isDiretoriaAtiva ? handleRepararTudo : undefined}
+          disciplinaProcessos={store.disciplinaProcessos || []}
+          onUpdateProcesso={handleUpdateProcessoDisciplinar}
+          onAddProcesso={handleAddProcessoDisciplinar}
         />
       )}
 
@@ -5680,7 +5812,44 @@ export default function App() {
         currentUserId={loggedAssociado?.id}
         campeonatoAtualRotulo={`${store.campeonatoAtual.rotuloEdicao} (${store.campeonatoAtual.tema})`}
         campeoesHistoricos={store.campeoesHistoricos}
+        recopas={store.recopas}
+        associados={store.associados}
         disciplinaProcessos={store.disciplinaProcessos || []}
+        loggedAssociado={loggedAssociado}
+        onUpdateProcesso={handleUpdateProcessoDisciplinar}
+        onAddCampeaoHistorico={(novo) => {
+          if (!isDiretoriaAtiva) return;
+          commitStore((prev) => ({
+            ...prev,
+            campeoesHistoricos: [
+              { ...novo, id: `hist-${Date.now()}` },
+              ...prev.campeoesHistoricos,
+            ],
+          }));
+        }}
+        onUpdateCampeaoHistorico={(id, patch) => {
+          if (!isDiretoriaAtiva) return;
+          commitStore((prev) => ({
+            ...prev,
+            campeoesHistoricos: prev.campeoesHistoricos.map((c) =>
+              c.id === id ? { ...c, ...patch } : c
+            ),
+          }));
+        }}
+        onAddRecopa={(nova) => {
+          if (!isDiretoriaAtiva) return;
+          commitStore((prev) => ({
+            ...prev,
+            recopas: [{ ...nova, id: `recopa-${Date.now()}` }, ...prev.recopas],
+          }));
+        }}
+        onUpdateRecopa={(id, patch) => {
+          if (!isDiretoriaAtiva) return;
+          commitStore((prev) => ({
+            ...prev,
+            recopas: prev.recopas.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+          }));
+        }}
         jogos={store.jogos}
         eventos={store.eventos}
         sumulas={store.sumulas}

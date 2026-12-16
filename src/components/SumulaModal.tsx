@@ -35,6 +35,7 @@ import {
   NivelAcesso,
   PenaltiCobranca,
   PeriodoEvento,
+  ProcessoDisciplinarAnual,
   SumulaHistoricoEntry,
   SumulaJogo,
   TimeCampeonato,
@@ -58,6 +59,11 @@ import { TeamEscudo } from './TeamEscudo';
 import { getStatusPrazoVotacao } from './VotacaoPrazoControls';
 import { FullRepairExecutionResult } from '../utils/rosterRepair';
 import { PublicPublishResult } from '../services/firestoreSync';
+import {
+  ComissaoDecisaoModal,
+  ComissaoOcorrenciaDraft,
+  ComissaoStatusBadge,
+} from './ComissaoDecisaoModal';
 
 const SUMULA_DEVICE_ID_KEY = 'baba_chacara_sumula_device_id_v1';
 export const SUMULA_OPERATOR_LOCK_TTL_MS = 40_000;
@@ -156,6 +162,9 @@ interface SumulaModalProps {
     repair: FullRepairExecutionResult;
     publishRes: PublicPublishResult;
   } | null>;
+  disciplinaProcessos?: ProcessoDisciplinarAnual[];
+  onUpdateProcesso?: (id: string, patch: Partial<ProcessoDisciplinarAnual>) => void;
+  onAddProcesso?: (proc: Omit<ProcessoDisciplinarAnual, 'id' | 'criadoEm'>) => void;
 }
 
 const EVENTO_META: Record<
@@ -246,6 +255,9 @@ export function SumulaModal({
   syncStatus,
   onRetrySync,
   onRepararTudo,
+  disciplinaProcessos = [],
+  onUpdateProcesso,
+  onAddProcesso,
 }: SumulaModalProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeSheet, setActiveSheet] = useState<
@@ -287,6 +299,8 @@ export function SumulaModal({
   const [isDirty, setIsDirty] = useState(false);
   const [autoStopNotice, setAutoStopNotice] = useState<'1T' | '2T' | null>(null);
   const [confirmTakeoverOpen, setConfirmTakeoverOpen] = useState(false);
+  const [comissaoModalProcId, setComissaoModalProcId] = useState<string | null>(null);
+  const [comissaoDraft, setComissaoDraft] = useState<ComissaoOcorrenciaDraft | null>(null);
   const autoStopTriggeredRef = useRef<string | null>(null);
 
   const deviceId = useMemo(() => getSumulaDeviceId(), []);
@@ -2540,6 +2554,15 @@ export function SumulaModal({
                       ? visitanteDisplayName
                       : `Time não encontrado (${ev.timeId})`;
 
+                  const isVermelho = ev.tipo === 'vermelho';
+                  const linkedProc = isVermelho
+                    ? disciplinaProcessos.find(
+                        (p) =>
+                          (p.eventoId && p.eventoId === ev.id) ||
+                          (p.jogoId === jogo.id && p.associadoId === ev.associadoId)
+                      ) || null
+                    : null;
+
                   return (
                     <div
                       key={ev.id}
@@ -2557,13 +2580,48 @@ export function SumulaModal({
                           {meta.icon} {meta.short}
                         </span>
                         <div className="min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => player && onSelectAssociado?.(player)}
-                            className="text-xs sm:text-sm font-bold text-white hover:text-[#A3E635] truncate block text-left cursor-pointer"
-                          >
-                            {player?.apelido || player?.nome || 'Atleta'}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => player && onSelectAssociado?.(player)}
+                              className="text-xs sm:text-sm font-bold text-white hover:text-[#A3E635] truncate block text-left cursor-pointer"
+                            >
+                              {player?.apelido || player?.nome || 'Atleta'}
+                            </button>
+                            {isVermelho && (linkedProc || (nivelAcesso === 'direcao' && onAddProcesso)) && (
+                              <ComissaoStatusBadge
+                                status={linkedProc?.status || 'aguardando_comissao'}
+                                compact
+                                canDecide={nivelAcesso === 'direcao'}
+                                onClick={() => {
+                                  if (linkedProc) {
+                                    setComissaoDraft(null);
+                                    setComissaoModalProcId(linkedProc.id);
+                                  } else {
+                                    setComissaoModalProcId(null);
+                                    const dataIso =
+                                      jogo.dataIso && /^\d{4}-\d{2}-\d{2}$/.test(jogo.dataIso)
+                                        ? jogo.dataIso
+                                        : new Date().toISOString().slice(0, 10);
+                                    setComissaoDraft({
+                                      ano: campeonato.ano || Number(dataIso.slice(0, 4)) || 2026,
+                                      dataIso,
+                                      associadoId: ev.associadoId,
+                                      origem: 'campeonato',
+                                      jogoId: jogo.id,
+                                      eventoId: ev.id,
+                                      tipoOcorrencia: 'cartao_vermelho',
+                                      descricao: `Cartão vermelho na súmula do jogo ${
+                                        mandanteDisplayName
+                                      } x ${visitanteDisplayName} (${
+                                        ev.minuto ? `${ev.minuto}'` : 'Partida'
+                                      })${ev.observacao ? ` · ${ev.observacao}` : ''}`,
+                                    });
+                                  }
+                                }}
+                              />
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-400 truncate">
                             {teamName}
                             {assist ? ` · Assist: ${assist.apelido || assist.nome}` : ''}
@@ -3508,6 +3566,30 @@ export function SumulaModal({
           });
         }}
       />
+
+      {(() => {
+        const modalProc = comissaoModalProcId
+          ? disciplinaProcessos.find((p) => p.id === comissaoModalProcId) || null
+          : null;
+        const targetAtletaId = modalProc?.associadoId || comissaoDraft?.associadoId;
+        const targetAtleta = targetAtletaId ? assocMap.get(targetAtletaId) || null : null;
+        return (
+          <ComissaoDecisaoModal
+            open={Boolean(modalProc || comissaoDraft)}
+            onClose={() => {
+              setComissaoModalProcId(null);
+              setComissaoDraft(null);
+            }}
+            processo={modalProc}
+            draftOcorrencia={comissaoDraft}
+            atleta={targetAtleta}
+            nivelAcesso={nivelAcesso}
+            loggedAssociado={loggedAssociado}
+            onSaveProcesso={onUpdateProcesso}
+            onCreateProcesso={onAddProcesso}
+          />
+        );
+      })()}
     </div>
   );
 }

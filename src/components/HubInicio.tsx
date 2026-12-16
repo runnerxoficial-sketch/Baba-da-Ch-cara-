@@ -36,6 +36,7 @@ import {
   NivelAcesso,
   NotaResumoDoc,
   ParticipacaoMensal,
+  PlanilhaAnualAtletaRegistro,
   SumulaJogo,
   TabId,
   TimeCampeonato,
@@ -70,6 +71,7 @@ interface HubInicioProps {
   participacoesMensais: ParticipacaoMensal[];
   eventosPontuacao?: EventoPontuacao[];
   capasConfig?: CapasConfig;
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
   onNavigate: (tab: TabId, subTab?: CampeonatoSubTab) => void;
   onNavigateClubeAssociados?: () => void;
   onNavigateClubeCapas?: () => void;
@@ -137,6 +139,7 @@ export function HubInicio({
     campeonatoCampeao: 4,
     campeonatoVice: 2,
   },
+  planilhaRegistros = [],
   onNavigate,
   onNavigateClubeAssociados,
   onNavigateClubeCapas,
@@ -239,19 +242,21 @@ export function HubInicio({
   const currentYear = new Date().getFullYear();
 
   const top3CapasAno = useMemo(() => {
-    if (eventosPontuacao.length === 0) return [];
+    if (eventosPontuacao.length === 0 && planilhaRegistros.length === 0) return [];
     return calcularRankingCapasDoAno({
       associados,
       eventosPontuacao,
       capasConfig,
       ano: currentYear,
+      apenasLinha: true,
+      planilhaRegistros,
     })
       .filter((item) => item.totalCapas > 0)
       .slice(0, 3);
-  }, [associados, eventosPontuacao, capasConfig, currentYear]);
+  }, [associados, eventosPontuacao, capasConfig, currentYear, planilhaRegistros]);
 
   const top3ArtilhariaAno = useMemo(() => {
-    if (eventosPontuacao.length === 0) return [];
+    if (eventosPontuacao.length === 0 && planilhaRegistros.length === 0) return [];
     return calcularArtilhariaDoAno({
       associados,
       eventosPontuacao,
@@ -261,10 +266,12 @@ export function HubInicio({
       sumulas,
       ano: currentYear,
       filtroCompeticao: 'todas',
+      apenasLinha: true,
+      planilhaRegistros,
     })
       .filter((item) => item.totalGols > 0)
       .slice(0, 3);
-  }, [associados, eventosPontuacao, campeonato, jogos, eventos, sumulas, currentYear]);
+  }, [associados, eventosPontuacao, campeonato, jogos, eventos, sumulas, currentYear, planilhaRegistros]);
 
   const oficiaisCount = useMemo(
     () =>

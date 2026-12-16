@@ -38,6 +38,72 @@ interface AtualizacaoItem {
 
 const ATUALIZACOES_LIST: AtualizacaoItem[] = [
   {
+    id: 'upd-imagem-capas-goleiros-separados',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Leitura por imagem (Ctrl+V) em Capas/Artilharia e Quadro Separado de Goleiros',
+    descricao:
+      'Agora a Direção pode enviar ou colar (Ctrl+V) uma imagem da Capa do Ano ou dos Artilheiros do Ano em Clube > Capas do ano, revisar os números, conferir nomes pela Auditoria de Títulos e atribuir novos apelidos aos perfis já cadastrados sem duplicar atletas. Os Goleiros também ganharam quadro e pontuação independentes em Capas do Ano e Rankings, e os menus superiores não exigem mais rolagem lateral.',
+    rotuloBotao: 'Abrir Capas do ano',
+    destino: { tab: 'clube', clubeSubTab: 'capas' },
+    icon: 'zap',
+  },
+  {
+    id: 'upd-apelidos-recopa-perfil',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Vários apelidos por atleta e Recopa direto no perfil',
+    descricao:
+      'Agora é possível cadastrar vários apelidos e variações de nome (em tags) no perfil do atleta para unificar automaticamente todos os títulos de Campeonatos, Copas e Recopas sem duplicar edições. A Diretoria também pode atribuir uma Recopa ou título direto pelo perfil do jogador.',
+    rotuloBotao: 'Ver Associados',
+    destino: { tab: 'clube', clubeSubTab: 'associados' },
+    icon: 'trophy',
+  },
+  {
+    id: 'upd-na-comissao-clicavel',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Botão "Na comissão" clicável com janela de decisão',
+    descricao:
+      'O status amarelo "Na comissão" agora abre uma janela própria ao clicar (na Disciplina Anual, no Perfil do Jogador, na aba Disciplina do Campeonato e em cartões vermelhos da Súmula). Associados conferem se há decisão registrada e a Diretoria decide na hora.',
+    rotuloBotao: 'Ir para Disciplina Anual',
+    destino: { tab: 'clube', clubeSubTab: 'disciplina' },
+    icon: 'gavel',
+  },
+  {
+    id: 'upd-salvamento-rapido-secoes-escudos',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Salvamento mais rápido de escudos e dados na nuvem',
+    descricao:
+      'A gravação passou a enviar apenas a seção alterada e mostrar o tempo e tamanho da publicação no topo e no Diagnóstico do Firebase. Ao trocar um escudo, a imagem aparece na hora e salva em segundo plano com botão de tentar novamente caso falhe.',
+    rotuloBotao: 'Ver Campeonato',
+    destino: { tab: 'campeonato', campSubTab: 'classificacao' },
+    icon: 'zap',
+  },
+  {
+    id: 'upd-recopa-titulos-e-auditoria',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Recopa conta títulos dos atletas e Auditoria de Títulos',
+    descricao:
+      'As Recopas com vencedor definido agora somam títulos automaticamente no perfil dos atletas (com selo próprio RECOPA) e nos rankings. A Direção também ganhou a Auditoria de Títulos em Clube > Campeões para vincular nomes antigos e preencher elencos campeões.',
+    rotuloBotao: 'Ir para Campeões',
+    destino: { tab: 'clube', clubeSubTab: 'campeoes' },
+    icon: 'trophy',
+  },
+  {
+    id: 'upd-comunicado-oficial-comissao-disciplinar',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Comunicado Oficial da Comissão Disciplinar',
+    descricao:
+      'Na aba Disciplina Anual, a Comissão agora decide separadamente o resultado disciplinar, a suspensão e a multa financeira (inclusive dispensa sem gerar cobrança), com histórico de decisões e geração automática de comunicado oficial com consulta ao regulamento para copiar e enviar no WhatsApp.',
+    rotuloBotao: 'Ir para Disciplina Anual',
+    destino: { tab: 'clube', clubeSubTab: 'disciplina' },
+    icon: 'gavel',
+  },
+  {
     id: 'upd-associado-ve-propria-nota-e-visitantes',
     tipo: 'atualizacao',
     data: 'Dez/2026',

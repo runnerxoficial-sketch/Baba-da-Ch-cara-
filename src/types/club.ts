@@ -267,6 +267,10 @@ export interface RecopaEdicao {
   placar2Semestre: number | null;
   penaltisInfo?: string;
   vencedorRecopa: string;
+  edicaoCampeao1Id?: string;
+  edicaoCampeao2Id?: string;
+  edicaoVencedoraId?: string;
+  elencoDetalhado?: CampeaoElencoItem[];
   dataJogo?: string;
   local?: string;
   observacoes?: string;
@@ -314,6 +318,8 @@ export interface Associado {
   dataEntrada: string;
   observacoes?: string;
   fotoDataUrl?: string;
+  apelidos?: string[];
+  apelidosHistoricos?: string[];
 }
 
 export interface ElencoJogador {
@@ -686,6 +692,21 @@ export interface CapasConfig {
   campeonatoVice: number;
 }
 
+export interface PlanilhaAnualAtletaRegistro {
+  id: string;
+  ano: number;
+  associadoId?: string;
+  nomeExtraido: string;
+  ehGoleiro: boolean;
+  capas: number;
+  gols: number;
+  jogos: number;
+  golsSofridos?: number;
+  origemImagem?: boolean;
+  atualizadoEm: string;
+  observacao?: string;
+}
+
 export type TipoOcorrenciaDisciplinar =
   | 'cartao_vermelho'
   | 'falta_grave'
@@ -700,7 +721,26 @@ export type StatusProcessoDisciplinar =
   | 'cumprido'
   | 'absolvido';
 
-export type StatusMultaDisciplinar = 'pendente' | 'pago' | 'isento';
+export type StatusMultaDisciplinar = 'pendente' | 'pago' | 'isento' | 'dispensada';
+
+export type ResultadoDisciplinarComissao = 'absolvido' | 'responsavel' | 'advertencia';
+export type DecisaoMultaComissao = 'aplicada' | 'nao_aplicada' | 'dispensada';
+export type DecisaoSuspensaoComissao = 'aplicada' | 'nao_aplicada' | 'dispensada';
+
+export interface HistoricoDecisaoDisciplinar {
+  id: string;
+  dataHora: string;
+  autorNome: string;
+  status: StatusProcessoDisciplinar;
+  resultadoDisciplinar?: ResultadoDisciplinarComissao;
+  decisaoMulta?: DecisaoMultaComissao;
+  valorMulta?: number;
+  statusMulta?: StatusMultaDisciplinar;
+  suspensaoDecisao?: DecisaoSuspensaoComissao;
+  suspensaoBabas: number;
+  decisaoComissao: string;
+  dispositivoRegulamentar?: string;
+}
 
 export interface ProcessoDisciplinarAnual {
   id: string;
@@ -713,17 +753,27 @@ export interface ProcessoDisciplinarAnual {
   tipoOcorrencia: TipoOcorrenciaDisciplinar;
   descricao: string;
   status: StatusProcessoDisciplinar;
+  resultadoDisciplinar?: ResultadoDisciplinarComissao;
+  suspensaoDecisao?: DecisaoSuspensaoComissao;
   suspensaoBabas: number;
   suspensaoStatus: 'pendente' | 'cumprida' | 'isenta';
   decisaoComissao?: string;
   decididoPor?: string;
   decididoEm?: string;
+  decisaoMulta?: DecisaoMultaComissao;
   geraMulta: boolean;
   valorMulta?: number;
   statusMulta?: StatusMultaDisciplinar;
   pagamentoMultaId?: string;
   dataPagamentoMulta?: string;
   formaPagamentoMulta?: FinanceiroFormaPagamento;
+  dispositivoRegulamentar?: string;
+  fundamentacaoRegulamento?: string;
+  ressalvaComissao?: string;
+  comunicadoTexto?: string;
+  comunicadoGeradoEm?: string;
+  comunicadoGeradoPor?: string;
+  historicoDecisoes?: HistoricoDecisaoDisciplinar[];
   criadoEm: string;
 }
 
@@ -815,6 +865,7 @@ export interface ClubStoreState {
   memorialHomenagens: MemorialHomenagem[];
   eventosPontuacao?: EventoPontuacao[];
   capasConfig?: CapasConfig;
+  capasPlanilhaRegistros?: PlanilhaAnualAtletaRegistro[];
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
   disciplinaRegulamentoAnual?: string;
   disciplinaRegulamentoCampeonato?: string;

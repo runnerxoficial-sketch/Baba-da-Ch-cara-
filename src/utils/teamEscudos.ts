@@ -10,7 +10,7 @@ export interface EscudoPresetVisual {
   pattern: 'sash-h' | 'sash-diag' | 'stripes-v' | 'stars-blue' | 'half' | 'cross' | 'crown' | 'solid';
 }
 
-export const MAX_ESCUDO_DATA_URL_CHARS = 65_000;
+export const MAX_ESCUDO_DATA_URL_CHARS = 24_000;
 
 export function normalizeTeamEscudoKey(raw?: string | null): string {
   if (!raw) return '';
@@ -549,7 +549,7 @@ export async function comprimirEscudoParaBase64(file: File): Promise<string> {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const trySizes = [160, 128, 96];
+        const trySizes = [128, 96, 80];
         for (const maxSide of trySizes) {
           const canvas = document.createElement('canvas');
           canvas.width = maxSide;
@@ -569,43 +569,43 @@ export async function comprimirEscudoParaBase64(file: File): Promise<string> {
           const dy = Math.round((maxSide - drawH) / 2);
           ctx.drawImage(img, dx, dy, drawW, drawH);
 
-          // Preserva transparência primeiro com WebP, depois PNG
-          const webp = canvas.toDataURL('image/webp', 0.86);
-          if (webp.startsWith('data:image/webp') && webp.length <= MAX_ESCUDO_DATA_URL_CHARS) {
-            resolve(webp);
-            return;
+          // Prioriza WebP com transparência dentro de 24_000 caracteres
+          for (const q of [0.85, 0.72, 0.56]) {
+            const webp = canvas.toDataURL('image/webp', q);
+            if (webp.startsWith('data:image/webp') && webp.length <= MAX_ESCUDO_DATA_URL_CHARS) {
+              resolve(webp);
+              return;
+            }
           }
           const png = canvas.toDataURL('image/png');
           if (png.length <= MAX_ESCUDO_DATA_URL_CHARS) {
             resolve(png);
             return;
           }
-          const webpLower = canvas.toDataURL('image/webp', 0.68);
-          if (
-            webpLower.startsWith('data:image/webp') &&
-            webpLower.length <= MAX_ESCUDO_DATA_URL_CHARS
-          ) {
-            resolve(webpLower);
-            return;
-          }
         }
 
-        // Último recurso compacto
+        // Último recurso compacto (80 px JPEG dentro do limite)
         const fallbackCanvas = document.createElement('canvas');
-        fallbackCanvas.width = 96;
-        fallbackCanvas.height = 96;
+        fallbackCanvas.width = 80;
+        fallbackCanvas.height = 80;
         const fctx = fallbackCanvas.getContext('2d');
         if (!fctx) {
           reject(new Error('Falha ao comprimir o escudo.'));
           return;
         }
-        const scale = Math.min(84 / Math.max(1, img.width), 84 / Math.max(1, img.height));
+        const scale = Math.min(70 / Math.max(1, img.width), 70 / Math.max(1, img.height));
         const dw = Math.max(1, Math.round(img.width * scale));
         const dh = Math.max(1, Math.round(img.height * scale));
         fctx.fillStyle = '#0C2422';
-        fctx.fillRect(0, 0, 96, 96);
-        fctx.drawImage(img, Math.round((96 - dw) / 2), Math.round((96 - dh) / 2), dw, dh);
-        resolve(fallbackCanvas.toDataURL('image/jpeg', 0.78));
+        fctx.fillRect(0, 0, 80, 80);
+        fctx.drawImage(img, Math.round((80 - dw) / 2), Math.round((80 - dh) / 2), dw, dh);
+        for (const q of [0.76, 0.6, 0.45]) {
+          const jpg = fallbackCanvas.toDataURL('image/jpeg', q);
+          if (jpg.length <= MAX_ESCUDO_DATA_URL_CHARS || q === 0.45) {
+            resolve(jpg);
+            return;
+          }
+        }
       };
       img.onerror = () => reject(new Error('Não foi possível decodificar a imagem do escudo.'));
       img.src = String(reader.result);

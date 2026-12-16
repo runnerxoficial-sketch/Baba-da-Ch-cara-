@@ -7,6 +7,7 @@ import {
   Edit3,
   Flame,
   History,
+  ImagePlus,
   Lock,
   Plus,
   Search,
@@ -30,15 +31,19 @@ import {
   GolRegistro,
   Jogo,
   JogoEvento,
+  PlanilhaAnualAtletaRegistro,
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
 import {
   calcularArtilhariaDoAno,
+  calcularArtilhariaSeparada,
   calcularRankingCapasDoAno,
+  calcularRankingCapasSeparado,
   calcularResumoAvulsosDoAno,
   converterHistoricoParaEvento,
   findDuplicatePlayersInTeams,
+  isAtletaGoleiro,
   isHistoricoElegivelParaImportar,
   sortearTimesBalanceados,
 } from '../utils/capasArtilharia';
@@ -46,9 +51,11 @@ import {
   normalizeRosterName,
   resolveOfficialTeamIdByName,
 } from '../utils/rosterRepair';
+import { CapasImagemImportPanel } from './CapasImagemImportPanel';
 
 interface CapasDoAnoTabProps {
   isYuri: boolean;
+  isDirecao?: boolean;
   associados: Associado[];
   eventosPontuacao: EventoPontuacao[];
   capasConfig: CapasConfig;
@@ -59,13 +66,16 @@ interface CapasDoAnoTabProps {
   golsLegacy: GolRegistro[];
   campeoesHistoricos: CampeaoHistorico[];
   calendarioPresencas: CalendarioPresencaRegistro[];
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
   onSaveCapasConfig: (next: CapasConfig) => void;
   onSaveEventosPontuacao: (next: EventoPontuacao[]) => void;
+  onSavePlanilhaRegistros?: (next: PlanilhaAnualAtletaRegistro[]) => void;
+  onAssignApelidoAssociado?: (associadoId: string, novoApelido: string) => void;
   onOpenBabaRapido?: (editEvento?: EventoPontuacao) => void;
   championshipTimes?: TimeCampeonato[];
 }
 
-type InnerView = 'capas' | 'artilharia' | 'eventos' | 'config';
+type InnerView = 'capas' | 'artilharia' | 'imagem' | 'eventos' | 'config';
 
 function getTodayIso(): string {
   const d = new Date();
@@ -87,6 +97,7 @@ function tipoLabel(tipo: EventoPontuacao['tipo']): string {
 
 export function CapasDoAnoTab({
   isYuri,
+  isDirecao = false,
   associados,
   eventosPontuacao,
   capasConfig,
@@ -97,11 +108,15 @@ export function CapasDoAnoTab({
   golsLegacy,
   campeoesHistoricos,
   calendarioPresencas,
+  planilhaRegistros = [],
   onSaveCapasConfig,
   onSaveEventosPontuacao,
+  onSavePlanilhaRegistros,
+  onAssignApelidoAssociado,
   onOpenBabaRapido,
   championshipTimes = [],
 }: CapasDoAnoTabProps) {
+  const canUseImageImport = Boolean(isYuri || isDirecao);
   const currentYear = new Date().getFullYear();
 
   const availableYears = useMemo(() => {
@@ -114,13 +129,17 @@ export function CapasDoAnoTab({
       const y = Number((j.dataIso || '').slice(0, 4));
       if (Number.isInteger(y) && y >= 2020) years.add(y);
     }
+    for (const reg of planilhaRegistros) {
+      const y = Number(reg.ano);
+      if (Number.isInteger(y) && y >= 2020) years.add(y);
+    }
     return Array.from(years).sort((a, b) => b - a);
-  }, [currentYear, campeonatoAtual.ano, eventosPontuacao, jogos]);
+  }, [currentYear, campeonatoAtual.ano, eventosPontuacao, jogos, planilhaRegistros]);
 
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [innerView, setInnerView] = useState<InnerView>('capas');
   const [searchTerm, setSearchTerm] = useState('');
-  const [onlyGoalkeepers, setOnlyGoalkeepers] = useState(false);
+  const [capasScopeFilter, setCapasScopeFilter] = useState<'todos' | 'linha' | 'goleiros'>('todos');
   const [artilhariaFiltro, setArtilhariaFiltro] = useState<
     'todas' | 'baba' | 'quadrangular' | 'campeonato'
   >('todas');
@@ -168,31 +187,44 @@ export function CapasDoAnoTab({
     [associados]
   );
 
-  const rankingCapas = useMemo(
+  const rankingCapasSeparado = useMemo(
     () =>
-      calcularRankingCapasDoAno({
+      calcularRankingCapasSeparado({
         associados,
         eventosPontuacao,
         capasConfig,
         ano: selectedYear,
-        apenasGoleiros: onlyGoalkeepers,
+        planilhaRegistros,
       }),
-    [associados, eventosPontuacao, capasConfig, selectedYear, onlyGoalkeepers]
+    [associados, eventosPontuacao, capasConfig, selectedYear, planilhaRegistros]
   );
 
-  const filteredRankingCapas = useMemo(() => {
+  const filterBySearch = (item: { associado: Associado }) => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return rankingCapas;
-    return rankingCapas.filter((item) => {
-      const n = (item.associado.nome || '').toLowerCase();
-      const ap = (item.associado.apelido || '').toLowerCase();
-      return n.includes(q) || ap.includes(q);
-    });
-  }, [rankingCapas, searchTerm]);
+    if (!q) return true;
+    const n = (item.associado.nome || '').toLowerCase();
+    const ap = (item.associado.apelido || '').toLowerCase();
+    return n.includes(q) || ap.includes(q);
+  };
 
-  const artilhariaAno = useMemo(
+  const filteredCapasLinha = useMemo(
+    () => rankingCapasSeparado.jogadoresLinha.filter(filterBySearch),
+    [rankingCapasSeparado.jogadoresLinha, searchTerm]
+  );
+
+  const filteredCapasGoleiros = useMemo(
+    () => rankingCapasSeparado.goleiros.filter(filterBySearch),
+    [rankingCapasSeparado.goleiros, searchTerm]
+  );
+
+  const hasPlanilhaCapasLinha = useMemo(
+    () => filteredCapasLinha.some((r) => (r.planilhaCapas || 0) > 0),
+    [filteredCapasLinha]
+  );
+
+  const artilhariaSeparada = useMemo(
     () =>
-      calcularArtilhariaDoAno({
+      calcularArtilhariaSeparada({
         associados,
         eventosPontuacao,
         campeonatoAtual,
@@ -202,6 +234,7 @@ export function CapasDoAnoTab({
         golsLegacy,
         ano: selectedYear,
         filtroCompeticao: artilhariaFiltro,
+        planilhaRegistros,
       }),
     [
       associados,
@@ -213,23 +246,44 @@ export function CapasDoAnoTab({
       golsLegacy,
       selectedYear,
       artilhariaFiltro,
+      planilhaRegistros,
     ]
   );
 
-  const filteredArtilharia = useMemo(() => {
+  const filteredArtilhariaLinha = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return artilhariaAno.filter((item) => {
+    return artilhariaSeparada.jogadoresLinha.filter((item) => {
       if (item.totalGols === 0 && !q) return false;
       if (!q) return true;
       const n = (item.associado.nome || '').toLowerCase();
       const ap = (item.associado.apelido || '').toLowerCase();
       return n.includes(q) || ap.includes(q);
     });
-  }, [artilhariaAno, searchTerm]);
+  }, [artilhariaSeparada.jogadoresLinha, searchTerm]);
+
+  const filteredArtilhariaGoleiros = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return artilhariaSeparada.goleiros.filter((item) => {
+      const hasAnyData =
+        item.totalGols > 0 ||
+        (item.golsSofridos || 0) > 0 ||
+        item.eventosDisputados > 0;
+      if (!hasAnyData && !q) return false;
+      if (!q) return true;
+      const n = (item.associado.nome || '').toLowerCase();
+      const ap = (item.associado.apelido || '').toLowerCase();
+      return n.includes(q) || ap.includes(q);
+    });
+  }, [artilhariaSeparada.goleiros, searchTerm]);
+
+  const hasPlanilhaGolsLinha = useMemo(
+    () => filteredArtilhariaLinha.some((r) => (r.golsPlanilha || 0) > 0),
+    [filteredArtilhariaLinha]
+  );
 
   const topScorerYear = useMemo(
-    () => artilhariaAno.find((a) => a.totalGols > 0) ?? null,
-    [artilhariaAno]
+    () => artilhariaSeparada.jogadoresLinha.find((a) => a.totalGols > 0) ?? null,
+    [artilhariaSeparada.jogadoresLinha]
   );
 
   const yearEvents = useMemo(
@@ -264,26 +318,61 @@ export function CapasDoAnoTab({
   }, [evTimes]);
 
   const detailPlayer = detailPlayerId ? associadoMap.get(detailPlayerId) ?? null : null;
-  const detailCapasRow = useMemo(
-    () =>
-      detailPlayerId
-        ? calcularRankingCapasDoAno({
-            associados,
-            eventosPontuacao,
-            capasConfig,
-            ano: selectedYear,
-            apenasGoleiros: false,
-          }).find((r) => r.associado.id === detailPlayerId) ?? null
-        : null,
-    [detailPlayerId, associados, eventosPontuacao, capasConfig, selectedYear]
-  );
-  const detailGolsRow = useMemo(
-    () =>
-      detailPlayerId
-        ? artilhariaAno.find((r) => r.associado.id === detailPlayerId) ?? null
-        : null,
-    [detailPlayerId, artilhariaAno]
-  );
+  const detailCapasRow = useMemo(() => {
+    if (!detailPlayerId) return null;
+    const isGk = isAtletaGoleiro(detailPlayer);
+    return (
+      calcularRankingCapasDoAno({
+        associados,
+        eventosPontuacao,
+        capasConfig,
+        ano: selectedYear,
+        apenasGoleiros: isGk,
+        apenasLinha: !isGk,
+        planilhaRegistros,
+      }).find((r) => r.associado.id === detailPlayerId) ?? null
+    );
+  }, [
+    detailPlayerId,
+    detailPlayer,
+    associados,
+    eventosPontuacao,
+    capasConfig,
+    selectedYear,
+    planilhaRegistros,
+  ]);
+  const detailGolsRow = useMemo(() => {
+    if (!detailPlayerId) return null;
+    const isGk = isAtletaGoleiro(detailPlayer);
+    return (
+      calcularArtilhariaDoAno({
+        associados,
+        eventosPontuacao,
+        campeonatoAtual,
+        jogos,
+        eventos,
+        sumulas,
+        golsLegacy,
+        ano: selectedYear,
+        filtroCompeticao: 'todas',
+        apenasGoleiros: isGk,
+        apenasLinha: !isGk,
+        planilhaRegistros,
+      }).find((r) => r.associado.id === detailPlayerId) ?? null
+    );
+  }, [
+    detailPlayerId,
+    detailPlayer,
+    associados,
+    eventosPontuacao,
+    campeonatoAtual,
+    jogos,
+    eventos,
+    sumulas,
+    golsLegacy,
+    selectedYear,
+    planilhaRegistros,
+  ]);
 
   const eligibleHistoricos = useMemo(
     () =>
@@ -527,6 +616,8 @@ export function CapasDoAnoTab({
   const effectiveView: InnerView =
     !isYuri && (innerView === 'eventos' || innerView === 'config')
       ? 'capas'
+      : !canUseImageImport && innerView === 'imagem'
+      ? 'capas'
       : innerView;
 
   return (
@@ -538,11 +629,11 @@ export function CapasDoAnoTab({
             <div className="flex items-center gap-2">
               <Trophy className="w-5 h-5 text-amber-500 shrink-0" />
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-                Capas do Ano & Artilharia
+                Capas do Ano &amp; Artilharia
               </h2>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-              Pontuação anual por conquistas em Babas, Quadrangulares e Campeonatos ({capasConfig.baba} pt Baba · {capasConfig.quadrangularCampeao} pts Quadrangular · {capasConfig.campeonatoCampeao}/{capasConfig.campeonatoVice} pts Campeonato).
+              Pontuação anual por conquistas em Babas, Quadrangulares e Campeonatos ({capasConfig.baba} pt Baba · {capasConfig.quadrangularCampeao} pts Quadrangular · {capasConfig.campeonatoCampeao}/{capasConfig.campeonatoVice} pts Campeonato). Goleiros em quadro separado.
             </p>
           </div>
 
@@ -592,6 +683,21 @@ export function CapasDoAnoTab({
             <Flame className="w-3.5 h-3.5" />
             <span>Artilharia do ano</span>
           </button>
+
+          {canUseImageImport && onSavePlanilhaRegistros && (
+            <button
+              type="button"
+              onClick={() => setInnerView('imagem')}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                effectiveView === 'imagem'
+                  ? 'bg-[#A3E635] text-[#071716]'
+                  : 'bg-slate-100 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-emerald-900/60'
+              }`}
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>Importar Imagem (Ctrl+V)</span>
+            </button>
+          )}
 
           {isYuri && (
             <>
@@ -685,128 +791,250 @@ export function CapasDoAnoTab({
         )}
       </div>
 
-      {/* VIEW 1: RANKING DE CAPAS */}
+      {/* VIEW 1: RANKING DE CAPAS (QUADROS SEPARADOS: LINHA & GOLEIROS) */}
       {effectiveView === 'capas' && (
-        <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar atleta pelo nome ou apelido..."
-                className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400"
-              />
-            </div>
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Buscar atleta pelo nome ou apelido..."
+                  className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400"
+                />
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setOnlyGoalkeepers((p) => !p)}
-              className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-extrabold border cursor-pointer shrink-0 ${
-                onlyGoalkeepers
-                  ? 'bg-amber-400 text-slate-950 border-amber-400'
-                  : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
-              }`}
-            >
-              Só goleiros
-            </button>
-          </div>
-
-          {filteredRankingCapas.length === 0 ? (
-            <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-8">
-              Nenhum atleta encontrado para os filtros de {selectedYear}.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    <th className="py-2.5 pr-2">#</th>
-                    <th className="py-2.5 px-2">Atleta</th>
-                    <th className="py-2.5 px-2 text-right">Babas</th>
-                    <th className="py-2.5 px-2 text-right">Quadrang.</th>
-                    <th className="py-2.5 px-2 text-right">Camp.</th>
-                    <th className="py-2.5 pl-2 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
-                  {filteredRankingCapas.map((row, idx) => (
-                    <tr
-                      key={row.associado.id}
-                      onClick={() => setDetailPlayerId(row.associado.id)}
-                      className="hover:bg-slate-50 dark:hover:bg-[#071716]/70 cursor-pointer"
-                    >
-                      <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
-                        {idx + 1}º
-                      </td>
-                      <td className="py-3 px-2">
-                        <div className="flex items-center gap-2.5">
-                          {row.associado.fotoDataUrl ? (
-                            <img
-                              src={row.associado.fotoDataUrl}
-                              alt=""
-                              className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-emerald-900/60"
-                            />
-                          ) : (
-                            <div className="w-8 h-8 rounded-lg bg-[#112E2B] text-[#A3E635] flex items-center justify-center font-mono text-[11px] font-extrabold shrink-0">
-                              {(row.associado.apelido || row.associado.nome)
-                                .slice(0, 2)
-                                .toUpperCase()}
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <p className="font-bold text-slate-900 dark:text-white truncate">
-                              {row.associado.apelido || row.associado.nome}
-                            </p>
-                            {(row.associado.ehGoleiro || row.associado.posicao === 'Goleiro') && (
-                              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-300">
-                                Goleiro
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {row.babas}
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {row.quadrangulares}
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {row.campeonatos}
-                      </td>
-                      <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-[#65A30D] dark:text-[#A3E635]">
-                        {row.totalCapas}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {resumoAvulsos.length > 0 && (
-            <div className="pt-3 border-t border-slate-200 dark:border-emerald-900/50 space-y-2">
-              <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Avulsos do dia com pontuação / gols em {selectedYear}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {resumoAvulsos.map((av) => (
-                  <span
-                    key={`${av.avulsoId}-${av.nome}`}
-                    className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {(
+                  [
+                    { id: 'todos', label: 'Todos (Separados)' },
+                    { id: 'linha', label: 'Só Linha' },
+                    { id: 'goleiros', label: 'Só Goleiros' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCapasScopeFilter(opt.id)}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer ${
+                      capasScopeFilter === opt.id
+                        ? opt.id === 'goleiros'
+                          ? 'bg-amber-400 text-slate-950 border-amber-400'
+                          : 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
+                        : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
+                    }`}
                   >
-                    {av.nome}: {av.pontos} pt(s) · {av.gols} gol(s)
-                  </span>
+                    {opt.label}
+                  </button>
                 ))}
               </div>
             </div>
-          )}
+
+            {capasScopeFilter !== 'goleiros' && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="px-2.5 py-1 rounded-lg bg-[#A3E635]/15 border border-[#A3E635]/40 text-[11px] font-extrabold uppercase tracking-wider text-[#3F6212] dark:text-[#A3E635]">
+                    Jogadores de Linha ({filteredCapasLinha.length})
+                  </span>
+                </div>
+
+                {filteredCapasLinha.length === 0 ? (
+                  <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-6">
+                    Nenhum jogador de linha encontrado para {selectedYear}.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 pr-2">#</th>
+                          <th className="py-2.5 px-2">Atleta</th>
+                          <th className="py-2.5 px-2 text-right">Babas</th>
+                          <th className="py-2.5 px-2 text-right">Quadrang.</th>
+                          <th className="py-2.5 px-2 text-right">Camp.</th>
+                          {hasPlanilhaCapasLinha && (
+                            <th className="py-2.5 px-2 text-right">Planilha</th>
+                          )}
+                          <th className="py-2.5 pl-2 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
+                        {filteredCapasLinha.map((row, idx) => (
+                          <tr
+                            key={row.associado.id}
+                            onClick={() => setDetailPlayerId(row.associado.id)}
+                            className="hover:bg-slate-50 dark:hover:bg-[#071716]/70 cursor-pointer"
+                          >
+                            <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
+                              {idx + 1}º
+                            </td>
+                            <td className="py-3 px-2">
+                              <div className="flex items-center gap-2.5">
+                                {row.associado.fotoDataUrl ? (
+                                  <img
+                                    src={row.associado.fotoDataUrl}
+                                    alt=""
+                                    className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-emerald-900/60"
+                                  />
+                                ) : (
+                                  <div className="w-8 h-8 rounded-lg bg-[#112E2B] text-[#A3E635] flex items-center justify-center font-mono text-[11px] font-extrabold shrink-0">
+                                    {(row.associado.apelido || row.associado.nome)
+                                      .slice(0, 2)
+                                      .toUpperCase()}
+                                  </div>
+                                )}
+                                <p className="font-bold text-slate-900 dark:text-white truncate">
+                                  {row.associado.apelido || row.associado.nome}
+                                </p>
+                              </div>
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.babas}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.quadrangulares}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.campeonatos}
+                            </td>
+                            {hasPlanilhaCapasLinha && (
+                              <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                {row.planilhaCapas || 0}
+                              </td>
+                            )}
+                            <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-[#65A30D] dark:text-[#A3E635]">
+                              {row.totalCapas}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {capasScopeFilter !== 'linha' && (
+              <div className="pt-3 border-t border-slate-200 dark:border-emerald-900/50 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                    Quadro Separado · Goleiros ({filteredCapasGoleiros.length})
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Pontuação e estatísticas independentes dos jogadores de linha
+                  </span>
+                </div>
+
+                {filteredCapasGoleiros.length === 0 ? (
+                  <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-5">
+                    Nenhum goleiro encontrado para {selectedYear}.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 pr-2">#</th>
+                          <th className="py-2.5 px-2">Goleiro</th>
+                          <th className="py-2.5 px-2 text-right">Babas</th>
+                          <th className="py-2.5 px-2 text-right">Quad.</th>
+                          <th className="py-2.5 px-2 text-right">Camp.</th>
+                          <th className="py-2.5 px-2 text-right">Planilha</th>
+                          <th className="py-2.5 px-2 text-right">Jogos</th>
+                          <th className="py-2.5 px-2 text-right">Gols Sofr.</th>
+                          <th className="py-2.5 pl-2 text-right">Capas</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
+                        {filteredCapasGoleiros.map((row, idx) => (
+                          <tr
+                            key={row.associado.id}
+                            onClick={() => setDetailPlayerId(row.associado.id)}
+                            className="hover:bg-amber-500/5 cursor-pointer"
+                          >
+                            <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
+                              {idx + 1}º
+                            </td>
+                            <td className="py-3 px-2">
+                              <div className="flex items-center gap-2.5">
+                                {row.associado.fotoDataUrl ? (
+                                  <img
+                                    src={row.associado.fotoDataUrl}
+                                    alt=""
+                                    className="w-8 h-8 rounded-lg object-cover shrink-0 border border-amber-400/50"
+                                  />
+                                ) : (
+                                  <div className="w-8 h-8 rounded-lg bg-amber-400/20 text-amber-700 dark:text-amber-300 flex items-center justify-center font-mono text-[11px] font-extrabold shrink-0">
+                                    {(row.associado.apelido || row.associado.nome)
+                                      .slice(0, 2)
+                                      .toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <p className="font-bold text-slate-900 dark:text-white truncate">
+                                    {row.associado.apelido || row.associado.nome}
+                                  </p>
+                                  <span className="text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                                    Goleiro
+                                  </span>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.babas}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.quadrangulares}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.campeonatos}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.planilhaCapas || 0}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.jogosPlanilha || 0}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.golsSofridos || 0}
+                            </td>
+                            <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-amber-600 dark:text-amber-300">
+                              {row.totalCapas}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {resumoAvulsos.length > 0 && (
+              <div className="pt-3 border-t border-slate-200 dark:border-emerald-900/50 space-y-2">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Avulsos do dia com pontuação / gols em {selectedYear}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {resumoAvulsos.map((av) => (
+                    <span
+                      key={`${av.avulsoId}-${av.nome}`}
+                      className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      {av.nome}: {av.pontos} pt(s) · {av.gols} gol(s)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* VIEW 2: ARTILHARIA DO ANO */}
+      {/* VIEW 2: ARTILHARIA DO ANO (LINHA & GOLEIROS SEPARADOS) */}
       {effectiveView === 'artilharia' && (
         <div className="bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-4">
           {topScorerYear && (
@@ -817,13 +1045,16 @@ export function CapasDoAnoTab({
             >
               <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
-                  Artilheiro do Ano · {selectedYear}
+                  Artilheiro do Ano (Linha) · {selectedYear}
                 </p>
                 <p className="font-display text-lg font-extrabold text-white mt-0.5">
                   {topScorerYear.associado.apelido || topScorerYear.associado.nome}
                 </p>
                 <p className="text-[11px] text-slate-300 mt-0.5">
                   Babas: {topScorerYear.golsBabas} · Quadrangulares: {topScorerYear.golsQuadrangulares} · Campeonato: {topScorerYear.golsCampeonato}
+                  {(topScorerYear.golsPlanilha || 0) > 0
+                    ? ` · Planilha: ${topScorerYear.golsPlanilha}`
+                    : ''}
                 </p>
               </div>
               <span className="px-3.5 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-mono text-sm font-extrabold shrink-0">
@@ -869,59 +1100,154 @@ export function CapasDoAnoTab({
             </div>
           </div>
 
-          {filteredArtilharia.length === 0 ? (
-            <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-8">
-              Nenhum gol contabilizado em {selectedYear} para este filtro.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    <th className="py-2.5 pr-2">#</th>
-                    <th className="py-2.5 px-2">Atleta</th>
-                    <th className="py-2.5 px-2 text-right">Babas</th>
-                    <th className="py-2.5 px-2 text-right">Quad.</th>
-                    <th className="py-2.5 px-2 text-right">Camp.</th>
-                    <th className="py-2.5 px-2 text-right">Média/ev.</th>
-                    <th className="py-2.5 pl-2 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
-                  {filteredArtilharia.map((row, idx) => (
-                    <tr
-                      key={row.associado.id}
-                      onClick={() => setDetailPlayerId(row.associado.id)}
-                      className="hover:bg-slate-50 dark:hover:bg-[#071716]/70 cursor-pointer"
-                    >
-                      <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
-                        {idx + 1}º
-                      </td>
-                      <td className="py-3 px-2 font-bold text-slate-900 dark:text-white">
-                        {row.associado.apelido || row.associado.nome}
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {row.golsBabas}
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {row.golsQuadrangulares}
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {row.golsCampeonato}
-                      </td>
-                      <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {row.mediaPorEvento.toFixed(2)}
-                      </td>
-                      <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-amber-600 dark:text-amber-300">
-                        {row.totalGols}
-                      </td>
+          <div className="space-y-2.5">
+            <span className="inline-block px-2.5 py-1 rounded-lg bg-[#A3E635]/15 border border-[#A3E635]/40 text-[11px] font-extrabold uppercase tracking-wider text-[#3F6212] dark:text-[#A3E635]">
+              Artilharia — Jogadores de Linha ({filteredArtilhariaLinha.length})
+            </span>
+
+            {filteredArtilhariaLinha.length === 0 ? (
+              <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-6">
+                Nenhum gol de jogador de linha contabilizado em {selectedYear} para este filtro.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 pr-2">#</th>
+                      <th className="py-2.5 px-2">Atleta</th>
+                      <th className="py-2.5 px-2 text-right">Babas</th>
+                      <th className="py-2.5 px-2 text-right">Quad.</th>
+                      <th className="py-2.5 px-2 text-right">Camp.</th>
+                      {hasPlanilhaGolsLinha && (
+                        <th className="py-2.5 px-2 text-right">Planilha</th>
+                      )}
+                      <th className="py-2.5 px-2 text-right">Média/ev.</th>
+                      <th className="py-2.5 pl-2 text-right">Total</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
+                    {filteredArtilhariaLinha.map((row, idx) => (
+                      <tr
+                        key={row.associado.id}
+                        onClick={() => setDetailPlayerId(row.associado.id)}
+                        className="hover:bg-slate-50 dark:hover:bg-[#071716]/70 cursor-pointer"
+                      >
+                        <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
+                          {idx + 1}º
+                        </td>
+                        <td className="py-3 px-2 font-bold text-slate-900 dark:text-white">
+                          {row.associado.apelido || row.associado.nome}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {row.golsBabas}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {row.golsQuadrangulares}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {row.golsCampeonato}
+                        </td>
+                        {hasPlanilhaGolsLinha && (
+                          <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {row.golsPlanilha || 0}
+                          </td>
+                        )}
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {row.mediaPorEvento.toFixed(2)}
+                        </td>
+                        <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-amber-600 dark:text-amber-300">
+                          {row.totalGols}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Quadro separado de Goleiros na mesma tela */}
+          <div className="pt-3 border-t border-slate-200 dark:border-emerald-900/50 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                Quadro Separado · Goleiros ({filteredArtilhariaGoleiros.length})
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Gols, jogos e gols sofridos dos goleiros sem misturar com a linha
+              </span>
             </div>
-          )}
+
+            {filteredArtilhariaGoleiros.length === 0 ? (
+              <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-5">
+                Nenhum dado de goleiro registrado em {selectedYear} para este filtro.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 pr-2">#</th>
+                      <th className="py-2.5 px-2">Goleiro</th>
+                      <th className="py-2.5 px-2 text-right">Jogos</th>
+                      <th className="py-2.5 px-2 text-right">Gols Sofr.</th>
+                      <th className="py-2.5 px-2 text-right">Babas</th>
+                      <th className="py-2.5 px-2 text-right">Camp.</th>
+                      <th className="py-2.5 pl-2 text-right">Gols</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
+                    {filteredArtilhariaGoleiros.map((row, idx) => (
+                      <tr
+                        key={row.associado.id}
+                        onClick={() => setDetailPlayerId(row.associado.id)}
+                        className="hover:bg-amber-500/5 cursor-pointer"
+                      >
+                        <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
+                          {idx + 1}º
+                        </td>
+                        <td className="py-3 px-2 font-bold text-slate-900 dark:text-white">
+                          {row.associado.apelido || row.associado.nome}{' '}
+                          <span className="text-[10px] font-bold text-amber-600 dark:text-amber-300">
+                            (GOL)
+                          </span>
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {row.eventosDisputados}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {row.golsSofridos || 0}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {row.golsBabas}
+                        </td>
+                        <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          {row.golsCampeonato}
+                        </td>
+                        <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-amber-600 dark:text-amber-300">
+                          {row.totalGols}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
+      )}
+
+      {/* VIEW 2B: IMPORTAR PLANILHA POR IMAGEM (UPLOAD / CTRL+V) */}
+      {effectiveView === 'imagem' && canUseImageImport && onSavePlanilhaRegistros && (
+        <CapasImagemImportPanel
+          selectedYear={selectedYear}
+          onChangeYear={setSelectedYear}
+          availableYears={availableYears}
+          associados={associados}
+          planilhaRegistros={planilhaRegistros}
+          onSavePlanilhaRegistros={onSavePlanilhaRegistros}
+          onAssignApelidoAssociado={onAssignApelidoAssociado}
+        />
       )}
 
       {/* VIEW 3: EVENTOS (SOMENTE YURI) */}
@@ -1169,25 +1495,30 @@ export function CapasDoAnoTab({
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 p-3.5">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#65A30D] dark:text-[#A3E635]">
-                  Capas no ano
+                  Capas no ano {isAtletaGoleiro(detailPlayer) ? '(Goleiro)' : ''}
                 </p>
                 <p className="font-mono text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
                   {detailCapasRow?.totalCapas ?? 0}
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                   Babas: {detailCapasRow?.babas ?? 0} · Quad.: {detailCapasRow?.quadrangulares ?? 0} · Camp.: {detailCapasRow?.campeonatos ?? 0}
+                  {(detailCapasRow?.planilhaCapas || 0) > 0 ? ` · Planilha: ${detailCapasRow?.planilhaCapas}` : ''}
                 </p>
               </div>
 
               <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 p-3.5">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                  Gols no ano
+                  {isAtletaGoleiro(detailPlayer) ? 'Desempenho & Gols' : 'Gols no ano'}
                 </p>
                 <p className="font-mono text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
                   {detailGolsRow?.totalGols ?? 0}
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                   Babas: {detailGolsRow?.golsBabas ?? 0} · Quad.: {detailGolsRow?.golsQuadrangulares ?? 0} · Camp.: {detailGolsRow?.golsCampeonato ?? 0}
+                  {(detailGolsRow?.golsPlanilha || 0) > 0 ? ` · Planilha: ${detailGolsRow?.golsPlanilha}` : ''}
+                  {isAtletaGoleiro(detailPlayer) && (detailCapasRow?.golsSofridos || detailGolsRow?.golsSofridos)
+                    ? ` · Gols Sofridos: ${detailCapasRow?.golsSofridos || detailGolsRow?.golsSofridos || 0}`
+                    : ''}
                 </p>
               </div>
             </div>

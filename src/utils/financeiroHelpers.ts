@@ -130,6 +130,15 @@ function normalizeIsoDate(raw?: string | null, fallback = '2026-12-05'): string 
   return fallback;
 }
 
+export function isMultaDisciplinarAtiva(
+  proc: Pick<ProcessoDisciplinarAnual, 'geraMulta' | 'valorMulta' | 'decisaoMulta' | 'statusMulta'>
+): boolean {
+  if (!proc.geraMulta || !proc.valorMulta || proc.valorMulta <= 0) return false;
+  if (proc.decisaoMulta === 'nao_aplicada' || proc.decisaoMulta === 'dispensada') return false;
+  if (proc.statusMulta === 'isento' || proc.statusMulta === 'dispensada') return false;
+  return true;
+}
+
 export function buildAutoEntradasEAreceber(params: {
   pagamentos: Pagamento[];
   participacoesMensais: ParticipacaoMensal[];
@@ -289,8 +298,7 @@ export function buildAutoEntradasEAreceber(params: {
 
   // Multas da Comissão Disciplinar (sem duplicar registros já lançados em pagamentos)
   for (const proc of disciplinaProcessos) {
-    if (!proc.geraMulta || !proc.valorMulta || proc.valorMulta <= 0) continue;
-    if (proc.status === 'absolvido' || proc.statusMulta === 'isento') continue;
+    if (!isMultaDisciplinarAtiva(proc) || !proc.valorMulta) continue;
     const expectedPagId = proc.pagamentoMultaId || `pag-multa-${proc.id}`;
     if (seenPagamentoIds.has(expectedPagId)) continue;
 

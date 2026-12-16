@@ -19,6 +19,7 @@ import {
   isJogadorLinhaElegivel,
   podeVerNotaDoJogador,
 } from '../utils/notasJogadores';
+import { getAssociadoApelidosList } from '../utils/tournamentEngine';
 import { TeamEscudo } from './TeamEscudo';
 
 interface AssociadosTabProps {
@@ -98,9 +99,13 @@ export function AssociadosTab({
           if (filtroTipo === 'convidados' && (a.ehAssociadoOficial || isPend)) return false;
         }
         if (!q) return true;
+        const aliasesMatch = getAssociadoApelidosList(a).some((al) =>
+          al.toLowerCase().includes(q)
+        );
         return (
           a.nome.toLowerCase().includes(q) ||
           a.apelido.toLowerCase().includes(q) ||
+          aliasesMatch ||
           (isDirecao && a.telefone.includes(q)) ||
           (teamMap.get(a.timeId || '')?.nomeTime || '').toLowerCase().includes(q)
         );
@@ -452,6 +457,11 @@ export function AssociadosTab({
                     {team ? ` · ${team.nomeTime} (#${a.numeroCamisa ?? '-'})` : ' · Baba Semanal'}
                   </span>
                 </p>
+                {getAssociadoApelidosList(a).length > 0 && (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                    Apelidos: {getAssociadoApelidosList(a).join(', ')}
+                  </p>
+                )}
                 {isDirecao && a.telefone && (
                   <p className="text-[11px] font-mono text-[#65A30D] dark:text-[#A3E635] flex items-center gap-1">
                     <Phone className="w-3 h-3" />

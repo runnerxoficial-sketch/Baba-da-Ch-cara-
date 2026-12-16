@@ -6,14 +6,17 @@ import {
   CheckCircle2,
   KeyRound,
   Phone,
+  Plus,
   RotateCcw,
   Scale,
   Star,
+  Tag,
   Trophy,
   X,
 } from 'lucide-react';
 import {
   Associado,
+  CampeaoElencoItem,
   CampeaoHistorico,
   CredencialAcessoRegistro,
   Jogo,
@@ -21,6 +24,7 @@ import {
   NivelAcesso,
   NotaResumoDoc,
   ProcessoDisciplinarAnual,
+  RecopaEdicao,
   SumulaJogo,
   TimeCampeonato,
 } from '../types/club';
@@ -31,7 +35,11 @@ import {
   normalizarCelular,
   SENHA_PADRAO_UNICA,
 } from '../utils/phoneAuth';
-import { formatBRL, formatDataBR } from '../utils/financeiroHelpers';
+import {
+  formatBRL,
+  formatDataBR,
+  isMultaDisciplinarAtiva,
+} from '../utils/financeiroHelpers';
 import {
   formatNotaMediaPt,
   isJogadorLinhaElegivel,
@@ -40,7 +48,15 @@ import {
 import {
   calcularTitulosEParticipacoesJogador,
   EstatisticaJogador,
+  getAssociadoApelidosList,
+  getRecopaEdicaoVencedora,
+  normalizePersonToken,
 } from '../utils/tournamentEngine';
+import {
+  ComissaoDecisaoModal,
+  ComissaoStatusBadge,
+  getComissaoDecisaoSummary,
+} from './ComissaoDecisaoModal';
 import { TeamEscudo } from './TeamEscudo';
 
 interface AssociadoPerfilModalProps {
@@ -50,8 +66,11 @@ interface AssociadoPerfilModalProps {
   time?: TimeCampeonato;
   nivelAcesso: NivelAcesso;
   currentUserId?: string;
+  loggedAssociado?: Associado | null;
   campeonatoAtualRotulo: string;
   campeoesHistoricos?: CampeaoHistorico[];
+  recopas?: RecopaEdicao[];
+  associados?: Associado[];
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
   jogos?: Jogo[];
   eventos?: JogoEvento[];
@@ -60,6 +79,11 @@ interface AssociadoPerfilModalProps {
   notasResumo?: NotaResumoDoc | null;
   notasResumoAno?: number;
   onUpdateAssociado: (id: string, patch: Partial<Associado>) => void;
+  onUpdateProcesso?: (id: string, patch: Partial<ProcessoDisciplinarAnual>) => void;
+  onAddCampeaoHistorico?: (novo: Omit<CampeaoHistorico, 'id'>) => void;
+  onUpdateCampeaoHistorico?: (id: string, patch: Partial<CampeaoHistorico>) => void;
+  onAddRecopa?: (nova: Omit<RecopaEdicao, 'id'>) => void;
+  onUpdateRecopa?: (id: string, patch: Partial<RecopaEdicao>) => void;
   onResetOrSetUserPassword?: (params: {
     associadoId: string;
     novaSenha?: string;
@@ -84,7 +108,7 @@ async function comprimirFotoParaBase64(file: File): Promise<string> {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxSide = 220;
+        const maxSide = 180;
         const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -97,7 +121,12 @@ async function comprimirFotoParaBase64(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
+        const webp = canvas.toDataURL('image/webp', 0.8);
+        if (webp.startsWith('data:image/webp')) {
+          resolve(webp);
+          return;
+        }
+        resolve(canvas.toDataURL('image/jpeg', 0.76));
       };
       img.onerror = () => reject(new Error('Falha ao carregar imagem'));
       img.src = String(reader.result);
@@ -114,20 +143,47 @@ export function AssociadoPerfilModal({
   time,
   nivelAcesso,
   currentUserId,
+  loggedAssociado = null,
   campeonatoAtualRotulo,
   campeoesHistoricos = [],
+  recopas = [],
+  associados = [],
   disciplinaProcessos = [],
   jogos = [],
   credenciaisAcesso = {},
   notasResumo,
   notasResumoAno,
   onUpdateAssociado,
+  onUpdateProcesso,
+  onAddCampeaoHistorico,
+  onUpdateCampeaoHistorico,
+  onAddRecopa,
+  onUpdateRecopa,
   onResetOrSetUserPassword,
 }: AssociadoPerfilModalProps) {
   const [apelido, setApelido] = useState(associado?.apelido || '');
   const [posicao, setPosicao] = useState<Associado['posicao']>(associado?.posicao || 'Linha');
   const [telefoneDraft, setTelefoneDraft] = useState(associado?.telefone || '');
+  const [apelidosDraftList, setApelidosDraftList] = useState<string[]>(() =>
+    getAssociadoApelidosList(associado)
+  );
+  const [novoApelidoInput, setNovoApelidoInput] = useState('');
   const [editOpen, setEditOpen] = useState(false);
+  const [comissaoModalProcId, setComissaoModalProcId] = useState<string | null>(null);
+  const [assignTitleOpen, setAssignTitleOpen] = useState(false);
+  const [assignMode, setAssignMode] = useState<'recopa' | 'campeonato'>('recopa');
+  const [assignRecopaTarget, setAssignRecopaTarget] = useState<string>(
+    recopas[0]?.id || '__nova__'
+  );
+  const [assignRecopaAno, setAssignRecopaAno] = useState<string>('2025');
+  const [assignRecopaTitulo, setAssignRecopaTitulo] = useState<string>('Recopa dos Campeões');
+  const [assignRecopaTime, setAssignRecopaTime] = useState<string>('');
+  const [assignCampId, setAssignCampId] = useState<string>(
+    campeoesHistoricos[0]?.id || ''
+  );
+  const [assignEhCapitao, setAssignEhCapitao] = useState(false);
+  const [assignEhGoleiro, setAssignEhGoleiro] = useState(false);
+  const [assignMsg, setAssignMsg] = useState<string | null>(null);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [senhaAtualDraft, setSenhaAtualDraft] = useState('');
   const [novaSenhaDraft, setNovaSenhaDraft] = useState('');
@@ -140,12 +196,28 @@ export function AssociadoPerfilModal({
 
   const historicoAtleta = useMemo(() => {
     if (!associado) return null;
-    return calcularTitulosEParticipacoesJogador(associado, campeoesHistoricos, {
-      rotuloEdicao: campeonatoAtualRotulo,
-      tema: '',
-      participou: Boolean(time),
-    });
-  }, [associado, campeoesHistoricos, campeonatoAtualRotulo, time]);
+    return calcularTitulosEParticipacoesJogador(
+      associado,
+      campeoesHistoricos,
+      {
+        rotuloEdicao: campeonatoAtualRotulo,
+        tema: '',
+        participou: Boolean(time),
+      },
+      recopas,
+      associados
+    );
+  }, [associado, campeoesHistoricos, recopas, associados, campeonatoAtualRotulo, time]);
+
+  const titulosCampeonatos = useMemo(
+    () => (historicoAtleta?.titulos || []).filter((t) => t.tipo !== 'recopa'),
+    [historicoAtleta]
+  );
+
+  const titulosRecopas = useMemo(
+    () => (historicoAtleta?.titulos || []).filter((t) => t.tipo === 'recopa'),
+    [historicoAtleta]
+  );
 
   const timelineEdicoes = useMemo(() => {
     if (!associado || !historicoAtleta) return [];
@@ -153,7 +225,7 @@ export function AssociadoPerfilModal({
       id: string;
       rotulo: string;
       detalhe: string;
-      status: 'em_disputa' | 'campeao' | 'participou';
+      status: 'em_disputa' | 'campeao' | 'recopa' | 'participou';
     }> = [];
 
     if (time || (stats?.jogos ?? 0) > 0) {
@@ -169,13 +241,16 @@ export function AssociadoPerfilModal({
     }
 
     for (const t of historicoAtleta.titulos) {
+      const isRecopa = t.tipo === 'recopa';
       items.push({
         id: t.campeaoId,
-        rotulo: `${t.rotuloEdicao}${t.temaCampeonato ? ` · ${t.temaCampeonato}` : ''}`,
-        detalhe: `Campeão pelo ${t.nomeTimeCampeao}${t.ehCapitao ? ' (Capitão)' : ''}${
-          t.ehGoleiro ? ' (Goleiro)' : ''
-        }`,
-        status: 'campeao',
+        rotulo: isRecopa
+          ? t.rotuloEdicao
+          : `${t.rotuloEdicao}${t.temaCampeonato ? ` · ${t.temaCampeonato}` : ''}`,
+        detalhe: `${isRecopa ? 'Campeão da Recopa' : 'Campeão'} pelo ${t.nomeTimeCampeao}${
+          t.ehCapitao ? ' (Capitão)' : ''
+        }${t.ehGoleiro ? ' (Goleiro)' : ''}`,
+        status: isRecopa ? 'recopa' : 'campeao',
       });
     }
 
@@ -195,7 +270,7 @@ export function AssociadoPerfilModal({
         (p) =>
           p.suspensaoStatus === 'pendente' &&
           p.suspensaoBabas > 0 &&
-          p.status !== 'absolvido'
+          (p.status !== 'absolvido' || p.suspensaoDecisao === 'aplicada')
       ),
     [processosAtleta]
   );
@@ -295,6 +370,136 @@ export function AssociadoPerfilModal({
     }
   };
 
+  const apelidosExibidos = useMemo(
+    () => getAssociadoApelidosList(associado),
+    [associado]
+  );
+
+  const handleAddApelidoTag = () => {
+    const raw = novoApelidoInput.trim();
+    if (!raw) return;
+    const normNew = normalizePersonToken(raw);
+    const exists = apelidosDraftList.some(
+      (item) => normalizePersonToken(item) === normNew || item.toLowerCase() === raw.toLowerCase()
+    );
+    if (!exists) {
+      setApelidosDraftList((prev) => [...prev, raw]);
+    }
+    setNovoApelidoInput('');
+  };
+
+  const handleRemoveApelidoTag = (index: number) => {
+    setApelidosDraftList((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleAssignTitleToProfile = () => {
+    if (!isDirecao || !associado) return;
+    setAssignMsg(null);
+    const playerName = associado.apelido || associado.nome;
+    const newElencoEntry: CampeaoElencoItem = {
+      id: `el-prof-${associado.id}-${Date.now()}`,
+      nome: playerName,
+      associadoId: associado.id,
+      ehCapitao: assignEhCapitao || undefined,
+      ehGoleiro: assignEhGoleiro || undefined,
+    };
+
+    const mergeIntoRoster = (base: CampeaoElencoItem[]): CampeaoElencoItem[] => {
+      const exists = base.some(
+        (item) =>
+          item.associadoId === associado.id ||
+          normalizePersonToken(item.nome) === normalizePersonToken(playerName)
+      );
+      if (exists) {
+        return base.map((item) =>
+          item.associadoId === associado.id ||
+          normalizePersonToken(item.nome) === normalizePersonToken(playerName)
+            ? {
+                ...item,
+                associadoId: associado.id,
+                ehCapitao: assignEhCapitao || item.ehCapitao,
+                ehGoleiro: assignEhGoleiro || item.ehGoleiro,
+              }
+            : item
+        );
+      }
+      return [...base, newElencoEntry];
+    };
+
+    if (assignMode === 'recopa') {
+      if (assignRecopaTarget === '__nova__') {
+        if (!onAddRecopa) return;
+        const anoNum = Math.max(2015, Number(assignRecopaAno) || new Date().getFullYear());
+        const winnerName = assignRecopaTime.trim() || 'Time Campeão';
+        onAddRecopa({
+          ano: anoNum,
+          titulo: assignRecopaTitulo.trim() || `Recopa ${anoNum}`,
+          campeao1Semestre: winnerName,
+          tema1Semestre: `${anoNum}/1`,
+          campeao2Semestre: 'Adversário',
+          tema2Semestre: `${anoNum}/2`,
+          placar1Semestre: null,
+          placar2Semestre: null,
+          vencedorRecopa: winnerName,
+          elencoDetalhado: [newElencoEntry],
+        });
+        setAssignMsg(`Recopa ${anoNum} cadastrada e vinculada a ${playerName} ✔`);
+        setAssignTitleOpen(false);
+        return;
+      }
+
+      const targetRecopa = recopas.find((r) => r.id === assignRecopaTarget);
+      if (!targetRecopa || !onUpdateRecopa) return;
+      const baseRoster: CampeaoElencoItem[] =
+        targetRecopa.elencoDetalhado && targetRecopa.elencoDetalhado.length > 0
+          ? targetRecopa.elencoDetalhado
+          : (() => {
+              const edVencedora = getRecopaEdicaoVencedora(targetRecopa, campeoesHistoricos);
+              if (!edVencedora) return [];
+              if (edVencedora.elencoDetalhado && edVencedora.elencoDetalhado.length > 0) {
+                return edVencedora.elencoDetalhado;
+              }
+              return (edVencedora.jogadoresCampeoes || []).map((n, idx) => ({
+                id: `el-rec-${targetRecopa.id}-${idx}`,
+                nome: n,
+              }));
+            })();
+      const winnerFixed =
+        targetRecopa.vencedorRecopa &&
+        !targetRecopa.vencedorRecopa.toLowerCase().includes('preencher') &&
+        !targetRecopa.vencedorRecopa.toLowerCase().includes('definir')
+          ? targetRecopa.vencedorRecopa
+          : assignRecopaTime.trim() || targetRecopa.campeao1Semestre || 'Campeão';
+      onUpdateRecopa(targetRecopa.id, {
+        vencedorRecopa: winnerFixed,
+        elencoDetalhado: mergeIntoRoster(baseRoster),
+      });
+      setAssignMsg(`RECOPA ${targetRecopa.ano} atribuída ao perfil ✔`);
+      setAssignTitleOpen(false);
+      return;
+    }
+
+    const targetCamp = campeoesHistoricos.find((c) => c.id === assignCampId);
+    if (!targetCamp || !onUpdateCampeaoHistorico) return;
+    const baseCampRoster: CampeaoElencoItem[] =
+      targetCamp.elencoDetalhado && targetCamp.elencoDetalhado.length > 0
+        ? targetCamp.elencoDetalhado
+        : (targetCamp.jogadoresCampeoes || []).map((n, idx) => ({
+            id: `el-camp-${targetCamp.id}-${idx}`,
+            nome: n,
+          }));
+    const updatedRoster = mergeIntoRoster(baseCampRoster);
+    const updatedNames = Array.from(
+      new Set([...(targetCamp.jogadoresCampeoes || []), playerName])
+    );
+    onUpdateCampeaoHistorico(targetCamp.id, {
+      elencoDetalhado: updatedRoster,
+      jogadoresCampeoes: updatedNames,
+    });
+    setAssignMsg(`${targetCamp.rotuloEdicao} atribuído ao perfil ✔`);
+    setAssignTitleOpen(false);
+  };
+
   const handleSaveEdit = () => {
     if (!canEditProfile) return;
     const patch: Partial<Associado> = {
@@ -304,6 +509,23 @@ export function AssociadoPerfilModal({
     };
     if (isDirecao) {
       patch.telefone = normalizarCelular(telefoneDraft);
+      const pendingTyped = novoApelidoInput.trim();
+      const combined = pendingTyped
+        ? [...apelidosDraftList, pendingTyped]
+        : [...apelidosDraftList];
+      const deduped: string[] = [];
+      const seen = new Set<string>();
+      for (const item of combined) {
+        const clean = item.trim();
+        if (!clean) continue;
+        const norm = normalizePersonToken(clean) || clean.toLowerCase();
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        deduped.push(clean);
+      }
+      patch.apelidos = deduped;
+      patch.apelidosHistoricos = deduped;
+      setNovoApelidoInput('');
     }
     onUpdateAssociado(associado.id, patch);
     setEditOpen(false);
@@ -389,6 +611,12 @@ export function AssociadoPerfilModal({
               <p className="text-xs text-slate-300">
                 Apelido: {associado.apelido || associado.nome} · {associado.posicao}
               </p>
+              {apelidosExibidos.length > 0 && (
+                <p className="text-[11px] text-slate-300/90 mt-0.5 flex flex-wrap items-center gap-1">
+                  <Tag className="w-3 h-3 text-[#A3E635] shrink-0" />
+                  <span>Também chamado de: {apelidosExibidos.join(', ')}</span>
+                </p>
+              )}
               {isDirecao && associado.telefone && (
                 <p className="text-xs text-slate-300 font-mono flex items-center gap-1 mt-0.5">
                   <Phone className="w-3 h-3 text-[#A3E635]" />
@@ -540,42 +768,237 @@ export function AssociadoPerfilModal({
           )}
 
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716]/70 border border-slate-200 dark:border-emerald-900/50 space-y-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635] shrink-0" />
                 <span className="font-bold text-slate-900 dark:text-white">
                   Títulos &amp; Edições Disputadas
                 </span>
               </div>
-              <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] text-[11px] font-extrabold tabular-nums">
-                {historicoAtleta?.totalTitulos ?? 0} título(s)
-              </span>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {(historicoAtleta?.totalRecopas ?? 0) > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/45 text-amber-700 dark:text-amber-300 text-[11px] font-extrabold tabular-nums">
+                    {historicoAtleta?.totalRecopas} Recopa(s)
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] text-[11px] font-extrabold tabular-nums">
+                  {historicoAtleta?.totalTitulos ?? 0} título(s)
+                </span>
+                {isDirecao && (onUpdateRecopa || onAddRecopa || onUpdateCampeaoHistorico) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAssignMsg(null);
+                      setAssignRecopaTarget(recopas[0]?.id || '__nova__');
+                      setAssignCampId(campeoesHistoricos[0]?.id || '');
+                      setAssignTitleOpen((v) => !v);
+                    }}
+                    className="px-2 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Atribuir Título / Recopa</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            {historicoAtleta && historicoAtleta.titulos.length > 0 ? (
-              <div className="space-y-1.5">
-                {historicoAtleta.titulos.map((t) => (
-                  <div
-                    key={t.campeaoId}
-                    className="px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-slate-900 dark:text-white truncate">
-                        {t.rotuloEdicao} — {t.nomeTimeCampeao}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {t.temaCampeonato}
-                        {t.ehCapitao ? ' · Capitão' : ''}
-                        {t.ehGoleiro ? ' · Goleiro' : ''}
-                      </p>
-                    </div>
-                    {t.confirmar && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[10px] font-bold shrink-0">
-                        Confirmar
-                      </span>
+            {assignMsg && (
+              <p className="text-[11px] font-bold text-emerald-700 dark:text-[#A3E635]">
+                {assignMsg}
+              </p>
+            )}
+
+            {isDirecao && assignTitleOpen && (
+              <div className="p-3 rounded-xl bg-white dark:bg-[#0C2422] border border-[#A3E635]/50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#65A30D] dark:text-[#A3E635]">
+                    Atribuir título diretamente ao perfil
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setAssignMode('recopa')}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                        assignMode === 'recopa'
+                          ? 'bg-amber-400 text-[#071716]'
+                          : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Recopa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssignMode('campeonato')}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                        assignMode === 'campeonato'
+                          ? 'bg-[#A3E635] text-[#071716]'
+                          : 'bg-slate-100 dark:bg-[#071716] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Campeonato / Copa
+                    </button>
+                  </div>
+                </div>
+
+                {assignMode === 'recopa' ? (
+                  <div className="space-y-2">
+                    <select
+                      value={assignRecopaTarget}
+                      onChange={(e) => setAssignRecopaTarget(e.target.value)}
+                      className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-semibold text-slate-900 dark:text-white"
+                    >
+                      {recopas.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          RECOPA {r.ano} — {r.vencedorRecopa || 'Vencedor a definir'}
+                        </option>
+                      ))}
+                      {onAddRecopa && (
+                        <option value="__nova__">+ Cadastrar nova Recopa</option>
+                      )}
+                    </select>
+
+                    {assignRecopaTarget === '__nova__' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="number"
+                          value={assignRecopaAno}
+                          onChange={(e) => setAssignRecopaAno(e.target.value)}
+                          placeholder="Ano"
+                          className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={assignRecopaTitulo}
+                          onChange={(e) => setAssignRecopaTitulo(e.target.value)}
+                          placeholder="Título (ex.: Recopa 2025)"
+                          className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="text"
+                          value={assignRecopaTime}
+                          onChange={(e) => setAssignRecopaTime(e.target.value)}
+                          placeholder="Time vencedor"
+                          className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
                     )}
                   </div>
-                ))}
+                ) : (
+                  <select
+                    value={assignCampId}
+                    onChange={(e) => setAssignCampId(e.target.value)}
+                    className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#071716] text-xs font-semibold text-slate-900 dark:text-white"
+                  >
+                    {campeoesHistoricos.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.rotuloEdicao} — {c.nomeTimeCampeao} ({c.ano || 's/ ano'})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-3 text-slate-700 dark:text-slate-200">
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={assignEhCapitao}
+                        onChange={(e) => setAssignEhCapitao(e.target.checked)}
+                      />
+                      <span>Capitão</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={assignEhGoleiro}
+                        onChange={(e) => setAssignEhGoleiro(e.target.checked)}
+                      />
+                      <span>Goleiro</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAssignTitleOpen(false)}
+                      className="min-h-[34px] px-3 rounded-lg bg-slate-200 dark:bg-[#112E2B] text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                    >
+                      Fechar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAssignTitleToProfile}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#A3E635] text-[#071716] text-xs font-extrabold cursor-pointer"
+                    >
+                      Vincular ao Perfil
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {historicoAtleta && historicoAtleta.titulos.length > 0 ? (
+              <div className="space-y-2.5">
+                {titulosCampeonatos.length > 0 && (
+                  <div className="space-y-1.5">
+                    {titulosRecopas.length > 0 && (
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Campeonatos &amp; Copas ({titulosCampeonatos.length})
+                      </p>
+                    )}
+                    {titulosCampeonatos.map((t) => (
+                      <div
+                        key={t.campeaoId}
+                        className="px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 dark:text-white truncate">
+                            {t.rotuloEdicao} — {t.nomeTimeCampeao}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {t.temaCampeonato}
+                            {t.ehCapitao ? ' · Capitão' : ''}
+                            {t.ehGoleiro ? ' · Goleiro' : ''}
+                          </p>
+                        </div>
+                        {t.confirmar && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-600 dark:text-amber-300 text-[10px] font-bold shrink-0">
+                            Confirmar
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {titulosRecopas.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-slate-200/70 dark:border-emerald-900/40">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                      Recopas ({titulosRecopas.length})
+                    </p>
+                    {titulosRecopas.map((t) => (
+                      <div
+                        key={t.campeaoId}
+                        className="px-2.5 py-2 rounded-lg bg-amber-400/10 border border-amber-400/40 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-1.5 py-0.5 rounded bg-amber-400 text-[#071716] text-[9px] font-extrabold uppercase shrink-0">
+                              Recopa
+                            </span>
+                            <p className="font-bold text-slate-900 dark:text-white truncate">
+                              {t.rotuloEdicao} — {t.nomeTimeCampeao}
+                            </p>
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                            {t.temaCampeonato}
+                            {t.ehCapitao ? ' · Capitão' : ''}
+                            {t.ehGoleiro ? ' · Goleiro' : ''}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -608,12 +1031,18 @@ export function AssociadoPerfilModal({
                       </span>
                       <span
                         className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
-                          ev.status === 'campeao'
+                          ev.status === 'recopa'
+                            ? 'bg-amber-400/25 text-amber-700 dark:text-amber-300'
+                            : ev.status === 'campeao'
                             ? 'bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635]'
                             : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
                         }`}
                       >
-                        {ev.status === 'campeao' ? 'Campeão' : 'Em disputa'}
+                        {ev.status === 'recopa'
+                          ? 'Recopa'
+                          : ev.status === 'campeao'
+                          ? 'Campeão'
+                          : 'Em disputa'}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">{ev.detalhe}</p>
@@ -637,31 +1066,52 @@ export function AssociadoPerfilModal({
                 )}
               </div>
               <div className="space-y-1.5">
-                {processosAtleta.slice(0, 4).map((proc) => (
-                  <div
-                    key={proc.id}
-                    className="px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 space-y-0.5"
-                  >
-                    <p className="font-bold text-slate-900 dark:text-white">
-                      {formatDataBR(proc.dataIso)} · {proc.origem === 'baba' ? 'Baba' : 'Campeonato'}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {proc.decisaoComissao || proc.descricao}
-                    </p>
-                    {(isDirecao || currentUserId === associado.id) &&
-                      proc.geraMulta &&
-                      (proc.valorMulta || 0) > 0 && (
-                        <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
-                          Multa {formatBRL(proc.valorMulta || 0)} ·{' '}
-                          {proc.statusMulta === 'pago'
-                            ? 'Pago'
-                            : proc.statusMulta === 'isento'
-                            ? 'Isenta'
-                            : 'Pendente no Financeiro'}
+                {processosAtleta.slice(0, 6).map((proc) => {
+                  const summary = getComissaoDecisaoSummary(proc);
+                  return (
+                    <div
+                      key={proc.id}
+                      className="px-2.5 py-2 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          {formatDataBR(proc.dataIso)} · {proc.origem === 'baba' ? 'Baba' : 'Campeonato'}
                         </p>
-                      )}
-                  </div>
-                ))}
+                        <ComissaoStatusBadge
+                          status={proc.status}
+                          compact
+                          canDecide={isDirecao}
+                          onClick={() => setComissaoModalProcId(proc.id)}
+                        />
+                      </div>
+                      <p
+                        className={`text-[11px] font-semibold ${
+                          summary.isPending && summary.headline === 'Sem decisão registrada'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {summary.headline}
+                      </p>
+                      {(isDirecao || currentUserId === associado.id) &&
+                        (isMultaDisciplinarAtiva(proc) ||
+                          proc.decisaoMulta === 'dispensada' ||
+                          proc.statusMulta === 'dispensada') && (
+                          <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-300">
+                            {proc.decisaoMulta === 'dispensada' || proc.statusMulta === 'dispensada'
+                              ? 'Multa dispensada pela Comissão'
+                              : `Multa ${formatBRL(proc.valorMulta || 0)} · ${
+                                  proc.statusMulta === 'pago'
+                                    ? 'Pago'
+                                    : proc.statusMulta === 'isento'
+                                    ? 'Isenta'
+                                    : 'Pendente no Financeiro'
+                                }`}
+                          </p>
+                        )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -692,6 +1142,8 @@ export function AssociadoPerfilModal({
                     setApelido(associado.apelido || associado.nome);
                     setPosicao(associado.posicao);
                     setTelefoneDraft(associado.telefone || '');
+                    setApelidosDraftList(getAssociadoApelidosList(associado));
+                    setNovoApelidoInput('');
                     setEditOpen(true);
                   }}
                   className="w-full min-h-[42px] rounded-xl bg-slate-900 dark:bg-[#112E2B] text-white text-xs font-semibold cursor-pointer"
@@ -729,19 +1181,72 @@ export function AssociadoPerfilModal({
                     </select>
                   </div>
                   {isDirecao && (
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        Celular de Acesso (somente dígitos)
-                      </label>
-                      <input
-                        type="tel"
-                        inputMode="numeric"
-                        value={telefoneDraft}
-                        onChange={(e) => setTelefoneDraft(e.target.value)}
-                        placeholder="Ex.: 75999998888"
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
+                    <>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          Celular de Acesso (somente dígitos)
+                        </label>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          value={telefoneDraft}
+                          onChange={(e) => setTelefoneDraft(e.target.value)}
+                          placeholder="Ex.: 75999998888"
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Apelidos &amp; Variações de Nome (unificação de títulos)
+                        </label>
+                        {apelidosDraftList.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {apelidosDraftList.map((tag, idx) => (
+                              <span
+                                key={`${tag}-${idx}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#A3E635]/20 border border-[#A3E635]/45 text-xs font-bold text-slate-900 dark:text-[#A3E635]"
+                              >
+                                <span>{tag}</span>
+                                <button
+                                  type="button"
+                                  aria-label={`Remover apelido ${tag}`}
+                                  onClick={() => handleRemoveApelidoTag(idx)}
+                                  className="hover:text-red-500 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={novoApelidoInput}
+                            onChange={(e) => setNovoApelidoInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddApelidoTag();
+                              }
+                            }}
+                            placeholder="Ex.: Graumman, Matheus G."
+                            className="flex-1 min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddApelidoTag}
+                            className="min-h-[38px] px-3 rounded-lg bg-slate-200 dark:bg-[#112E2B] text-slate-800 dark:text-white text-xs font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Adicionar apelido</span>
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Cada variação conta títulos de Campeonatos, Copas e Recopas sem duplicar a mesma edição.
+                        </p>
+                      </div>
+                    </>
                   )}
                   <div className="flex gap-2">
                     <button
@@ -865,6 +1370,23 @@ export function AssociadoPerfilModal({
           )}
         </div>
       </div>
+
+      {(() => {
+        const modalProc = comissaoModalProcId
+          ? processosAtleta.find((p) => p.id === comissaoModalProcId) || null
+          : null;
+        return (
+          <ComissaoDecisaoModal
+            open={Boolean(modalProc)}
+            onClose={() => setComissaoModalProcId(null)}
+            processo={modalProc}
+            atleta={associado}
+            nivelAcesso={nivelAcesso}
+            loggedAssociado={loggedAssociado}
+            onSaveProcesso={onUpdateProcesso}
+          />
+        );
+      })()}
     </div>
   );
 }

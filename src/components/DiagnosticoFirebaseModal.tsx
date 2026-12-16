@@ -18,7 +18,11 @@ import {
 } from 'lucide-react';
 import {
   cleanExposedTokensFromPublicDoc,
+  clearPublishDiagnosticsHistory,
   DiagnosticoOverview,
+  formatDurationSecondsPt,
+  getPublishDiagnosticsHistory,
+  PublishDiagnosticEntry,
   PublicPublishResult,
   runFirebaseVotacaoDiagnostics,
   runTestarComoEleitorAnonimo,
@@ -129,8 +133,11 @@ export function DiagnosticoFirebaseModal({
     publishRes: PublicPublishResult;
   } | null>(null);
 
+  const [publishHistory, setPublishHistory] = useState<PublishDiagnosticEntry[]>([]);
+
   const loadDiagnostics = async () => {
     setLoading(true);
+    setPublishHistory(getPublishDiagnosticsHistory());
     try {
       const data = await runFirebaseVotacaoDiagnostics();
       setOverview(data);
@@ -148,6 +155,7 @@ export function DiagnosticoFirebaseModal({
       setRosterRepair(null);
       setRosterPublishMsg(null);
       setFullRepairReport(null);
+      setPublishHistory(getPublishDiagnosticsHistory());
       void loadDiagnostics();
     }
   }, [open, isDirecao]);
@@ -711,6 +719,96 @@ export function DiagnosticoFirebaseModal({
               )}
             </div>
           )}
+
+          {/* Últimas 10 gravações de publicação (desempenho + tamanho) */}
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-display font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
+                <span>Últimas 10 Gravações (Desempenho &amp; KB)</span>
+              </h4>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setPublishHistory(getPublishDiagnosticsHistory())}
+                  className="min-h-[28px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Atualizar lista
+                </button>
+                {publishHistory.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearPublishDiagnosticsHistory();
+                      setPublishHistory([]);
+                    }}
+                    className="min-h-[28px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[11px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {publishHistory.length === 0 ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Nenhuma publicação registrada neste aparelho ainda. Ao salvar algo na Diretoria, as etapas aparecerão aqui.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-1">
+                {publishHistory.map((item) => {
+                  const hora = formatTimeHHMM(item.timestampIso);
+                  const modeLabel =
+                    item.mode === 'section_update'
+                      ? 'Seções'
+                      : item.mode === 'transaction_merge'
+                      ? 'Mesclagem'
+                      : item.mode === 'transaction_create'
+                      ? 'Inicial'
+                      : item.mode === 'offline_queue'
+                      ? 'Fila offline'
+                      : 'Falha';
+                  const keysSummary =
+                    item.changedKeys.length > 0
+                      ? item.changedKeys.map((k) => `payload.${k}`).join(', ')
+                      : 'metadados';
+                  return (
+                    <div
+                      key={item.id}
+                      className={`p-2.5 rounded-xl border text-[11px] space-y-1 ${
+                        item.ok
+                          ? 'bg-white dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/50'
+                          : 'bg-red-500/10 border-red-500/40'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-bold">
+                          <span className={item.ok ? 'text-[#65A30D] dark:text-[#A3E635]' : 'text-red-500'}>
+                            {item.ok ? '✔' : '✖'} {hora}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#112E2B] text-slate-700 dark:text-slate-200 text-[10px]">
+                            {modeLabel}
+                          </span>
+                          <span className="font-mono text-slate-900 dark:text-white">
+                            {formatDurationSecondsPt(item.totalMs)} · {Math.round(item.sizeKb)} KB
+                          </span>
+                        </div>
+                        <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          prep {item.prepararMs}ms · env {item.enviarMs}ms · conf {item.confirmarMs}ms
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        Enviado: <code>{keysSummary}</code>
+                      </p>
+                      {!item.ok && item.error && (
+                        <p className="text-[10px] text-red-500 font-semibold">{item.error}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#071716]/85 border border-slate-200 dark:border-emerald-900/60 space-y-2.5">
             <h4 className="font-display font-bold text-slate-900 dark:text-white">
