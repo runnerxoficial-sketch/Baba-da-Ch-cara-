@@ -1566,6 +1566,8 @@ export function CampeonatoAtual({
               eventos={eventos}
               sumulas={sumulas}
               classificacaoImportada={classificacaoImportada}
+              votosCraque={votosCraque}
+              golsLegacy={golsLegacy}
             />
           ) : (
             <>

@@ -38,6 +38,17 @@ interface AtualizacaoItem {
 
 const ATUALIZACOES_LIST: AtualizacaoItem[] = [
   {
+    id: 'upd-simulador-pendentes-probabilidades',
+    tipo: 'correcao',
+    data: 'Dez/2026',
+    titulo: 'Simulador corrigido (sem jogos já disputados) e probabilidades por confronto',
+    descricao:
+      'O Simulador agora filtra corretamente os confrontos já realizados no último sábado (incluindo River x Cruzeiro e Boca Juniors x Cruzeiro) e jogos com placar, eventos ou súmula iniciada, sem alertas falsos nem pontos extras. A tabela ganhou GP, GC, %, Máx., Proj. e % Chance, e cada jogo pendente mostra força dos times e chances de vitória/empate com explicação em "Como os números foram feitos".',
+    rotuloBotao: 'Abrir Simulador',
+    destino: { tab: 'campeonato', campSubTab: 'classificacao', openSimulador: true },
+    icon: 'compass',
+  },
+  {
     id: 'upd-imagem-capas-goleiros-separados',
     tipo: 'atualizacao',
     data: 'Dez/2026',
