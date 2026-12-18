@@ -18,7 +18,7 @@ import {
   saveOrSyncNotaResumoParaAno,
   subscribeNotasBabaPorAnoRealtime,
 } from '../services/firestoreSync';
-import { DIRETORIA_IDS, isDiretoriaId } from '../utils/phoneAuth';
+import { getDiretoriaAssociados, isDiretoriaPerfilAtivo } from '../utils/phoneAuth';
 import {
   calcularMediasNotasBaba,
   formatNotaMediaPt,
@@ -99,7 +99,7 @@ export function NotasBabaTab({
 
   const canAccess =
     nivelAcesso === 'direcao' &&
-    Boolean(loggedAssociado && isDiretoriaId(loggedAssociado.id));
+    Boolean(loggedAssociado && isDiretoriaPerfilAtivo(loggedAssociado));
 
   const votanteId = loggedAssociado?.id || '';
 
@@ -322,15 +322,13 @@ export function NotasBabaTab({
   }, [baseItems, busca, filtroPosicao, ordenacao, draftNotas]);
 
   const diretoriaStatus = useMemo(() => {
-    const assocMap = new Map(associados.map((a) => [a.id, a]));
     const docMap = new Map(docsAno.map((d) => [d.votanteId, d]));
-    return DIRETORIA_IDS.map((id) => {
-      const assoc = assocMap.get(id);
-      const doc = docMap.get(id);
+    return getDiretoriaAssociados(associados).map((assoc) => {
+      const doc = docMap.get(assoc.id);
       const qtd = doc ? Object.keys(doc.notas || {}).length : 0;
       return {
-        id,
-        nome: assoc?.apelido || assoc?.nome || id,
+        id: assoc.id,
+        nome: assoc.apelido || assoc.nome || assoc.id,
         votou: qtd > 0,
         qtd,
         atualizadoEm: doc?.atualizadoEm,

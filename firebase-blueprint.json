@@ -499,6 +499,32 @@
         }
       },
       "required": ["ano", "atualizadoEm", "medias"]
+    },
+    "EscudoEquipeDoc": {
+      "title": "EscudoEquipeDoc",
+      "description": "Individual team crest stored outside clube_publico/main (max 30,720 bytes per document).",
+      "type": "object",
+      "properties": {
+        "timeId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 30720,
+          "description": "Compressed image data URL, external HTTPS URL, relative path, or preset identifier."
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["timeId", "dataUrl", "updatedAt"]
     }
   },
   "firestore": {
@@ -589,6 +615,10 @@
     "/notas_resumo/{anoId}": {
       "schema": { "$ref": "#/entities/NotaResumo" },
       "description": "Aggregated yearly average ratings per player (no voter IDs or individual ballots), written exclusively by Diretoria."
+    },
+    "/escudos/{timeId}": {
+      "schema": { "$ref": "#/entities/EscudoEquipeDoc" },
+      "description": "Individual team crests stored per team/key (max 30 KB each) so clube_publico/main remains lightweight."
     }
   }
 }

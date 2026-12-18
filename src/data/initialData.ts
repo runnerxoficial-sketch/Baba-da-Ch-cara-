@@ -16,8 +16,9 @@ import {
   TimeCampeonato,
 } from '../types/club';
 import { chaveCanonicaJogo, ordenarJogos } from '../utils/tournamentEngine';
+import { CAMP_ID_12_EDICAO } from '../config/edicao12Regras';
 
-const CAMP_ID = 'camp-12-libertadores-2026';
+const CAMP_ID = CAMP_ID_12_EDICAO;
 const COMP_DEZ_2026_ID = 'comp-2026-12';
 
 export const INITIAL_TIMES: TimeCampeonato[] = [
@@ -132,6 +133,9 @@ const GUEST_PLAYERS_SEED: Array<{
   timeId: string;
   numeroCamisa: number;
   ehGoleiro?: boolean;
+  substituidoPorLesao?: boolean;
+  substituidoPorId?: string;
+  substituiuAssociadoId?: string;
 }> = [
   // Boca Juniors (3 convidados)
   { id: 'assoc-conv-01', nome: 'Dinho', timeId: 'time-boca', numeroCamisa: 18, ehGoleiro: true },
@@ -144,8 +148,9 @@ const GUEST_PLAYERS_SEED: Array<{
   { id: 'assoc-conv-07', nome: 'Jonnes', timeId: 'time-cruzeiro', numeroCamisa: 7 },
   { id: 'assoc-conv-08', nome: 'Léo Paredão', timeId: 'time-cruzeiro', numeroCamisa: 12, ehGoleiro: true },
   { id: 'assoc-conv-09', nome: 'Léo Santos', timeId: 'time-cruzeiro', numeroCamisa: 18 },
-  // Independiente del Valle (4 convidados)
-  { id: 'assoc-conv-10', nome: 'Kayo Santos (Jacaré)', timeId: 'time-del-valle', numeroCamisa: 8 },
+  // Independiente del Valle (4 convidados ativos + Kayo substituído por lesão)
+  { id: 'assoc-conv-10', nome: 'Kayo Santos', timeId: 'time-del-valle', numeroCamisa: 8, substituidoPorLesao: true, substituidoPorId: 'assoc-conv-23' },
+  { id: 'assoc-conv-23', nome: 'Jacaré', timeId: 'time-del-valle', numeroCamisa: 8, substituiuAssociadoId: 'assoc-conv-10' },
   { id: 'assoc-conv-11', nome: 'Lucas Couto', timeId: 'time-del-valle', numeroCamisa: 15 },
   { id: 'assoc-conv-12', nome: 'Railan Santos', timeId: 'time-del-valle', numeroCamisa: 23, ehGoleiro: true },
   { id: 'assoc-conv-13', nome: 'Rapha Freitas', timeId: 'time-del-valle', numeroCamisa: 14 },
@@ -183,7 +188,16 @@ export const INITIAL_ASSOCIADOS: Associado[] = [
     dataEntrada: '2026-01-10',
     observacoes: a.observacoes,
   })),
-  ...GUEST_PLAYERS_SEED.map((g) => ({
+  ...GUEST_PLAYERS_SEED.map((g: {
+    id: string;
+    nome: string;
+    timeId: string;
+    numeroCamisa: number;
+    ehGoleiro?: boolean;
+    substituidoPorLesao?: boolean;
+    substituidoPorId?: string;
+    substituiuAssociadoId?: string;
+  }) => ({
     id: g.id,
     nome: g.nome,
     apelido: g.nome,
@@ -193,19 +207,36 @@ export const INITIAL_ASSOCIADOS: Associado[] = [
     perfil: 'visitante' as const,
     ehAssociadoOficial: false,
     cargoDirecao: 'Visitante Campeonato',
-    timeId: g.timeId,
-    numeroCamisa: g.numeroCamisa,
+    timeId: g.substituidoPorLesao ? undefined : g.timeId,
+    numeroCamisa: g.substituidoPorLesao ? undefined : g.numeroCamisa,
     ehGoleiro: Boolean(g.ehGoleiro),
     ehCapitao: false,
     status: 'ativo' as const,
+    ...(g.substituidoPorLesao
+      ? {
+          statusClinico: 'afastado_machucado' as const,
+          substituidoPorLesao: true,
+          substituidoPorId: g.substituidoPorId,
+          motivoAfastamento: 'Lesão — substituído por Jacaré no Independiente del Valle',
+        }
+      : {}),
+    ...(g.substituiuAssociadoId
+      ? {
+          substituiuAssociadoId: g.substituiuAssociadoId,
+        }
+      : {}),
     aprovado: true,
-    dataEntrada: '2026-11-20',
-    observacoes: 'Visitante inscrito no 12º Campeonato',
+    dataEntrada: g.id === 'assoc-conv-23' ? '2026-12-12' : '2026-11-20',
+    observacoes: g.substituidoPorLesao
+      ? 'Substituído por lesão no Independiente del Valle por Jacaré.'
+      : g.substituiuAssociadoId
+      ? 'Entrou no Independiente del Valle substituindo Kayo Santos por lesão.'
+      : 'Visitante inscrito no 12º Campeonato',
   })),
 ];
 
 export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filter(
-  (a) => Boolean(a.timeId && a.numeroCamisa)
+  (a) => Boolean(a.timeId && a.numeroCamisa && !a.substituidoPorLesao)
 )
   .sort((a, b) => (a.numeroCamisa ?? 99) - (b.numeroCamisa ?? 99))
   .map((a) => ({
@@ -219,11 +250,17 @@ export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filt
   }));
 
 export const RODADA_1_SEED_VERSION = 3;
-export const RODADA_2_SYNC_VERSION = 1;
+export const RODADA_2_SYNC_VERSION = 2;
 export const RODADA_3_FINAL_SYNC_VERSION = 1;
 
 const teamRosterIds = (teamId: string): string[] =>
-  INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId).map((a) => a.id);
+  INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId && !a.substituidoPorLesao).map((a) => a.id);
+
+const r1DelValleRosterIds = (): string[] => {
+  const base = teamRosterIds('time-del-valle').filter((id) => id !== 'assoc-conv-23');
+  if (!base.includes('assoc-conv-10')) base.push('assoc-conv-10');
+  return base;
+};
 
 export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
   // 1ª Rodada — sáb., 05/12 • CHÁCARA ALEGRIA [ENCERRADOS]
@@ -401,13 +438,13 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 2,
     timeMandanteId: 'time-boca',
     timeVisitanteId: 'time-cruzeiro',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 2,
+    placarVisitante: 2,
     horario: '16:30',
     dataIso: '2026-12-12',
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 16:30',
-    status: 'agendado',
+    status: 'finalizado',
   },
   {
     id: 'jogo-11',
@@ -418,13 +455,13 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 2,
     timeMandanteId: 'time-river',
     timeVisitanteId: 'time-penarol',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 0,
+    placarVisitante: 0,
     horario: '16:50',
     dataIso: '2026-12-12',
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 16:50',
-    status: 'agendado',
+    status: 'finalizado',
   },
   {
     id: 'jogo-12',
@@ -435,13 +472,13 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 2,
     timeMandanteId: 'time-del-valle',
     timeVisitanteId: 'time-boca',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 0,
+    placarVisitante: 2,
     horario: '17:10',
     dataIso: '2026-12-12',
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 17:10',
-    status: 'agendado',
+    status: 'finalizado',
   },
   {
     id: 'jogo-13',
@@ -452,13 +489,13 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 2,
     timeMandanteId: 'time-cruzeiro',
     timeVisitanteId: 'time-penarol',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 2,
+    placarVisitante: 0,
     horario: '17:30',
     dataIso: '2026-12-12',
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 17:30',
-    status: 'agendado',
+    status: 'finalizado',
   },
   {
     id: 'jogo-14',
@@ -469,13 +506,13 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     rodada: 2,
     timeMandanteId: 'time-boca',
     timeVisitanteId: 'time-river',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 5,
+    placarVisitante: 0,
     horario: '17:50',
     dataIso: '2026-12-12',
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 17:50',
-    status: 'agendado',
+    status: 'finalizado',
   },
 
   // 3ª Rodada — 19/12/2026 (Sábado) — Chácara Alegria
@@ -1296,11 +1333,11 @@ export const INITIAL_STATE: ClubStoreState = {
     chavePix: 'A definir pela Presidência (Yuri Nogueira)',
     tipoChavePix: 'Chave PIX da Associação',
     anoCriacao: null,
-    rotuloCriacao: 'A definir / Preencher ano oficial',
+    rotuloCriacao: 'Tradição · Chácara Alegria',
     historiaResumo:
       'O Baba da Chácara reúne 28 associados oficiais e atletas convidados em torno do futebol amador organizado na Chácara Alegria. Sob a presidência de Yuri Nogueira, realiza campeonatos semestrais (incluindo a Copa Vinícius Moreira em homenagem ao Bolt) culminando na grande RECOPA anual, com mensalidade variável ajustada conforme a quantidade de sábados e o campo definido.',
     marcosHistoricos: [
-      'Fundação da associação Baba da Chácara — ano oficial em preenchimento pela Direção.',
+      'Fundação da associação Baba da Chácara na Chácara Alegria.',
       'Consolidação do calendário semestral com 2 campeonatos oficiais por ano + RECOPA anual.',
       'Criação da Copa Vinícius Moreira (início em 25/05/2025) em homenagem eterna ao Bolt.',
       'Realização do 12º Campeonato (Libertadores da América 2026) na Chácara Alegria.',
@@ -1474,10 +1511,10 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-boca'),
-    escalacaoVisitanteIds: teamRosterIds('time-del-valle'),
+    escalacaoVisitanteIds: r1DelValleRosterIds(),
     titularesMandanteIds: teamRosterIds('time-boca'),
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-del-valle'),
+    titularesVisitanteIds: r1DelValleRosterIds(),
     bancoVisitanteIds: [],
     observacoesArbitro:
       'Partida encerrada oficialmente. Gol: Pedro (Boca Juniors). Amarelo: Taiuri Reis (Independiente del Valle).',
@@ -1532,9 +1569,9 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-del-valle'),
+    escalacaoMandanteIds: r1DelValleRosterIds(),
     escalacaoVisitanteIds: teamRosterIds('time-cruzeiro'),
-    titularesMandanteIds: teamRosterIds('time-del-valle'),
+    titularesMandanteIds: r1DelValleRosterIds(),
     bancoMandanteIds: [],
     titularesVisitanteIds: teamRosterIds('time-cruzeiro'),
     bancoVisitanteIds: [],
@@ -1572,10 +1609,10 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
     escalacaoMandanteIds: teamRosterIds('time-river'),
-    escalacaoVisitanteIds: teamRosterIds('time-del-valle'),
+    escalacaoVisitanteIds: r1DelValleRosterIds(),
     titularesMandanteIds: teamRosterIds('time-river'),
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-del-valle'),
+    titularesVisitanteIds: r1DelValleRosterIds(),
     bancoVisitanteIds: [],
     observacoesArbitro:
       'Partida encerrada oficialmente. Gol contra de Taiuri Reis (IDV) a favor do River Plate. Amarelos: Junior Gonçalves (River Plate); Taiuri Reis, Boltinho, Lucas Couto (IDV). Vermelho: Alex (IDV).',
@@ -1832,6 +1869,12 @@ export function applyRodada1SeedIfMissing(state: ClubStoreState): ClubStoreState
   if ((state.rodada1SeedVersion ?? 0) >= RODADA_1_SEED_VERSION) {
     return state;
   }
+  if (state.campeonatoAtual?.id && state.campeonatoAtual.id !== CAMP_ID_12_EDICAO) {
+    return {
+      ...state,
+      rodada1SeedVersion: RODADA_1_SEED_VERSION,
+    };
+  }
 
   // 1. Atualiza nomes/apelidos/numeração oficial dos atletas mantendo vínculos e dados pessoais existentes
   const initialAssocMap = new Map(INITIAL_ASSOCIADOS.map((a) => [a.id, a]));
@@ -2077,107 +2120,175 @@ export function applyRodada2UpdatesIfNeeded(state: ClubStoreState): ClubStoreSta
 
   const officialById = new Map(JOGOS_OFICIAIS_12_EDICAO.map((j) => [j.id, j]));
 
-  // 1. River Plate 1 x 1 Cruzeiro (finalizado na 2ª Rodada)
-  const r2RivCruIdx = nextJogos.findIndex(
-    (j) =>
-      j.id === 'jogo-08' ||
-      (matchesPair(j, 'time-river', 'time-cruzeiro') &&
-        (j.fase === 'turno' || Number(j.rodada) === 2) &&
-        j.dataIso?.slice(0, 10) !== '2026-12-19')
-  );
-  if (r2RivCruIdx >= 0) {
-    const curr = nextJogos[r2RivCruIdx];
-    nextJogos[r2RivCruIdx] = {
-      ...curr,
-      placarMandante: 1,
-      placarVisitante: 1,
-      status: 'finalizado',
-    };
-  } else {
-    const seed08 = officialById.get('jogo-08');
-    if (seed08) nextJogos.push({ ...seed08 });
-  }
+  // Helper para aplicar/atualizar placar oficial da 2ª Rodada (12/12/2026) respeitando mandante/visitante e preservando súmulas
+  const applyR2OfficialResult = (params: {
+    seedId: string;
+    teamA: string;
+    teamB: string;
+    placarA: number;
+    placarB: number;
+    horario: string;
+    fase: 'turno' | 'returno';
+    numeroJogo: number;
+    excludeIds?: string[];
+  }) => {
+    const exclude = new Set(params.excludeIds || []);
+    const idx = nextJogos.findIndex(
+      (j) =>
+        j.id === params.seedId ||
+        (!exclude.has(j.id) &&
+          Number(j.rodada) !== 1 &&
+          j.dataIso?.slice(0, 10) !== '2026-12-19' &&
+          j.dataIso?.slice(0, 10) !== '2026-12-05' &&
+          matchesPair(j, params.teamA, params.teamB) &&
+          (j.dataIso?.slice(0, 10) === '2026-12-12' || Number(j.rodada) === 2 || j.fase === params.fase))
+    );
+    if (idx >= 0) {
+      const curr = nextJogos[idx];
+      const aIsMandante = curr.timeMandanteId === params.teamA;
+      nextJogos[idx] = {
+        ...curr,
+        numeroJogo: curr.numeroJogo ?? params.numeroJogo,
+        ordem: curr.ordem ?? params.numeroJogo,
+        rodada: 2,
+        fase: params.fase,
+        dataIso: '2026-12-12',
+        horario: params.horario,
+        rotuloData: `12/12 (Sáb) · ${params.horario}`,
+        placarMandante: aIsMandante ? params.placarA : params.placarB,
+        placarVisitante: aIsMandante ? params.placarB : params.placarA,
+        status: 'finalizado',
+      };
+    } else {
+      const seed = officialById.get(params.seedId);
+      if (seed) nextJogos.push({ ...seed });
+    }
+  };
 
-  // 2. Peñarol 4 x 1 Independiente del Valle (finalizado na 2ª Rodada)
-  const r2PenIdvIdx = nextJogos.findIndex(
-    (j) =>
-      j.id === 'jogo-09' ||
-      (matchesPair(j, 'time-penarol', 'time-del-valle') &&
-        (j.fase === 'turno' || Number(j.rodada) === 2) &&
-        j.dataIso?.slice(0, 10) !== '2026-12-19')
-  );
-  if (r2PenIdvIdx >= 0) {
-    const curr = nextJogos[r2PenIdvIdx];
-    const penarolMandante = curr.timeMandanteId === 'time-penarol';
-    nextJogos[r2PenIdvIdx] = {
-      ...curr,
-      placarMandante: penarolMandante ? 4 : 1,
-      placarVisitante: penarolMandante ? 1 : 4,
-      status: 'finalizado',
-    };
-  } else {
-    const seed09 = officialById.get('jogo-09');
-    if (seed09) nextJogos.push({ ...seed09 });
-  }
+  // Jogo 8 (15:50): River Plate 1 x 1 Cruzeiro
+  applyR2OfficialResult({
+    seedId: 'jogo-08',
+    teamA: 'time-river',
+    teamB: 'time-cruzeiro',
+    placarA: 1,
+    placarB: 1,
+    horario: '15:50',
+    fase: 'turno',
+    numeroJogo: 8,
+    excludeIds: ['jogo-20'],
+  });
 
-  // 3. Peñarol x Boca Juniors — 3º Sábado (19/12/2026) como agendado (sem alterar jogo-06 da 1ª rodada)
-  const r3PenBocIdx = nextJogos.findIndex(
-    (j) =>
-      j.id === 'jogo-16' ||
-      (matchesPair(j, 'time-penarol', 'time-boca') &&
-        j.id !== 'jogo-06' &&
-        Number(j.rodada) !== 1 &&
-        (j.fase === 'returno' || Number(j.rodada) === 3 || j.dataIso?.slice(0, 10) === '2026-12-19'))
-  );
-  if (r3PenBocIdx >= 0) {
-    const curr = nextJogos[r3PenBocIdx];
-    const hora = curr.horario || '16:10';
-    nextJogos[r3PenBocIdx] = {
-      ...curr,
-      fase: 'returno',
-      rodada: 3,
-      dataIso: '2026-12-19',
-      horario: hora,
-      rotuloData: curr.rotuloData?.startsWith('19/12')
-        ? curr.rotuloData
-        : `19/12 (Sáb) · ${hora}`,
-      placarMandante: null,
-      placarVisitante: null,
-      status: 'agendado',
-    };
-  } else {
-    const seed16 = officialById.get('jogo-16');
-    if (seed16) nextJogos.push({ ...seed16 });
-  }
+  // Jogo 9 (16:10): Peñarol 4 x 1 Independiente del Valle
+  applyR2OfficialResult({
+    seedId: 'jogo-09',
+    teamA: 'time-penarol',
+    teamB: 'time-del-valle',
+    placarA: 4,
+    placarB: 1,
+    horario: '16:10',
+    fase: 'turno',
+    numeroJogo: 9,
+    excludeIds: ['jogo-19'],
+  });
 
-  // 4. Boca Juniors x Cruzeiro — 3º Sábado (19/12/2026) como agendado (sem alterar jogo-10 do turno)
-  const r3BocCruIdx = nextJogos.findIndex(
-    (j) =>
-      j.id === 'jogo-18' ||
-      (matchesPair(j, 'time-boca', 'time-cruzeiro') &&
-        j.id !== 'jogo-10' &&
-        (j.fase === 'returno' || Number(j.rodada) === 3 || j.dataIso?.slice(0, 10) === '2026-12-19'))
-  );
-  if (r3BocCruIdx >= 0) {
-    const curr = nextJogos[r3BocCruIdx];
-    const hora = curr.horario || '16:50';
-    nextJogos[r3BocCruIdx] = {
-      ...curr,
-      fase: 'returno',
-      rodada: 3,
-      dataIso: '2026-12-19',
-      horario: hora,
-      rotuloData: curr.rotuloData?.startsWith('19/12')
-        ? curr.rotuloData
-        : `19/12 (Sáb) · ${hora}`,
-      placarMandante: null,
-      placarVisitante: null,
-      status: 'agendado',
-    };
-  } else {
-    const seed18 = officialById.get('jogo-18');
-    if (seed18) nextJogos.push({ ...seed18 });
-  }
+  // Jogo 10 (16:30): Boca Juniors 2 x 2 Cruzeiro
+  applyR2OfficialResult({
+    seedId: 'jogo-10',
+    teamA: 'time-boca',
+    teamB: 'time-cruzeiro',
+    placarA: 2,
+    placarB: 2,
+    horario: '16:30',
+    fase: 'turno',
+    numeroJogo: 10,
+    excludeIds: ['jogo-18'],
+  });
+
+  // Jogo 11 (16:50): River Plate 0 x 0 Peñarol
+  applyR2OfficialResult({
+    seedId: 'jogo-11',
+    teamA: 'time-river',
+    teamB: 'time-penarol',
+    placarA: 0,
+    placarB: 0,
+    horario: '16:50',
+    fase: 'returno',
+    numeroJogo: 11,
+    excludeIds: ['jogo-01'],
+  });
+
+  // Jogo 12 (17:10): Independiente del Valle 0 x 2 Boca Juniors
+  applyR2OfficialResult({
+    seedId: 'jogo-12',
+    teamA: 'time-del-valle',
+    teamB: 'time-boca',
+    placarA: 0,
+    placarB: 2,
+    horario: '17:10',
+    fase: 'returno',
+    numeroJogo: 12,
+    excludeIds: ['jogo-02'],
+  });
+
+  // Jogo 13 (17:30): Cruzeiro 2 x 0 Peñarol
+  applyR2OfficialResult({
+    seedId: 'jogo-13',
+    teamA: 'time-cruzeiro',
+    teamB: 'time-penarol',
+    placarA: 2,
+    placarB: 0,
+    horario: '17:30',
+    fase: 'returno',
+    numeroJogo: 13,
+    excludeIds: ['jogo-03'],
+  });
+
+  // Jogo 14 (17:50): Boca Juniors 5 x 0 River Plate
+  applyR2OfficialResult({
+    seedId: 'jogo-14',
+    teamA: 'time-boca',
+    teamB: 'time-river',
+    placarA: 5,
+    placarB: 0,
+    horario: '17:50',
+    fase: 'returno',
+    numeroJogo: 14,
+    excludeIds: ['jogo-04'],
+  });
+
+  // Garante presença dos 6 jogos da 3ª Rodada (19/12/2026) na data correta sem apagar placares já lançados
+  const r3Specs: Array<{ seedId: string; horario: string; teamA: string; teamB: string }> = [
+    { seedId: 'jogo-15', horario: '15:50', teamA: 'time-cruzeiro', teamB: 'time-del-valle' },
+    { seedId: 'jogo-16', horario: '16:10', teamA: 'time-boca', teamB: 'time-penarol' },
+    { seedId: 'jogo-17', horario: '16:30', teamA: 'time-del-valle', teamB: 'time-river' },
+    { seedId: 'jogo-18', horario: '16:50', teamA: 'time-cruzeiro', teamB: 'time-boca' },
+    { seedId: 'jogo-19', horario: '17:10', teamA: 'time-del-valle', teamB: 'time-penarol' },
+    { seedId: 'jogo-20', horario: '17:30', teamA: 'time-cruzeiro', teamB: 'time-river' },
+  ];
+
+  r3Specs.forEach((spec, idx) => {
+    const existingIdx = nextJogos.findIndex(
+      (j) =>
+        j.id === spec.seedId ||
+        (j.dataIso?.slice(0, 10) === '2026-12-19' && matchesPair(j, spec.teamA, spec.teamB))
+    );
+    if (existingIdx >= 0) {
+      const curr = nextJogos[existingIdx];
+      nextJogos[existingIdx] = {
+        ...curr,
+        fase: 'returno',
+        rodada: 3,
+        numeroJogo: curr.numeroJogo ?? 15 + idx,
+        ordem: curr.ordem ?? 15 + idx,
+        dataIso: '2026-12-19',
+        horario: curr.horario || spec.horario,
+        rotuloData: `19/12 (Sáb) · ${curr.horario || spec.horario}`,
+      };
+    } else {
+      const seed = officialById.get(spec.seedId);
+      if (seed) nextJogos.push({ ...seed });
+    }
+  });
 
   return {
     ...state,
@@ -2187,3 +2298,159 @@ export function applyRodada2UpdatesIfNeeded(state: ClubStoreState): ClubStoreSta
   };
 }
 
+export function applyJacareLesaoMigrationIfNeeded(state: ClubStoreState): ClubStoreState {
+  if (state.jacareLesaoMigrated) return state;
+  if (state.campeonatoAtual?.id && state.campeonatoAtual.id !== CAMP_ID) {
+    return { ...state, jacareLesaoMigrated: true };
+  }
+
+  const assocList = [...(state.associados || [])];
+  const jacareExists = assocList.some(
+    (a) =>
+      a.id === 'assoc-conv-23' ||
+      a.apelido?.trim().toLowerCase() === 'jacaré' ||
+      a.nome?.trim().toLowerCase() === 'jacaré'
+  );
+
+  const kayoIdx = assocList.findIndex((a) => a.id === 'assoc-conv-10');
+  const nextAssociados = assocList.map((a, idx) => {
+    if (idx !== kayoIdx) return a;
+    return {
+      ...a,
+      nome: a.nome.includes('Kayo') ? 'Kayo Santos' : a.nome,
+      apelido: a.apelido.includes('Kayo') ? 'Kayo Santos' : a.apelido,
+      statusClinico: 'afastado_machucado' as const,
+      substituidoPorLesao: true,
+      substituidoPorId: 'assoc-conv-23',
+      motivoAfastamento: a.motivoAfastamento || 'Lesão — substituído por Jacaré no Independiente del Valle',
+      timeId: undefined,
+      numeroCamisa: undefined,
+    };
+  });
+
+  if (!jacareExists) {
+    const kayoShirt = kayoIdx >= 0 ? assocList[kayoIdx]?.numeroCamisa || 8 : 8;
+    nextAssociados.push({
+      id: 'assoc-conv-23',
+      nome: 'Jacaré',
+      apelido: 'Jacaré',
+      telefone: '',
+      email: '',
+      posicao: 'Linha',
+      perfil: 'visitante',
+      ehAssociadoOficial: false,
+      cargoDirecao: 'Visitante Campeonato',
+      timeId: 'time-del-valle',
+      numeroCamisa: kayoShirt,
+      ehGoleiro: false,
+      ehCapitao: false,
+      status: 'ativo',
+      aprovado: true,
+      substituiuAssociadoId: 'assoc-conv-10',
+      dataEntrada: '2026-12-12',
+      observacoes: 'Entrou no Independiente del Valle substituindo Kayo Santos por lesão.',
+    });
+  }
+
+  const nextElenco = (state.elencoJogadores || []).filter(
+    (e) => !(e.associadoId === 'assoc-conv-10' && e.timeId === 'time-del-valle')
+  );
+  if (!nextElenco.some((e) => e.associadoId === 'assoc-conv-23' && e.timeId === 'time-del-valle')) {
+    nextElenco.push({
+      id: 'elenco-time-del-valle-assoc-conv-23',
+      campeonatoId: state.campeonatoAtual?.id || CAMP_ID,
+      timeId: 'time-del-valle',
+      associadoId: 'assoc-conv-23',
+      numeroCamisa: 8,
+      ehGoleiro: false,
+      ehCapitao: false,
+    });
+  }
+
+  return {
+    ...state,
+    associados: nextAssociados,
+    elencoJogadores: nextElenco,
+    jacareLesaoMigrated: true,
+  };
+}
+
+export interface RestoreCalendarioOficialResult {
+  nextState: ClubStoreState;
+  stats: {
+    jogos: number;
+    sumulas: number;
+    eventos: number;
+  };
+}
+
+export function restaurarCalendarioOficial12Edicao(
+  state: ClubStoreState
+): RestoreCalendarioOficialResult {
+  const targetCampId = 'camp-12-libertadores-2026';
+  const prevJogos = Array.isArray(state.jogos) ? state.jogos : [];
+  const otherCampJogos = prevJogos.filter(
+    (j) => j.campeonatoId && j.campeonatoId !== targetCampId
+  );
+  const removedCamp12JogoIds = new Set(
+    prevJogos
+      .filter((j) => !j.campeonatoId || j.campeonatoId === targetCampId)
+      .map((j) => j.id)
+  );
+  for (const j of JOGOS_OFICIAIS_12_EDICAO) {
+    removedCamp12JogoIds.add(j.id);
+  }
+  for (const s of INITIAL_SUMULAS_12_EDICAO) {
+    removedCamp12JogoIds.add(s.jogoId);
+  }
+  for (const e of INITIAL_EVENTOS_12_EDICAO) {
+    removedCamp12JogoIds.add(e.jogoId);
+  }
+
+  const officialJogos: Jogo[] = JOGOS_OFICIAIS_12_EDICAO.map((j) => ({
+    ...j,
+    campeonatoId: targetCampId,
+    local: 'Chácara Alegria',
+  }));
+  const officialSumulas: SumulaJogo[] = INITIAL_SUMULAS_12_EDICAO.map((s) => ({
+    ...s,
+    duracaoTempoMin: 10,
+    local: 'Chácara Alegria',
+    escalacaoMandanteIds: [...s.escalacaoMandanteIds],
+    escalacaoVisitanteIds: [...s.escalacaoVisitanteIds],
+    ...(s.titularesMandanteIds ? { titularesMandanteIds: [...s.titularesMandanteIds] } : {}),
+    ...(s.titularesVisitanteIds ? { titularesVisitanteIds: [...s.titularesVisitanteIds] } : {}),
+    ...(s.bancoMandanteIds ? { bancoMandanteIds: [...s.bancoMandanteIds] } : {}),
+    ...(s.bancoVisitanteIds ? { bancoVisitanteIds: [...s.bancoVisitanteIds] } : {}),
+    ...(s.penaltis ? { penaltis: [...s.penaltis] } : {}),
+    ...(s.historico ? { historico: [...s.historico] } : {}),
+  }));
+  const officialEventos: JogoEvento[] = INITIAL_EVENTOS_12_EDICAO.map((ev) => ({
+    ...ev,
+  }));
+
+  const keptOtherSumulas = (state.sumulas || []).filter(
+    (s) => !removedCamp12JogoIds.has(s.jogoId)
+  );
+  const keptOtherEventos = (state.eventos || []).filter(
+    (e) => !removedCamp12JogoIds.has(e.jogoId)
+  );
+
+  return {
+    nextState: {
+      ...state,
+      classificacaoImportada: null,
+      jogos: [...otherCampJogos, ...officialJogos],
+      sumulas: [...keptOtherSumulas, ...officialSumulas],
+      eventos: [...keptOtherEventos, ...officialEventos],
+      rodada1SeedVersion: RODADA_1_SEED_VERSION,
+      rodada2SyncVersion: RODADA_2_SYNC_VERSION,
+      rodada3FinalSyncVersion: RODADA_3_FINAL_SYNC_VERSION,
+    },
+    stats: {
+      jogos: officialJogos.length,
+      sumulas: officialSumulas.length,
+      eventos: officialEventos.length,
+    },
+  };
+}

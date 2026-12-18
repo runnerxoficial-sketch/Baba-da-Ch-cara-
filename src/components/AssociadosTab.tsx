@@ -12,8 +12,20 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import { Associado, NivelAcesso, NotaResumoDoc, TimeCampeonato } from '../types/club';
-import { formatarCelular, isDiretoriaId, normalizarCelular } from '../utils/phoneAuth';
+import {
+  Associado,
+  DirecaoPermissao,
+  NivelAcesso,
+  NotaResumoDoc,
+  TimeCampeonato,
+} from '../types/club';
+import {
+  DIRETORIA_PERMISSOES_LABELS,
+  DIRETORIA_PERMISSOES_PADRAO,
+  formatarCelular,
+  isDiretoriaPerfilAtivo,
+  normalizarCelular,
+} from '../utils/phoneAuth';
 import {
   formatNotaMediaPt,
   isJogadorLinhaElegivel,
@@ -57,7 +69,15 @@ export function AssociadosTab({
   const [apelido, setApelido] = useState('');
   const [telefone, setTelefone] = useState('');
   const [ehAssociadoOficial, setEhAssociadoOficial] = useState(true);
+  const [perfilCadastro, setPerfilCadastro] = useState<'associado' | 'visitante' | 'direcao'>(
+    'associado'
+  );
+  const [cargoDirecaoInput, setCargoDirecaoInput] = useState('Diretoria / Súmula');
+  const [permissoesDirecaoInput, setPermissoesDirecaoInput] = useState<DirecaoPermissao[]>([
+    ...DIRETORIA_PERMISSOES_PADRAO,
+  ]);
   const [posicao, setPosicao] = useState<Associado['posicao']>('Linha');
+  const [jogaLinhaEGol, setJogaLinhaEGol] = useState(false);
   const [timeId, setTimeId] = useState('');
 
   const teamMap = useMemo(() => new Map(times.map((t) => [t.id, t])), [times]);
@@ -121,17 +141,31 @@ export function AssociadosTab({
     e.preventDefault();
     if (!nome.trim()) return;
     const cel = normalizarCelular(telefone);
+    const isDirecaoCad = perfilCadastro === 'direcao';
+    const isOficialCad = isDirecaoCad ? ehAssociadoOficial : perfilCadastro === 'associado';
     onAddAssociado({
       nome: nome.trim(),
       apelido: apelido.trim() || nome.trim(),
       telefone: cel,
       email: '',
       posicao,
-      perfil: (ehAssociadoOficial ? 'associado' : 'visitante') as Associado['perfil'],
-      ehAssociadoOficial,
-      cargoDirecao: ehAssociadoOficial ? undefined : 'Visitante Campeonato',
+      perfil: (isDirecaoCad ? 'direcao' : isOficialCad ? 'associado' : 'visitante') as Associado['perfil'],
+      ehAssociadoOficial: isOficialCad,
+      ...(isDirecaoCad
+        ? {
+            ehDirecao: true,
+            cargoDirecao: cargoDirecaoInput.trim() || 'Diretoria / Súmula',
+            permissoesDirecao:
+              permissoesDirecaoInput.length > 0
+                ? [...permissoesDirecaoInput]
+                : [...DIRETORIA_PERMISSOES_PADRAO],
+          }
+        : {
+            cargoDirecao: isOficialCad ? undefined : 'Visitante Campeonato',
+          }),
       timeId: timeId || undefined,
       ehGoleiro: posicao === 'Goleiro',
+      ...(jogaLinhaEGol ? { jogaLinhaEGol: true } : {}),
       ehCapitao: false,
       status: 'ativo',
       aprovado: true,
@@ -140,6 +174,11 @@ export function AssociadosTab({
     setNome('');
     setApelido('');
     setTelefone('');
+    setPerfilCadastro('associado');
+    setEhAssociadoOficial(true);
+    setCargoDirecaoInput('Diretoria / Súmula');
+    setPermissoesDirecaoInput([...DIRETORIA_PERMISSOES_PADRAO]);
+    setJogaLinhaEGol(false);
     setShowAdd(false);
   };
 
@@ -310,12 +349,17 @@ export function AssociadosTab({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <select
-                value={ehAssociadoOficial ? 'oficial' : 'convidado'}
-                onChange={(e) => setEhAssociadoOficial(e.target.value === 'oficial')}
+                value={perfilCadastro}
+                onChange={(e) => {
+                  const next = e.target.value as 'associado' | 'visitante' | 'direcao';
+                  setPerfilCadastro(next);
+                  setEhAssociadoOficial(next !== 'visitante');
+                }}
                 className="min-h-[42px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
               >
-                <option value="oficial">Associado Oficial (Mensalidade)</option>
-                <option value="convidado">Visitante Campeonato</option>
+                <option value="associado">Associado Oficial (Mensalidade)</option>
+                <option value="visitante">Visitante Campeonato</option>
+                <option value="direcao">Perfil da Direção / Súmula</option>
               </select>
 
               <select
@@ -345,12 +389,79 @@ export function AssociadosTab({
               </select>
             </div>
 
-            <button
-              type="submit"
-              className="min-h-[42px] px-5 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer"
-            >
-              Cadastrar e Liberar Integrante
-            </button>
+            {perfilCadastro === 'direcao' && (
+              <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/35 p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-700 dark:text-[#A3E635]">
+                    Configuração do Perfil de Direção
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ehAssociadoOficial}
+                      onChange={(e) => setEhAssociadoOficial(e.target.checked)}
+                      className="accent-[#A3E635]"
+                    />
+                    <span>Também joga / paga mensalidade</span>
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  value={cargoDirecaoInput}
+                  onChange={(e) => setCargoDirecaoInput(e.target.value)}
+                  placeholder="Cargo / Função na Direção (ex.: Comissão / Súmula)"
+                  className="w-full min-h-[38px] px-3 rounded-lg border border-emerald-500/35 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {(Object.keys(DIRETORIA_PERMISSOES_LABELS) as DirecaoPermissao[]).map((perm) => {
+                    const checked = permissoesDirecaoInput.includes(perm);
+                    return (
+                      <label
+                        key={perm}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                          checked
+                            ? 'bg-[#A3E635]/20 border-[#A3E635]/60 text-slate-900 dark:text-[#A3E635]'
+                            : 'bg-white dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-500 dark:text-slate-300'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setPermissoesDirecaoInput((prev) =>
+                              e.target.checked
+                                ? [...prev, perm]
+                                : prev.filter((item) => item !== perm)
+                            )
+                          }
+                          className="accent-[#A3E635]"
+                        />
+                        <span>{DIRETORIA_PERMISSOES_LABELS[perm]}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={jogaLinhaEGol}
+                onChange={(e) => setJogaLinhaEGol(e.target.checked)}
+                className="accent-[#A3E635]"
+              />
+              <span>Atua também na linha e no gol (Linha + Gol)</span>
+            </label>
+
+            <div>
+              <button
+                type="submit"
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold cursor-pointer"
+              >
+                Cadastrar e Liberar Integrante
+              </button>
+            </div>
           </form>
         )}
 
@@ -425,12 +536,27 @@ export function AssociadosTab({
                       ? 'Associado Oficial (A)'
                       : 'Visitante Campeonato'}
                   </span>
-                  {isDiretoriaId(a.id) && (
+                  {isDiretoriaPerfilAtivo(a) && (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-[#A3E635] text-[10px] font-bold">
-                      Diretoria / Súmula
+                      {a.cargoDirecao || 'Diretoria / Súmula'}
                     </span>
                   )}
-                  {a.statusClinico === 'afastado_machucado' && (
+                  {a.jogaLinhaEGol && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      Linha + Gol
+                    </span>
+                  )}
+                  {a.substituidoPorLesao && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                      Substituído por lesão
+                    </span>
+                  )}
+                  {a.substituiuAssociadoId && (
+                    <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
+                      Entrou por lesão
+                    </span>
+                  )}
+                  {a.statusClinico === 'afastado_machucado' && !a.substituidoPorLesao && (
                     <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
                       Afastado / Machucado
                     </span>

@@ -11,6 +11,7 @@ import {
   VotoCraque,
 } from '../types/club';
 import { getTodayIsoLocal } from './financeiroHelpers';
+import { isConfrontoJaRealizadoUltimoSabadoEdicao12 } from '../config/edicao12Regras';
 import {
   calcularPlacarPorEventos,
   obterPlacarEfetivoJogo,
@@ -263,62 +264,13 @@ function isSumulaIniciadaOuEncerrada(sumula: SumulaJogo | undefined): boolean {
   );
 }
 
-function normalizeTeamMatchKey(raw?: string): string {
-  return String(raw || '')
-    .trim()
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
-
-function resolvePairAliasKey(idA: string, idB: string, times?: TimeCampeonato[]): string {
-  const teamMap = times ? new Map(times.map((t) => [t.id, t])) : null;
-  const detectRole = (id: string): string => {
-    const t = teamMap?.get(id);
-    const hay = `${normalizeTeamMatchKey(id)} ${normalizeTeamMatchKey(t?.nomeTime)}`;
-    if (hay.includes('cruzeiro')) return 'cruzeiro';
-    if (hay.includes('river')) return 'river';
-    if (hay.includes('boca')) return 'boca';
-    if (hay.includes('penarol')) return 'penarol';
-    if (hay.includes('valle') || hay.includes('del-valle')) return 'del-valle';
-    return id;
-  };
-  return [detectRole(idA), detectRole(idB)].sort().join('::');
-}
-
-// Jogos de 12/12/2026 (último sábado — 2ª Rodada, turno) já realizados:
-// River x Cruzeiro (jogo-08) e Boca Juniors x Cruzeiro (jogo-10).
-// Preserva os confrontos de volta do 3º Sábado (19/12/2026, returno: jogo-18 e jogo-20).
+// Regras específicas da 12ª Edição ficam isoladas em src/config/edicao12Regras.ts
 export function isConfrontoJaRealizadoUltimoSabado(
   jogo: Jogo,
-  times?: TimeCampeonato[]
+  times?: TimeCampeonato[],
+  campeonatoId?: string | null
 ): boolean {
-  if (jogo.id === 'jogo-08' || jogo.id === 'jogo-10') {
-    return true;
-  }
-  const pairKey = resolvePairAliasKey(jogo.timeMandanteId, jogo.timeVisitanteId, times);
-  const isRiverCruzeiro = pairKey === 'cruzeiro::river';
-  const isBocaCruzeiro = pairKey === 'boca::cruzeiro';
-  if (!isRiverCruzeiro && !isBocaCruzeiro) {
-    return false;
-  }
-
-  const dataDia = jogo.dataIso ? jogo.dataIso.slice(0, 10) : '';
-  const rotulo = jogo.rotuloData || '';
-  const isUltimoSabadoData = dataDia === '2026-12-12' || rotulo.includes('12/12');
-  if (isUltimoSabadoData) {
-    return true;
-  }
-
-  const rodadaNum = Math.trunc(Number(jogo.rodada) || 0);
-  if (rodadaNum > 0 && rodadaNum <= 2 && jogo.fase !== 'returno' && dataDia !== '2026-12-19') {
-    return true;
-  }
-  if (jogo.fase === 'turno' && dataDia !== '2026-12-19') {
-    return true;
-  }
-
-  return false;
+  return isConfrontoJaRealizadoUltimoSabadoEdicao12(jogo, times, campeonatoId);
 }
 
 function buildParGrupoChaveSimulacao(
@@ -455,6 +407,7 @@ export function isJogoPendenteSimulacao(
     times?: TimeCampeonato[];
     votosCraque?: VotoCraque[];
     golsLegacy?: GolRegistro[];
+    campeonatoId?: string | null;
   }
 ): boolean {
   if (jogo.fase === 'final') return false;
@@ -468,7 +421,7 @@ export function isJogoPendenteSimulacao(
   if (isSumulaIniciadaOuEncerrada(sumula)) return false;
   if (options?.votosCraque?.some((v) => v.jogoId === jogo.id)) return false;
   if (options?.golsLegacy?.some((g) => g.jogoId === jogo.id)) return false;
-  if (isConfrontoJaRealizadoUltimoSabado(jogo, options?.times)) return false;
+  if (isConfrontoJaRealizadoUltimoSabado(jogo, options?.times, options?.campeonatoId)) return false;
   return true;
 }
 
@@ -482,6 +435,7 @@ export function getJogosPendentesSimulacao(
     golsLegacy?: GolRegistro[];
     classificacaoImportada?: ClassificacaoImportadaItem[] | null;
     todayIso?: string;
+    campeonatoId?: string | null;
   }
 ): Jogo[] {
   const { jogosUnicos } = deduplicarJogosClassificatoriosSimulacao(jogos, eventos, sumulas);
@@ -1142,12 +1096,17 @@ export function buildSimulacaoSnapshot(params: {
 
   const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
 
+  const campeonatoId =
+    times.find((t) => Boolean(t.campeonatoId))?.campeonatoId ??
+    jogos.find((j) => Boolean(j.campeonatoId))?.campeonatoId;
+
   const jogosRestantes = getJogosPendentesSimulacao(jogos, eventos, sumulas, {
     times,
     votosCraque,
     golsLegacy,
     classificacaoImportada,
     todayIso,
+    campeonatoId,
   });
   const pendentesSet = new Set(jogosRestantes.map((j) => j.id));
 
@@ -1173,7 +1132,7 @@ export function buildSimulacaoSnapshot(params: {
       (j) =>
         !finalizadosSet.has(j.id) &&
         !pendentesSet.has(j.id) &&
-        !isConfrontoJaRealizadoUltimoSabado(j, times) &&
+        !isConfrontoJaRealizadoUltimoSabado(j, times, campeonatoId) &&
         (j.status === 'em_andamento' ||
           eventos.some((ev) => ev.jogoId === j.id) ||
           isSumulaIniciadaOuEncerrada(sumulaByJogo.get(j.id)))

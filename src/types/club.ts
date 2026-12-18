@@ -1,8 +1,8 @@
 export type NivelAcesso = 'visitante' | 'associado' | 'direcao';
 
-export type AmbienteApp = 'baba' | 'campeonatos';
+export type AmbienteApp = 'baba' | 'campeonatos' | 'recopa';
 
-export type TabId = 'inicio' | 'atualizacoes' | 'campeonato' | 'calendario' | 'pagamentos' | 'clube';
+export type TabId = 'inicio' | 'atualizacoes' | 'campeonato' | 'recopa' | 'calendario' | 'pagamentos' | 'clube';
 
 export type CampeonatoSubTab =
   | 'classificacao'
@@ -64,6 +64,7 @@ export interface JogoEvento {
   associadoId: string;
   assistenciaId?: string;
   jogadorSaiId?: string;
+  motivoSubstituicao?: 'tatica' | 'lesao';
   observacao?: string;
   criadoEm: string;
 }
@@ -296,6 +297,8 @@ export interface ConfiguracoesAssociacao {
   tesoureiroIds?: string[];
 }
 
+export type DirecaoPermissao = 'geral' | 'sumula' | 'financeiro' | 'disciplina' | 'cadastros';
+
 export interface Associado {
   id: string;
   nome: string;
@@ -305,15 +308,24 @@ export interface Associado {
   posicao: 'Goleiro' | 'Zagueiro' | 'Lateral' | 'Meio-campo' | 'Atacante' | 'Linha';
   perfil: NivelAcesso;
   ehAssociadoOficial: boolean;
+  ehDirecao?: boolean;
   cargoDirecao?: string;
+  permissoesDirecao?: DirecaoPermissao[];
   timeId?: string;
   numeroCamisa?: number;
   ehGoleiro?: boolean;
+  jogaLinhaEGol?: boolean;
   ehCapitao?: boolean;
   status: 'ativo' | 'pendente' | 'inativo';
   statusClinico?: 'ativo' | 'afastado_machucado';
+  substituidoPorLesao?: boolean;
+  substituiuAssociadoId?: string;
+  substituidoPorId?: string;
+  motivoAfastamento?: string;
   aprovado?: boolean;
   senhaHash?: string;
+  conviteToken?: string;
+  conviteGeradoEm?: string;
   dataCadastro?: string;
   dataEntrada: string;
   observacoes?: string;
@@ -424,6 +436,7 @@ export interface TimeCampeonato {
   corSecundaria: string;
   capitaoAssociadoId?: string;
   escudoUrl?: string;
+  escudoRef?: string;
 }
 
 export type ResultadoCurto = 'V' | 'E' | 'D';
@@ -446,6 +459,29 @@ export interface ClassificacaoLinha {
   criterioDesempateUsado?: string;
 }
 
+export interface CalendarioAjusteRegistro {
+  id: string;
+  ajustadoEm: string;
+  autor: string;
+  motivo: string;
+  antes: {
+    dataIso?: string;
+    rotuloData: string;
+    rodada: number;
+    rodadaGlobal?: number;
+    fase: 'turno' | 'returno' | 'final';
+    horario?: string;
+  };
+  depois: {
+    dataIso?: string;
+    rotuloData: string;
+    rodada: number;
+    rodadaGlobal?: number;
+    fase: 'turno' | 'returno' | 'final';
+    horario?: string;
+  };
+}
+
 export interface Jogo {
   id: string;
   campeonatoId: string;
@@ -454,6 +490,7 @@ export interface Jogo {
   manualExtra?: boolean;
   fase: 'turno' | 'returno' | 'final';
   rodada: number;
+  rodadaGlobal?: number;
   timeMandanteId: string;
   timeVisitanteId: string;
   placarMandante: number | null;
@@ -468,6 +505,7 @@ export interface Jogo {
   novaDataAdiamento?: string;
   observacoes?: string;
   finalDefinidaManualmente?: boolean;
+  historicoAjusteCalendario?: CalendarioAjusteRegistro[];
 }
 
 export interface CampeaoElencoItem {
@@ -879,6 +917,7 @@ export interface ClubStoreState {
   rodada1SeedVersion?: number;
   rodada2SyncVersion?: number;
   rodada3FinalSyncVersion?: number;
+  jacareLesaoMigrated?: boolean;
 }
 
 export interface GuestVoteInviteContext {

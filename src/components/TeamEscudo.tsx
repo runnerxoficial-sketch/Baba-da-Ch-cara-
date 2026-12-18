@@ -5,6 +5,7 @@ import { normalizeTeamEscudoKey, resolveTeamEscudo } from '../utils/teamEscudos'
 interface EscudosContextValue {
   times?: TimeCampeonato[];
   escudosEquipes?: Record<string, string>;
+  escudosCollection?: Record<string, string>;
 }
 
 const EscudosContext = createContext<EscudosContextValue>({});
@@ -12,9 +13,13 @@ const EscudosContext = createContext<EscudosContextValue>({});
 export const EscudosProvider: React.FC<{
   times?: TimeCampeonato[];
   escudosEquipes?: Record<string, string>;
+  escudosCollection?: Record<string, string>;
   children: React.ReactNode;
-}> = ({ times, escudosEquipes, children }) => {
-  const value = useMemo(() => ({ times, escudosEquipes }), [times, escudosEquipes]);
+}> = ({ times, escudosEquipes, escudosCollection, children }) => {
+  const value = useMemo(
+    () => ({ times, escudosEquipes, escudosCollection }),
+    [times, escudosEquipes, escudosCollection]
+  );
   return <EscudosContext.Provider value={value}>{children}</EscudosContext.Provider>;
 };
 
@@ -43,6 +48,7 @@ export interface TeamEscudoProps {
   corSecundaria?: string | null;
   escudoUrlOverride?: string | null;
   escudosEquipes?: Record<string, string> | null;
+  escudosCollection?: Record<string, string> | null;
   size?: TeamEscudoSize;
   className?: string;
   decorative?: boolean;
@@ -58,6 +64,7 @@ export const TeamEscudo: React.FC<TeamEscudoProps> = ({
   corSecundaria,
   escudoUrlOverride,
   escudosEquipes,
+  escudosCollection,
   size = 'sm',
   className = '',
   decorative = true,
@@ -87,6 +94,7 @@ export const TeamEscudo: React.FC<TeamEscudoProps> = ({
   }, [team, ctx.times, teamId, nomeTime]);
 
   const effectiveMap = escudosEquipes ?? ctx.escudosEquipes ?? null;
+  const effectiveCollection = escudosCollection ?? ctx.escudosCollection ?? null;
 
   const resolved = useMemo(
     () =>
@@ -99,6 +107,7 @@ export const TeamEscudo: React.FC<TeamEscudoProps> = ({
         corSecundaria,
         escudoUrlOverride,
         escudosEquipes: effectiveMap,
+        escudosCollection: effectiveCollection,
       }),
     [
       matchedTeam,
@@ -109,6 +118,7 @@ export const TeamEscudo: React.FC<TeamEscudoProps> = ({
       corSecundaria,
       escudoUrlOverride,
       effectiveMap,
+      effectiveCollection,
     ]
   );
 

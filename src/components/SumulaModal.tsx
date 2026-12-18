@@ -52,6 +52,7 @@ import {
   getDiaChaveJogo,
   getRosterPlayersForTeam,
   META_MINUTAGEM_DIA_SEGUNDOS,
+  validateCompletarLancesPlacar,
 } from '../utils/tournamentEngine';
 import { buildTextoSumulaWhatsApp } from '../utils/whatsappShare';
 import { CraqueVotacaoModal } from './CraqueVotacaoModal';
@@ -100,6 +101,7 @@ interface SumulaModalProps {
   open: boolean;
   onClose: () => void;
   nivelAcesso: NivelAcesso;
+  isYuri?: boolean;
   loggedAssociado?: Associado | null;
   operadorNome: string;
   operadorId?: string;
@@ -219,6 +221,7 @@ export function SumulaModal({
   open,
   onClose,
   nivelAcesso,
+  isYuri = false,
   loggedAssociado = null,
   operadorNome,
   operadorId,
@@ -277,6 +280,7 @@ export function SumulaModal({
   const [selectedPlayerId, setSelectedPlayerId] = useState<string>('');
   const [assistenciaId, setAssistenciaId] = useState<string>('');
   const [jogadorSaiId, setJogadorSaiId] = useState<string>('');
+  const [motivoSubstituicao, setMotivoSubstituicao] = useState<'tatica' | 'lesao'>('tatica');
   const [minutoCustom, setMinutoCustom] = useState<string>('1');
   const [alertaRegra, setAlertaRegra] = useState<string>('');
   const [planBSearch, setPlanBSearch] = useState<string>('');
@@ -299,6 +303,8 @@ export function SumulaModal({
   const [isDirty, setIsDirty] = useState(false);
   const [autoStopNotice, setAutoStopNotice] = useState<'1T' | '2T' | null>(null);
   const [confirmTakeoverOpen, setConfirmTakeoverOpen] = useState(false);
+  const [completandoLancesMode, setCompletandoLancesMode] = useState(false);
+  const [reviseHistoricoMinutagem, setReviseHistoricoMinutagem] = useState(false);
   const [comissaoModalProcId, setComissaoModalProcId] = useState<string | null>(null);
   const [comissaoDraft, setComissaoDraft] = useState<ComissaoOcorrenciaDraft | null>(null);
   const autoStopTriggeredRef = useRef<string | null>(null);
@@ -354,6 +360,8 @@ export function SumulaModal({
       setQuickSubOutId(null);
       setQuickSubInId(null);
       setQuickSubMsg(null);
+      setCompletandoLancesMode(false);
+      setReviseHistoricoMinutagem(false);
     }
   }, [open, jogo.id]);
 
@@ -392,8 +400,29 @@ export function SumulaModal({
       typeof sumula.operadorAtivoEm === 'number' &&
       nowMs - sumula.operadorAtivoEm <= SUMULA_OPERATOR_LOCK_TTL_MS
   );
+  const isJogoFinalizadoComPlacar = Boolean(
+    (sumula.encerrada || jogo.status === 'finalizado') &&
+      jogo.placarMandante !== null &&
+      jogo.placarVisitante !== null
+  );
+  const canCompletarLancesFinalizado = Boolean(
+    isYuri &&
+      nivelAcesso === 'direcao' &&
+      isJogoFinalizadoComPlacar &&
+      !hasInvalidTeams
+  );
   const isReadOnly =
-    nivelAcesso !== 'direcao' || sumula.encerrada || hasInvalidTeams || isOtherOperatorActive;
+    nivelAcesso !== 'direcao' ||
+    sumula.encerrada ||
+    jogo.status === 'finalizado' ||
+    hasInvalidTeams ||
+    isOtherOperatorActive;
+  const canEditEventos =
+    !isReadOnly || (completandoLancesMode && canCompletarLancesFinalizado);
+  const lancesValidation = useMemo(
+    () => validateCompletarLancesPlacar(jogo, eventosJogo),
+    [jogo, eventosJogo]
+  );
   const isRunning = sumula.cronometroIniciadoEm !== null && !sumula.encerrada;
   const periodDurationSec = Math.max(5, sumula.duracaoTempoMin || duracaoDraft || 10) * 60;
   const undoStartRemainingSec = useMemo(() => {
@@ -533,6 +562,7 @@ export function SumulaModal({
       ausentesDiaIds,
       jogoAtualId: jogo.id,
       nowMs,
+      ignorarModoHistorico: reviseHistoricoMinutagem,
     });
   }, [
     mandante?.id,
@@ -548,6 +578,7 @@ export function SumulaModal({
     elencoJogadores,
     ausentesDiaIds,
     nowMs,
+    reviseHistoricoMinutagem,
   ]);
 
   const dailyMinutesVisitante = useMemo(() => {
@@ -572,6 +603,7 @@ export function SumulaModal({
       ausentesDiaIds,
       jogoAtualId: jogo.id,
       nowMs,
+      ignorarModoHistorico: reviseHistoricoMinutagem,
     });
   }, [
     visitante?.id,
@@ -587,6 +619,7 @@ export function SumulaModal({
     elencoJogadores,
     ausentesDiaIds,
     nowMs,
+    reviseHistoricoMinutagem,
   ]);
 
   const alertaFinalDia = useMemo(() => {
@@ -613,6 +646,7 @@ export function SumulaModal({
       elencoJogadores,
       ausentesDiaIds,
       nowMs,
+      ignorarModoHistorico: reviseHistoricoMinutagem,
     });
   }, [
     diaChaveAtual,
@@ -630,6 +664,7 @@ export function SumulaModal({
     elencoJogadores,
     ausentesDiaIds,
     nowMs,
+    reviseHistoricoMinutagem,
   ]);
 
   const expelledIds = useMemo(() => {
@@ -1089,8 +1124,54 @@ export function SumulaModal({
     onGravarESair(payload);
   };
 
+  const handleConcluirCompletarLances = () => {
+    if (!canCompletarLancesFinalizado || !lancesValidation.matchesOfficialScore) return;
+    const payload = buildDraftSumula({
+      periodoAtual: 'encerrado',
+      cronometroIniciadoEm: null,
+      cronometroAtualizadoEm: Date.now(),
+      parada: false,
+      encerrada: true,
+      operadorNome: undefined,
+      operadorDispositivoId: undefined,
+      operadorAtivoEm: null,
+      historico: appendHistorico(
+        sumula.historico,
+        'gravou',
+        `Completou lances mantendo placar oficial (${lancesValidation.placarOficialMandante} × ${lancesValidation.placarOficialVisitante})`
+      ),
+    });
+    setIsDirty(false);
+    setCompletandoLancesMode(false);
+    onEncerrarSumula(
+      jogo.id,
+      lancesValidation.placarOficialMandante,
+      lancesValidation.placarOficialVisitante,
+      payload
+    );
+  };
+
+  const handleCancelarCompletarLances = () => {
+    const base = baselineRef.current;
+    setIsDirty(false);
+    setCompletandoLancesMode(false);
+    if (base) {
+      onRestoreBaseline(
+        jogo.id,
+        {
+          ...base.sumula,
+          operadorNome: undefined,
+          operadorDispositivoId: undefined,
+          operadorAtivoEm: null,
+        },
+        base.eventos,
+        base.jogoStatus
+      );
+    }
+  };
+
   const handleAttemptTopClose = () => {
-    if (!isReadOnly && isDirty) {
+    if (canEditEventos && isDirty) {
       setActiveSheet('confirmar_saida');
       return;
     }
@@ -1158,13 +1239,14 @@ export function SumulaModal({
   })();
 
   const openEventSheet = (tipo: TipoEventoJogo) => {
-    if (isReadOnly || hasInvalidTeams || !mandante || !visitante) return;
+    if (!canEditEventos || hasInvalidTeams || !mandante || !visitante) return;
     setAlertaRegra('');
     setEventoTipoPicker(tipo);
     setSelectedTeamId(mandante.id);
     setSelectedPlayerId('');
     setAssistenciaId('');
     setJogadorSaiId('');
+    setMotivoSubstituicao('tatica');
     setMinutoCustom(String(currentMinute));
     setActiveSheet('evento');
   };
@@ -1212,6 +1294,7 @@ export function SumulaModal({
           ? assistenciaId
           : undefined,
       jogadorSaiId: effectiveTipo === 'substituicao' && jogadorSaiId ? jogadorSaiId : undefined,
+      motivoSubstituicao: effectiveTipo === 'substituicao' ? motivoSubstituicao : undefined,
     });
 
     // Regra automática: 2º cartão amarelo na mesma partida gera cartão vermelho automático
@@ -1235,6 +1318,7 @@ export function SumulaModal({
     if (isReadOnly || hasInvalidTeams || !entersId || !exitsId || entersId === exitsId) return;
     if (expelledIds.has(entersId) || expelledIds.has(exitsId)) return;
     const periodoEv: PeriodoEvento = sumula.periodoAtual === '2T' ? '2T' : '1T';
+    const motivoAtual = motivoSubstituicao;
     setIsDirty(true);
     onAddEvento({
       jogoId: jogo.id,
@@ -1245,12 +1329,16 @@ export function SumulaModal({
       timeId,
       associadoId: entersId,
       jogadorSaiId: exitsId,
+      motivoSubstituicao: motivoAtual,
     });
     const outName = assocMap.get(exitsId)?.apelido || assocMap.get(exitsId)?.nome || 'Atleta';
     const inName = assocMap.get(entersId)?.apelido || assocMap.get(entersId)?.nome || 'Atleta';
     setQuickSubOutId(null);
     setQuickSubInId(null);
-    setQuickSubMsg(`Substituição (${formattedClock}): saiu ${outName} → entrou ${inName}`);
+    setQuickSubMsg(
+      `Substituição${motivoAtual === 'lesao' ? ' (Por lesão)' : ''} (${formattedClock}): saiu ${outName} → entrou ${inName}`
+    );
+    setMotivoSubstituicao('tatica');
     setTimeout(() => setQuickSubMsg(null), 4000);
   };
 
@@ -1641,45 +1729,67 @@ export function SumulaModal({
             </div>
           )}
 
-          {nivelAcesso === 'direcao' && !hasInvalidTeams && sumula.encerrada && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onReabrirSumula(jogo.id);
-                  if (baselineRef.current) {
-                    baselineRef.current = {
-                      ...baselineRef.current,
-                      jogoStatus: 'em_andamento',
-                      sumula: {
-                        ...baselineRef.current.sumula,
-                        encerrada: false,
-                        parada: true,
-                        cronometroIniciadoEm: null,
-                        periodoAtual:
-                          baselineRef.current.sumula.periodoAtual === 'encerrado'
-                            ? '2T'
-                            : baselineRef.current.sumula.periodoAtual,
-                      },
-                    };
-                  }
-                  setIsDirty(false);
-                }}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reabrir súmula</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveSheet('escalacao')}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Users className="w-3.5 h-3.5 text-[#A3E635]" />
-                <span>Escalações</span>
-              </button>
-            </div>
-          )}
+          {nivelAcesso === 'direcao' &&
+            !hasInvalidTeams &&
+            (sumula.encerrada || jogo.status === 'finalizado') && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!completandoLancesMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onReabrirSumula(jogo.id);
+                        if (baselineRef.current) {
+                          baselineRef.current = {
+                            ...baselineRef.current,
+                            jogoStatus: 'em_andamento',
+                            sumula: {
+                              ...baselineRef.current.sumula,
+                              encerrada: false,
+                              parada: true,
+                              cronometroIniciadoEm: null,
+                              periodoAtual:
+                                baselineRef.current.sumula.periodoAtual === 'encerrado'
+                                  ? '2T'
+                                  : baselineRef.current.sumula.periodoAtual,
+                            },
+                          };
+                        }
+                        setIsDirty(false);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reabrir súmula</span>
+                    </button>
+                  )}
+
+                  {canCompletarLancesFinalizado && !completandoLancesMode && (
+                    <button
+                      type="button"
+                      onClick={() => setCompletandoLancesMode(true)}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border ${
+                        !lancesValidation.matchesOfficialScore
+                          ? 'bg-[#A3E635] hover:bg-[#84CC16] border-[#A3E635] text-[#071716]'
+                          : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/45 text-[#A3E635]'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Completar lances (manter placar oficial)</span>
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSheet('escalacao')}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5 text-[#A3E635]" />
+                  <span>Escalações</span>
+                </button>
+              </div>
+            )}
 
           {!isReadOnly &&
             (autoStopNotice === '1T' ||
@@ -1850,7 +1960,67 @@ export function SumulaModal({
             </div>
           )}
 
-          {isReadOnly && !hasInvalidTeams && !isOtherOperatorActive && (
+          {completandoLancesMode && canCompletarLancesFinalizado && (
+            <div
+              className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${
+                lancesValidation.matchesOfficialScore
+                  ? 'bg-emerald-500/15 border-[#A3E635]/60 text-emerald-100'
+                  : 'bg-amber-500/15 border-amber-400/60 text-amber-100'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-extrabold text-sm text-white">
+                    Completar lances mantendo placar oficial ({lancesValidation.placarOficialMandante}{' '}
+                    × {lancesValidation.placarOficialVisitante})
+                  </p>
+                  <p className="text-[11px] text-slate-200 mt-0.5">
+                    Adicione gols, assistências e cartões abaixo. O placar oficial do jogo não será alterado.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-[#071716] border border-emerald-900/60 font-mono text-xs font-bold text-[#A3E635]">
+                  Gols lançados: {lancesValidation.golsLancadosMandante} ×{' '}
+                  {lancesValidation.golsLancadosVisitante}
+                </span>
+              </div>
+
+              {lancesValidation.diffMessage ? (
+                <div className="p-2.5 rounded-xl bg-red-600/20 border border-red-500/50 text-red-100 font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+                  <span>{lancesValidation.diffMessage}</span>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-100 font-semibold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#A3E635] shrink-0" />
+                  <span>
+                    Gols lançados conferem exatamente com o placar oficial ({lancesValidation.placarOficialMandante}{' '}
+                    × {lancesValidation.placarOficialVisitante}). Pronto para concluir!
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleCancelarCompletarLances}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#112E2B] hover:bg-emerald-900/60 text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={!lancesValidation.matchesOfficialScore}
+                  onClick={handleConcluirCompletarLances}
+                  className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-45 disabled:cursor-not-allowed text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Concluir e salvar lances</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isReadOnly && !completandoLancesMode && !hasInvalidTeams && !isOtherOperatorActive && (
             <div className="px-3.5 py-2.5 rounded-2xl bg-[#0C2422] border border-emerald-900/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
               <div className="flex items-center gap-2">
                 <Eye className="w-4 h-4 text-[#A3E635] shrink-0" />
@@ -1902,12 +2072,14 @@ export function SumulaModal({
             </div>
           )}
 
-          {/* Grade de Botões 1-Toque (Registro Rápido à Beira do Campo) */}
-          {!isReadOnly && (
+          {/* Grade de Botões 1-Toque (Registro Rápido à Beira do Campo ou Completar Lances) */}
+          {canEditEventos && (
             <section className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#A3E635]">
-                  Registrar Lance (1 Toque)
+                  {completandoLancesMode
+                    ? 'Completar Lances (placar oficial travado)'
+                    : 'Registrar Lance (1 Toque)'}
                 </h3>
                 {orderedEvents.length > 0 && (
                   <button
@@ -1982,12 +2154,33 @@ export function SumulaModal({
             <section className="bg-[#0C2422] border border-emerald-900/70 rounded-2xl p-4 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-[#A3E635]" />
-                    <span>Minutagem no Dia · Meta Mínima 15:00</span>
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                      <Clock className="w-4 h-4 text-[#A3E635]" />
+                      <span>Minutagem no Dia · Meta Mínima 15:00</span>
+                    </h3>
+                    {alertaFinalDia.isHistoricoEncerrado && !reviseHistoricoMinutagem && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/45 text-[10px] font-extrabold text-[#A3E635]">
+                        Cumprido / Encerrado (histórico)
+                      </span>
+                    )}
+                    {nivelAcesso === 'direcao' &&
+                      (alertaFinalDia.isHistoricoEncerrado || reviseHistoricoMinutagem) && (
+                        <button
+                          type="button"
+                          onClick={() => setReviseHistoricoMinutagem((v) => !v)}
+                          className="px-2 py-0.5 rounded-lg bg-[#071716] border border-emerald-800/70 text-[10px] font-bold text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          {reviseHistoricoMinutagem
+                            ? 'Voltar ao modo histórico'
+                            : 'Revisar minutagem manual'}
+                        </button>
+                      )}
+                  </div>
                   <p className="text-[11px] text-slate-400">
-                    Soma o tempo em campo nos jogos do dia ({diaChaveAtual}) com atualização em tempo real.
+                    {alertaFinalDia.isHistoricoEncerrado && !reviseHistoricoMinutagem
+                      ? `Sábado histórico (${diaChaveAtual}) sem controle ao vivo de cronômetro — presentes marcados como cumpridos; ausentes permanecem dispensados.`
+                      : `Soma o tempo em campo nos jogos do dia (${diaChaveAtual}) com atualização em tempo real.`}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 bg-[#071716] p-1 rounded-xl border border-emerald-900/60">
@@ -2100,18 +2293,44 @@ export function SumulaModal({
                               : 'Substituição rápida (2 toques): toque em Sai (Em campo) e depois em Entra (Banco).'}
                           </span>
                         </div>
-                        {(quickSubOutId || quickSubInId) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setQuickSubOutId(null);
-                              setQuickSubInId(null);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-bold cursor-pointer shrink-0"
-                          >
-                            Cancelar seleção
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="inline-flex rounded-lg bg-slate-900/90 border border-emerald-900/60 p-0.5 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              onClick={() => setMotivoSubstituicao('tatica')}
+                              className={`px-2 py-1 rounded-md cursor-pointer ${
+                                motivoSubstituicao === 'tatica'
+                                  ? 'bg-[#A3E635] text-[#071716]'
+                                  : 'text-slate-300'
+                              }`}
+                            >
+                              Tática
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMotivoSubstituicao('lesao')}
+                              className={`px-2 py-1 rounded-md cursor-pointer ${
+                                motivoSubstituicao === 'lesao'
+                                  ? 'bg-amber-400 text-[#071716]'
+                                  : 'text-slate-300'
+                              }`}
+                            >
+                              Por lesão
+                            </button>
+                          </div>
+                          {(quickSubOutId || quickSubInId) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuickSubOutId(null);
+                                setQuickSubInId(null);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-bold cursor-pointer shrink-0"
+                            >
+                              Cancelar seleção
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -2148,7 +2367,9 @@ export function SumulaModal({
                               ? {
                                   cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
                                   icon: <CheckCircle2 className="w-3 h-3 shrink-0" />,
-                                  text: 'Meta 15m OK',
+                                  text: item.historicoDispensado
+                                    ? 'Cumprido (histórico)'
+                                    : 'Meta 15m OK',
                                 }
                               : item.statusMeta === 'em_campo_pendente'
                               ? {
@@ -2234,6 +2455,8 @@ export function SumulaModal({
                                 <span className="text-[10px] font-mono text-slate-400 truncate">
                                   {item.ausenteNoDia
                                     ? 'Não foi no sábado (regra dos 15m dispensada)'
+                                    : item.historicoDispensado
+                                    ? 'Cumprido / Encerrado (sábado histórico)'
                                     : item.detalhesPorJogo.length > 1
                                     ? item.detalhesPorJogo
                                         .map((d, idx) =>
@@ -2348,7 +2571,9 @@ export function SumulaModal({
                               <CheckCircle2 className="w-4 h-4 text-[#A3E635] shrink-0" />
                             )}
                             <span className="text-xs font-extrabold">
-                              {alertaFinalDia.abaixoDe15.length > 0
+                              {alertaFinalDia.isHistoricoEncerrado && !reviseHistoricoMinutagem
+                                ? `Fechamento do Dia (${diaChaveAtual}): Cumprido / Encerrado (histórico)`
+                                : alertaFinalDia.abaixoDe15.length > 0
                                 ? `Fechamento do Dia (${diaChaveAtual}): ${alertaFinalDia.abaixoDe15.length} presente(s) abaixo de 15:00`
                                 : `Fechamento do Dia (${diaChaveAtual}): Regra dos 15 minutos cumprida`}
                             </span>
@@ -2387,7 +2612,9 @@ export function SumulaModal({
                           </div>
                         ) : (
                           <p className="text-[11px] text-emerald-200/90">
-                            Todos os {alertaFinalDia.presentesTotal} atletas presentes nos jogos encerrados deste sábado atingiram pelo menos 15:00 em campo.
+                            {alertaFinalDia.isHistoricoEncerrado && !reviseHistoricoMinutagem
+                              ? `Sábado histórico encerrado sem cronômetro ao vivo: todos os ${alertaFinalDia.presentesTotal} atletas presentes foram considerados cumpridos; ausentes seguem dispensados.`
+                              : `Todos os ${alertaFinalDia.presentesTotal} atletas presentes nos jogos encerrados deste sábado atingiram pelo menos 15:00 em campo.`}
                           </p>
                         )}
                       </div>
@@ -2588,6 +2815,11 @@ export function SumulaModal({
                             >
                               {player?.apelido || player?.nome || 'Atleta'}
                             </button>
+                            {ev.tipo === 'substituicao' && ev.motivoSubstituicao === 'lesao' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px] font-extrabold">
+                                Lesão
+                              </span>
+                            )}
                             {isVermelho && (linkedProc || (nivelAcesso === 'direcao' && onAddProcesso)) && (
                               <ComissaoStatusBadge
                                 status={linkedProc?.status || 'aguardando_comissao'}
@@ -2626,12 +2858,15 @@ export function SumulaModal({
                             {teamName}
                             {assist ? ` · Assist: ${assist.apelido || assist.nome}` : ''}
                             {subOut ? ` · Saiu: ${subOut.apelido || subOut.nome}` : ''}
+                            {ev.tipo === 'substituicao' && ev.motivoSubstituicao === 'lesao'
+                              ? ' · Substituição por lesão'
+                              : ''}
                             {ev.observacao ? ` · ${ev.observacao}` : ''}
                           </p>
                         </div>
                       </div>
 
-                      {!isReadOnly && (
+                      {canEditEventos && (
                         <button
                           type="button"
                           onClick={() => {
@@ -2974,24 +3209,55 @@ export function SumulaModal({
             )}
 
             {eventoTipoPicker === 'substituicao' && (
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Jogador que SAI (opcional)
-                </label>
-                <select
-                  value={jogadorSaiId}
-                  onChange={(e) => setJogadorSaiId(e.target.value)}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white"
-                >
-                  <option value="">Selecionar quem saiu...</option>
-                  {teamPlayersForSheet
-                    .filter((p) => p.id !== selectedPlayerId)
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        #{p.numeroCamisa ?? '-'} {p.apelido || p.nome}
-                      </option>
-                    ))}
-                </select>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Jogador que SAI (opcional)
+                  </label>
+                  <select
+                    value={jogadorSaiId}
+                    onChange={(e) => setJogadorSaiId(e.target.value)}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#071716] border border-emerald-900/60 text-xs text-white"
+                  >
+                    <option value="">Selecionar quem saiu...</option>
+                    {teamPlayersForSheet
+                      .filter((p) => p.id !== selectedPlayerId)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          #{p.numeroCamisa ?? '-'} {p.apelido || p.nome}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                    Motivo da substituição
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMotivoSubstituicao('tatica')}
+                      className={`min-h-[38px] rounded-xl text-xs font-bold border cursor-pointer ${
+                        motivoSubstituicao === 'tatica'
+                          ? 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
+                          : 'bg-[#071716] text-slate-300 border-emerald-900/60'
+                      }`}
+                    >
+                      Tática / Opção
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMotivoSubstituicao('lesao')}
+                      className={`min-h-[38px] rounded-xl text-xs font-bold border cursor-pointer ${
+                        motivoSubstituicao === 'lesao'
+                          ? 'bg-amber-400 text-[#071716] border-amber-400'
+                          : 'bg-[#071716] text-slate-300 border-emerald-900/60'
+                      }`}
+                    >
+                      Por lesão
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -3269,19 +3535,25 @@ export function SumulaModal({
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
+                disabled={completandoLancesMode && !lancesValidation.matchesOfficialScore}
                 onClick={() => {
                   setActiveSheet('none');
-                  handleGravarESairClick();
+                  if (completandoLancesMode) {
+                    handleConcluirCompletarLances();
+                  } else {
+                    handleGravarESairClick();
+                  }
                 }}
-                className="w-full min-h-[48px] rounded-xl bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-xs font-extrabold cursor-pointer"
+                className="w-full min-h-[48px] rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-45 disabled:cursor-not-allowed text-[#071716] text-xs font-extrabold cursor-pointer"
               >
-                Gravar
+                {completandoLancesMode ? 'Concluir e salvar lances' : 'Gravar'}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   const base = baselineRef.current;
                   setIsDirty(false);
+                  setCompletandoLancesMode(false);
                   setActiveSheet('none');
                   if (base) {
                     onRestoreBaseline(

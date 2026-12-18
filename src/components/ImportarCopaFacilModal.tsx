@@ -36,7 +36,8 @@ import {
   parseCopaFacilText,
   resolveTeamDisplayName,
 } from '../utils/copaFacilParser';
-import { chaveCanonicaJogo } from '../utils/tournamentEngine';
+import { chaveCanonicaJogo, isValidIsoDateYmd } from '../utils/tournamentEngine';
+import { buildRotuloDataFromIso } from '../utils/calendarioAudit';
 import { resolveOfficialTeamIdByName } from '../utils/rosterRepair';
 
 interface ImportarCopaFacilModalProps {
@@ -57,6 +58,7 @@ type InputMethodTab = 'files' | 'text' | 'json' | 'link';
 interface DraftJogo {
   uid: string;
   rodada: number;
+  rodadaGlobal?: number;
   fase: 'turno' | 'returno' | 'final';
   rawMandante: string;
   rawVisitante: string;
@@ -65,6 +67,7 @@ interface DraftJogo {
   placarMandante: string;
   placarVisitante: string;
   data: string;
+  semData?: boolean;
   horario: string;
   status: 'agendado' | 'em_andamento' | 'finalizado' | 'adiado';
 }
@@ -130,6 +133,7 @@ interface ExtractedApiResponse {
     };
     jogos?: Array<{
       rodada?: number;
+      rodadaGlobal?: number;
       fase?: string;
       timeMandante?: string;
       timeVisitante?: string;
@@ -261,18 +265,23 @@ function matchAssociadoId(
   return '';
 }
 
-function normalizeDateToIso(rawDate: string, rodada: number): string | undefined {
+export function normalizeDateToIso(
+  rawDate?: string | null,
+  defaultYear = '2026'
+): string | undefined {
   const d = (rawDate || '').trim();
-  const isoMatch = d.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (isoMatch) return d;
+  if (!d) return undefined;
+  const isoMatch = d.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const candidate = isoMatch[0];
+    return isValidIsoDateYmd(candidate) ? candidate : undefined;
+  }
   const brMatch = d.match(/(\d{2})\/(\d{2})(?:\/(\d{4}))?/);
   if (brMatch) {
-    const year = brMatch[3] || '2026';
-    return `${year}-${brMatch[2]}-${brMatch[1]}`;
+    const year = brMatch[3] || defaultYear;
+    const candidate = `${year}-${brMatch[2]}-${brMatch[1]}`;
+    return isValidIsoDateYmd(candidate) ? candidate : undefined;
   }
-  if (rodada === 1) return '2026-12-05';
-  if (rodada === 2) return '2026-12-12';
-  if (rodada === 3 || rodada === 4) return '2026-12-19';
   return undefined;
 }
 
@@ -540,9 +549,26 @@ export function ImportarCopaFacilModal({
           ? 'adiado'
           : 'agendado';
 
+      const defaultYear = store.campeonatoAtual.dataInicio?.slice(0, 4) || '2026';
+      const parsedIso = normalizeDateToIso(j.data, defaultYear);
+      const existingSameConfronto =
+        !isHistoricalTarget && mId && vId
+          ? store.jogos.find(
+              (ex) =>
+                ex.fase === fase &&
+                ((ex.timeMandanteId === mId && ex.timeVisitanteId === vId) ||
+                  (ex.timeMandanteId === vId && ex.timeVisitanteId === mId)) &&
+                isValidIsoDateYmd(ex.dataIso)
+            )
+          : undefined;
+      const resolvedDataIso =
+        parsedIso ||
+        (existingSameConfronto?.dataIso ? existingSameConfronto.dataIso.slice(0, 10) : '');
+
       return {
         uid: `dj-${idx}-${Date.now()}`,
         rodada: Number(j.rodada) || (fase === 'final' ? 4 : 1),
+        rodadaGlobal: j.rodadaGlobal !== undefined ? Number(j.rodadaGlobal) : undefined,
         fase,
         rawMandante: mRaw,
         rawVisitante: vRaw,
@@ -550,7 +576,8 @@ export function ImportarCopaFacilModal({
         timeVisitanteId: vId,
         placarMandante: pm,
         placarVisitante: pv,
-        data: j.data || '',
+        data: resolvedDataIso || '',
+        semData: !resolvedDataIso,
         horario: j.horario || '',
         status,
       };
@@ -703,7 +730,17 @@ export function ImportarCopaFacilModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: urlToFetch }),
       });
-      const json = (await resp.json()) as ExtractedApiResponse;
+      const rawText = await resp.text();
+      let json: ExtractedApiResponse = { ok: false };
+      try {
+        json = JSON.parse(rawText) as ExtractedApiResponse;
+      } catch {
+        json = {
+          ok: false,
+          message:
+            'O servidor retornou uma resposta inesperada ao ler o link. Use "Colar Texto / Tabela" ou "Print / Imagem".',
+        };
+      }
       if (!resp.ok || !json.ok || !json.data) {
         setLinkBlocked(true);
         setErrorMsg(
@@ -788,7 +825,17 @@ export function ImportarCopaFacilModal({
               : [],
         }),
       });
-      const json = (await resp.json().catch(() => ({ ok: false }))) as ExtractedApiResponse;
+      const rawText = await resp.text();
+      let json: ExtractedApiResponse = { ok: false };
+      try {
+        json = JSON.parse(rawText) as ExtractedApiResponse;
+      } catch {
+        json = {
+          ok: false,
+          message:
+            'A leitura por IA retornou uma resposta inválida. Tente novamente ou use "Colar Texto / Tabela".',
+        };
+      }
       if (!resp.ok || !json.ok || !json.data) {
         setErrorMsg(
           json.message ||
@@ -1208,6 +1255,29 @@ export function ImportarCopaFacilModal({
           validTeamIds.has(j.timeVisitanteId)
       );
 
+      const defaultYear = store.campeonatoAtual.dataInicio?.slice(0, 4) || '2026';
+      const findExistingSameConfronto = (
+        fase: Jogo['fase'],
+        timeMandanteId: string,
+        timeVisitanteId: string,
+        rodada: number
+      ) => {
+        const draftKey = chaveCanonicaJogo({
+          fase,
+          rodada,
+          timeMandanteId,
+          timeVisitanteId,
+        });
+        const byCanonical = store.jogos.find((ex) => chaveCanonicaJogo(ex) === draftKey);
+        if (byCanonical) return byCanonical;
+        return store.jogos.find(
+          (ex) =>
+            ex.fase === fase &&
+            ((ex.timeMandanteId === timeMandanteId && ex.timeVisitanteId === timeVisitanteId) ||
+              (ex.timeMandanteId === timeVisitanteId && ex.timeVisitanteId === timeMandanteId))
+        );
+      };
+
       if (mergeMode.jogos === 'substituir') {
         const mappedByKey = new Map<string, Jogo>();
         validDraftJogos.forEach((dj, idx) => {
@@ -1217,8 +1287,11 @@ export function ImportarCopaFacilModal({
             timeMandanteId: dj.timeMandanteId,
             timeVisitanteId: dj.timeVisitanteId,
           });
-          const existingMatch = store.jogos.find(
-            (ex) => chaveCanonicaJogo(ex) === draftKey
+          const existingMatch = findExistingSameConfronto(
+            dj.fase,
+            dj.timeMandanteId,
+            dj.timeVisitanteId,
+            dj.rodada
           );
           const pmRaw = dj.placarMandante !== '' ? Number(dj.placarMandante) : null;
           const pvRaw = dj.placarVisitante !== '' ? Number(dj.placarVisitante) : null;
@@ -1233,21 +1306,30 @@ export function ImportarCopaFacilModal({
           const gameId = existingMatch?.id || `jogo-cf-${idx + 1}-${Date.now()}`;
           if (finalStatus === 'finalizado') finalizedGameIds.add(gameId);
 
-          const dataIso = normalizeDateToIso(dj.data, dj.rodada) || existingMatch?.dataIso;
+          const parsedIso = normalizeDateToIso(dj.data, defaultYear);
+          const existingValidIso = isValidIsoDateYmd(existingMatch?.dataIso)
+            ? existingMatch!.dataIso!.slice(0, 10)
+            : '';
+          const dataIso = parsedIso || existingValidIso || '';
+          const horarioFinal = dj.horario || existingMatch?.horario || '16:00';
+          const rotuloData = dataIso
+            ? buildRotuloDataFromIso(dataIso, horarioFinal)
+            : existingMatch?.rotuloData || 'SEM DATA';
           mappedByKey.set(draftKey, {
             id: gameId,
             campeonatoId: store.campeonatoAtual.id,
             numeroJogo: existingMatch?.numeroJogo ?? idx + 1,
             fase: dj.fase,
             rodada: dj.rodada,
+            rodadaGlobal: dj.rodadaGlobal ?? existingMatch?.rodadaGlobal,
             timeMandanteId: existingMatch ? existingMatch.timeMandanteId : dj.timeMandanteId,
             timeVisitanteId: existingMatch ? existingMatch.timeVisitanteId : dj.timeVisitanteId,
             placarMandante: pm,
             placarVisitante: pv,
-            horario: dj.horario || existingMatch?.horario || '16:00',
+            horario: horarioFinal,
             dataIso,
             local: existingMatch?.local || store.campeonatoAtual.localPadrao,
-            rotuloData: dj.data || existingMatch?.rotuloData || `${dj.rodada}ª Rodada`,
+            rotuloData,
             status: finalStatus,
           });
         });
@@ -1291,33 +1373,44 @@ export function ImportarCopaFacilModal({
             const pv = swapped ? pmRaw : pvRaw;
             const finalStatus = pm !== null && pv !== null ? 'finalizado' : dj.status;
             if (finalStatus === 'finalizado') finalizedGameIds.add(cur.id);
+            const parsedIso = normalizeDateToIso(dj.data, defaultYear);
+            const curValidIso = isValidIsoDateYmd(cur.dataIso) ? cur.dataIso!.slice(0, 10) : '';
+            const nextDataIso = parsedIso || curValidIso || '';
+            const horarioFinal = dj.horario || cur.horario;
             nextJogos[matchIdx] = {
               ...cur,
+              rodadaGlobal: dj.rodadaGlobal ?? cur.rodadaGlobal,
               placarMandante: pm !== null ? pm : cur.placarMandante,
               placarVisitante: pv !== null ? pv : cur.placarVisitante,
-              horario: dj.horario || cur.horario,
-              dataIso: normalizeDateToIso(dj.data, dj.rodada) || cur.dataIso,
-              rotuloData: dj.data || cur.rotuloData,
+              horario: horarioFinal,
+              dataIso: nextDataIso,
+              rotuloData: nextDataIso
+                ? buildRotuloDataFromIso(nextDataIso, horarioFinal)
+                : cur.rotuloData || 'SEM DATA',
               status: finalStatus,
             };
           } else {
             const finalStatus = pmRaw !== null && pvRaw !== null ? 'finalizado' : dj.status;
             const newId = `jogo-cf-${nextJogos.length + idx + 1}-${Date.now()}`;
             if (finalStatus === 'finalizado') finalizedGameIds.add(newId);
+            const parsedIso = normalizeDateToIso(dj.data, defaultYear);
+            const dataIso = parsedIso || '';
+            const horarioFinal = dj.horario || '16:00';
             nextJogos.push({
               id: newId,
               campeonatoId: store.campeonatoAtual.id,
               numeroJogo: nextJogos.length + 1,
               fase: dj.fase,
               rodada: dj.rodada,
+              rodadaGlobal: dj.rodadaGlobal,
               timeMandanteId: dj.timeMandanteId,
               timeVisitanteId: dj.timeVisitanteId,
               placarMandante: pmRaw,
               placarVisitante: pvRaw,
-              horario: dj.horario || '16:00',
-              dataIso: normalizeDateToIso(dj.data, dj.rodada),
+              horario: horarioFinal,
+              dataIso,
               local: store.campeonatoAtual.localPadrao,
-              rotuloData: dj.data || `${dj.rodada}ª Rodada`,
+              rotuloData: dataIso ? buildRotuloDataFromIso(dataIso, horarioFinal) : 'SEM DATA',
               status: finalStatus,
             });
           }
@@ -1693,7 +1786,7 @@ export function ImportarCopaFacilModal({
               <div className="p-3.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50 space-y-2.5 text-xs">
                 <p className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                   <History className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
-                  <span>Resumo da Edição Histórica (salvo em Campeões &amp; RECOPA)</span>
+                  <span>Resumo da Edição Histórica (salvo em Campeões)</span>
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <input
@@ -2205,7 +2298,49 @@ export function ImportarCopaFacilModal({
 
               {/* Tabela Editável: JOGOS */}
               {activeCategory === 'jogos' && (
-                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  {(() => {
+                    const undated = draftJogos.filter((dj) => !normalizeDateToIso(dj.data));
+                    if (undated.length === 0) return null;
+                    return (
+                      <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/50 text-xs space-y-2">
+                        <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200 font-bold">
+                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                          <span>
+                            {undated.length} jogo(s) marcados como SEM DATA. Informe a data antes de salvar para evitar alocação errada:
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {undated.map((uj) => (
+                            <div
+                              key={`undated-${uj.uid}`}
+                              className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-[#071716]/80 border border-amber-400/40"
+                            >
+                              <span className="font-bold text-slate-800 dark:text-slate-100">
+                                {uj.rawMandante} × {uj.rawVisitante} ({uj.fase === 'final' ? 'Final' : uj.fase === 'returno' ? '2ª Fase' : '1ª Fase'} · R{uj.rodada}) ·{' '}
+                                <span className="text-amber-700 dark:text-amber-300">SEM DATA</span>
+                              </span>
+                              <input
+                                type="date"
+                                value={normalizeDateToIso(uj.data) || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setDraftJogos((prev) =>
+                                    prev.map((x) =>
+                                      x.uid === uj.uid
+                                        ? { ...x, data: val, semData: !val }
+                                        : x
+                                    )
+                                  );
+                                }}
+                                className="min-h-[30px] px-2 rounded-lg border border-amber-500 bg-white dark:bg-[#071716] text-xs font-mono"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   {draftJogos.length === 0 ? (
                     <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
                       Nenhum jogo identificado neste conteúdo.
@@ -2214,17 +2349,19 @@ export function ImportarCopaFacilModal({
                     draftJogos.map((j) => {
                       const unresolved =
                         !isHistoricalTarget && (!j.timeMandanteId || !j.timeVisitanteId);
+                      const resolvedDateIso = normalizeDateToIso(j.data) || '';
+                      const isSemData = !resolvedDateIso;
                       return (
                         <div
                           key={j.uid}
                           className={`p-3 rounded-xl border text-xs space-y-2 ${
-                            unresolved
+                            unresolved || isSemData
                               ? 'bg-amber-500/10 border-amber-400/70'
                               : 'bg-white dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/50'
                           }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[10px] font-bold text-slate-500">Rodada</span>
                               <input
                                 type="number"
@@ -2259,6 +2396,31 @@ export function ImportarCopaFacilModal({
                                 <option value="returno">2ª Fase</option>
                                 <option value="final">Final</option>
                               </select>
+                              <input
+                                type="date"
+                                value={resolvedDateIso}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setDraftJogos((prev) =>
+                                    prev.map((x) =>
+                                      x.uid === j.uid
+                                        ? { ...x, data: val, semData: !val }
+                                        : x
+                                    )
+                                  );
+                                }}
+                                title="Data do jogo (obrigatória para agrupar no sábado correto)"
+                                className={`min-h-[30px] px-2 rounded-lg border font-mono text-[11px] bg-slate-50 dark:bg-[#071716] ${
+                                  isSemData
+                                    ? 'border-amber-500 text-amber-700 dark:text-amber-300'
+                                    : 'border-slate-200 dark:border-emerald-900/60'
+                                }`}
+                              />
+                              {isSemData && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-extrabold">
+                                  SEM DATA
+                                </span>
+                              )}
                             </div>
                             <button
                               type="button"

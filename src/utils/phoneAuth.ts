@@ -1,4 +1,4 @@
-import { Associado, TimeCampeonato } from '../types/club';
+import { Associado, DirecaoPermissao, TimeCampeonato } from '../types/club';
 
 export const ADMIN_CELULAR = '75991997866';
 export const ADMIN_NOME = 'Yuri Nogueira';
@@ -66,19 +66,81 @@ export async function verificarSenhaUnica(
   return hashDigitado === hashPadrao;
 }
 
+export const DIRETORIA_PERMISSOES_PADRAO: readonly DirecaoPermissao[] = [
+  'geral',
+  'sumula',
+  'financeiro',
+  'disciplina',
+  'cadastros',
+] as const;
+
+export const DIRETORIA_PERMISSOES_LABELS: Record<DirecaoPermissao, string> = {
+  geral: 'Administração Geral',
+  sumula: 'Súmula & Jogos',
+  financeiro: 'Financeiro / Caixa',
+  disciplina: 'Disciplina & Comissão',
+  cadastros: 'Cadastros & Elencos',
+};
+
 export function isDiretoriaId(id?: string | null): boolean {
   if (!id) return false;
   return (DIRETORIA_IDS as readonly string[]).includes(id);
 }
 
-export function isYuriDirecao(associado: Associado | null | undefined): boolean {
+export function isDiretoriaPerfilAtivo(associado: Associado | null | undefined): boolean {
   if (!associado) return false;
   return (
-    isDiretoriaId(associado.id) &&
-    associado.perfil === 'direcao' &&
+    associado.perfil === 'direcao' ||
+    Boolean(associado.ehDirecao) ||
+    isDiretoriaId(associado.id)
+  );
+}
+
+export function isDiretoriaMember(associado: Associado | null | undefined): boolean {
+  if (!associado) return false;
+  return (
+    isDiretoriaPerfilAtivo(associado) &&
     associado.status === 'ativo' &&
     associado.aprovado !== false
   );
+}
+
+export function isYuriDirecao(associado: Associado | null | undefined): boolean {
+  return isDiretoriaMember(associado);
+}
+
+export function temPermissaoDirecao(
+  associado: Associado | null | undefined,
+  permissao: DirecaoPermissao
+): boolean {
+  if (!isDiretoriaMember(associado)) return false;
+  if (associado?.id === 'assoc-of-01') return true;
+  const perms = associado?.permissoesDirecao;
+  if (!perms || perms.length === 0) return true;
+  return perms.includes('geral') || perms.includes(permissao);
+}
+
+export function getDiretoriaAssociados(associados: Associado[]): Associado[] {
+  const byId = new Map(associados.map((a) => [a.id, a]));
+  const seen = new Set<string>();
+  const out: Associado[] = [];
+  for (const id of DIRETORIA_IDS) {
+    const a = byId.get(id);
+    if (a && a.status !== 'inativo') {
+      out.push(a);
+      seen.add(a.id);
+    }
+  }
+  const extras = associados
+    .filter(
+      (a) =>
+        !seen.has(a.id) &&
+        a.status === 'ativo' &&
+        a.aprovado !== false &&
+        (a.perfil === 'direcao' || Boolean(a.ehDirecao))
+    )
+    .sort((a, b) => (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR'));
+  return [...out, ...extras];
 }
 
 export interface CapitaoOficial {

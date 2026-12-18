@@ -25,9 +25,10 @@ import {
   NivelAcesso,
 } from '../types/club';
 import {
-  DIRETORIA_IDS,
+  getDiretoriaAssociados,
   hashSenhaCelular,
   isDefaultPasswordHash,
+  isDiretoriaPerfilAtivo,
   SENHA_PADRAO_UNICA,
 } from '../utils/phoneAuth';
 
@@ -84,10 +85,8 @@ export function AuthDirecaoModal({
   const usuariosOrdenados = useMemo(() => {
     const baseList =
       associados.length > 0 ? associados : currentUser ? [currentUser] : [];
-    const dirSet = new Set<string>(DIRETORIA_IDS);
-    const diretoria = DIRETORIA_IDS.map((id) => baseList.find((a) => a.id === id)).filter(
-      (a): a is Associado => Boolean(a)
-    );
+    const diretoria = getDiretoriaAssociados(baseList);
+    const dirSet = new Set(diretoria.map((d) => d.id));
     const outros = baseList
       .filter((a) => !dirSet.has(a.id))
       .slice()
@@ -431,9 +430,7 @@ export function AuthDirecaoModal({
                     className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
                   >
                     {usuariosOrdenados.map((u) => {
-                      const isDir = DIRETORIA_IDS.includes(
-                        u.id as (typeof DIRETORIA_IDS)[number]
-                      );
+                      const isDir = isDiretoriaPerfilAtivo(u);
                       return (
                         <option key={u.id} value={u.id}>
                           {isDir ? '[Diretoria] ' : ''}

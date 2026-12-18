@@ -1,18 +1,87 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#071716" />
-      <stop offset="100%" stop-color="#0C2422" />
+    <linearGradient id="clubBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#051E12" />
+      <stop offset="55%" stop-color="#0B3B24" />
+      <stop offset="100%" stop-color="#072818" />
     </linearGradient>
-    <linearGradient id="lime" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#BEF264" />
-      <stop offset="100%" stop-color="#84CC16" />
+    <linearGradient id="shieldFace" x1="0" y1="0" x2="0.2" y2="1">
+      <stop offset="0%" stop-color="#14532D" />
+      <stop offset="100%" stop-color="#062817" />
     </linearGradient>
+    <linearGradient id="goldGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="50%" stop-color="#EAB308" />
+      <stop offset="100%" stop-color="#CA8A04" />
+    </linearGradient>
+    <clipPath id="shieldClip">
+      <path d="M256 78 L398 128 V248 C398 344 336 408 256 440 C176 408 114 344 114 248 V128 Z" />
+    </clipPath>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)" />
-  <path d="M256 76 L396 128 V246 C396 340 336 406 256 436 C176 406 116 340 116 246 V128 Z" fill="#112E2B" stroke="url(#lime)" stroke-width="18" stroke-linejoin="round" />
-  <circle cx="256" cy="242" r="76" fill="#071716" stroke="#A3E635" stroke-width="12" />
-  <polygon points="256,192 296,221 281,268 231,268 216,221" fill="#A3E635" />
-  <path d="M256 166 V192 M326 218 L296 221 M302 302 L281 268 M210 302 L231 268 M186 218 L216 221" stroke="#A3E635" stroke-width="8" stroke-linecap="round" />
-  <rect x="172" y="348" width="168" height="28" rx="14" fill="#A3E635" />
+
+  <!-- Fundo oficial verde-escuro do clube -->
+  <rect width="512" height="512" rx="112" fill="url(#clubBg)" />
+
+  <!-- Brilho sutil superior -->
+  <circle cx="256" cy="148" r="170" fill="#16A34A" opacity="0.14" />
+
+  <!-- Estrela dourada no topo do brasão -->
+  <polygon
+    points="256,30 266,52 290,54 272,70 277,94 256,81 235,94 240,70 222,54 246,52"
+    fill="url(#goldGrad)"
+    stroke="#FFFFFF"
+    stroke-width="3"
+    stroke-linejoin="round"
+  />
+
+  <!-- Escudo base -->
+  <g clip-path="url(#shieldClip)">
+    <rect x="96" y="70" width="320" height="390" fill="url(#shieldFace)" />
+    <!-- Faixa diagonal verde clara e dourada -->
+    <polygon points="88,332 424,142 424,202 88,392" fill="#15803D" opacity="0.88" />
+    <polygon points="88,386 424,196 424,212 88,402" fill="url(#goldGrad)" />
+    <polygon points="88,324 424,134 424,144 88,334" fill="#FFFFFF" opacity="0.92" />
+  </g>
+
+  <!-- Borda externa branca + filete dourado interno -->
+  <path
+    d="M256 78 L398 128 V248 C398 344 336 408 256 440 C176 408 114 344 114 248 V128 Z"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="16"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M256 94 L382 139 V246 C382 332 326 390 256 420 C186 390 130 332 130 246 V139 Z"
+    fill="none"
+    stroke="url(#goldGrad)"
+    stroke-width="5"
+    stroke-linejoin="round"
+  />
+
+  <!-- Bola clássica dourada e branca central -->
+  <circle cx="256" cy="242" r="64" fill="#062817" stroke="#FFFFFF" stroke-width="10" />
+  <circle cx="256" cy="242" r="56" fill="none" stroke="url(#goldGrad)" stroke-width="4" />
+  <polygon points="256,204 288,227 276,265 236,265 224,227" fill="url(#goldGrad)" />
+  <path
+    d="M256 186 V204 M310 222 L288 227 M292 288 L276 265 M220 288 L236 265 M202 222 L224 227"
+    stroke="#FFFFFF"
+    stroke-width="6.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Faixa inferior dourada com sigla BC -->
+  <rect x="166" y="330" width="180" height="38" rx="19" fill="url(#goldGrad)" stroke="#FFFFFF" stroke-width="4" />
+  <text
+    x="256"
+    y="356"
+    text-anchor="middle"
+    font-family="Outfit, system-ui, -apple-system, sans-serif"
+    font-size="22"
+    font-weight="800"
+    letter-spacing="4"
+    fill="#051E12"
+  >
+    BABA
+  </text>
 </svg>

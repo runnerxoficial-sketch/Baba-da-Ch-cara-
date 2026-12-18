@@ -36,15 +36,17 @@ import {
   TimeCampeonato,
 } from '../types/club';
 import {
+  atuaComoGoleiro,
   calcularArtilhariaDoAno,
   calcularArtilhariaSeparada,
-  calcularRankingCapasDoAno,
   calcularRankingCapasSeparado,
   calcularResumoAvulsosDoAno,
   converterHistoricoParaEvento,
   findDuplicatePlayersInTeams,
   isAtletaGoleiro,
   isHistoricoElegivelParaImportar,
+  somarLinhaEGolArtilharia,
+  somarLinhaEGolRankingCapas,
   sortearTimesBalanceados,
 } from '../utils/capasArtilharia';
 import {
@@ -71,6 +73,11 @@ interface CapasDoAnoTabProps {
   onSaveEventosPontuacao: (next: EventoPontuacao[]) => void;
   onSavePlanilhaRegistros?: (next: PlanilhaAnualAtletaRegistro[]) => void;
   onAssignApelidoAssociado?: (associadoId: string, novoApelido: string) => void;
+  onCreateAssociadoWithInvite?: (params: {
+    nome: string;
+    ehGoleiro?: boolean;
+    apelido?: string;
+  }) => Promise<{ associado: Associado; inviteUrl: string }>;
   onOpenBabaRapido?: (editEvento?: EventoPontuacao) => void;
   championshipTimes?: TimeCampeonato[];
 }
@@ -113,6 +120,7 @@ export function CapasDoAnoTab({
   onSaveEventosPontuacao,
   onSavePlanilhaRegistros,
   onAssignApelidoAssociado,
+  onCreateAssociadoWithInvite,
   onOpenBabaRapido,
   championshipTimes = [],
 }: CapasDoAnoTabProps) {
@@ -140,6 +148,7 @@ export function CapasDoAnoTab({
   const [innerView, setInnerView] = useState<InnerView>('capas');
   const [searchTerm, setSearchTerm] = useState('');
   const [capasScopeFilter, setCapasScopeFilter] = useState<'todos' | 'linha' | 'goleiros'>('todos');
+  const [somarLinhaEGol, setSomarLinhaEGol] = useState(false);
   const [artilhariaFiltro, setArtilhariaFiltro] = useState<
     'todas' | 'baba' | 'quadrangular' | 'campeonato'
   >('todas');
@@ -222,6 +231,20 @@ export function CapasDoAnoTab({
     [filteredCapasLinha]
   );
 
+  const rankingCapasCombinado = useMemo(
+    () =>
+      somarLinhaEGolRankingCapas(
+        rankingCapasSeparado.jogadoresLinha,
+        rankingCapasSeparado.goleiros
+      ),
+    [rankingCapasSeparado]
+  );
+
+  const filteredCapasCombinado = useMemo(
+    () => rankingCapasCombinado.filter(filterBySearch),
+    [rankingCapasCombinado, searchTerm]
+  );
+
   const artilhariaSeparada = useMemo(
     () =>
       calcularArtilhariaSeparada({
@@ -276,6 +299,26 @@ export function CapasDoAnoTab({
     });
   }, [artilhariaSeparada.goleiros, searchTerm]);
 
+  const artilhariaCombinada = useMemo(
+    () =>
+      somarLinhaEGolArtilharia(
+        artilhariaSeparada.jogadoresLinha,
+        artilhariaSeparada.goleiros
+      ),
+    [artilhariaSeparada]
+  );
+
+  const filteredArtilhariaCombinada = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return artilhariaCombinada.filter((item) => {
+      if (item.totalGols === 0 && !q) return false;
+      if (!q) return true;
+      const n = (item.associado.nome || '').toLowerCase();
+      const ap = (item.associado.apelido || '').toLowerCase();
+      return n.includes(q) || ap.includes(q);
+    });
+  }, [artilhariaCombinada, searchTerm]);
+
   const hasPlanilhaGolsLinha = useMemo(
     () => filteredArtilhariaLinha.some((r) => (r.golsPlanilha || 0) > 0),
     [filteredArtilhariaLinha]
@@ -318,34 +361,36 @@ export function CapasDoAnoTab({
   }, [evTimes]);
 
   const detailPlayer = detailPlayerId ? associadoMap.get(detailPlayerId) ?? null : null;
-  const detailCapasRow = useMemo(() => {
+  const detailCapasLinhaRow = useMemo(() => {
     if (!detailPlayerId) return null;
-    const isGk = isAtletaGoleiro(detailPlayer);
     return (
-      calcularRankingCapasDoAno({
-        associados,
-        eventosPontuacao,
-        capasConfig,
-        ano: selectedYear,
-        apenasGoleiros: isGk,
-        apenasLinha: !isGk,
-        planilhaRegistros,
-      }).find((r) => r.associado.id === detailPlayerId) ?? null
+      rankingCapasSeparado.jogadoresLinha.find((r) => r.associado.id === detailPlayerId) ?? null
     );
-  }, [
-    detailPlayerId,
-    detailPlayer,
-    associados,
-    eventosPontuacao,
-    capasConfig,
-    selectedYear,
-    planilhaRegistros,
-  ]);
-  const detailGolsRow = useMemo(() => {
+  }, [detailPlayerId, rankingCapasSeparado.jogadoresLinha]);
+
+  const detailCapasGkRow = useMemo(() => {
     if (!detailPlayerId) return null;
-    const isGk = isAtletaGoleiro(detailPlayer);
-    return (
-      calcularArtilhariaDoAno({
+    return rankingCapasSeparado.goleiros.find((r) => r.associado.id === detailPlayerId) ?? null;
+  }, [detailPlayerId, rankingCapasSeparado.goleiros]);
+
+  const detailCapasRow = useMemo(() => {
+    if (!detailPlayer) return null;
+    if (detailPlayer.jogaLinhaEGol) {
+      return (
+        somarLinhaEGolRankingCapas(
+          detailCapasLinhaRow ? [detailCapasLinhaRow] : [],
+          detailCapasGkRow ? [detailCapasGkRow] : []
+        )[0] ?? null
+      );
+    }
+    return isAtletaGoleiro(detailPlayer) ? detailCapasGkRow : detailCapasLinhaRow;
+  }, [detailPlayer, detailCapasLinhaRow, detailCapasGkRow]);
+
+  const detailArtilhariaTodos = useMemo(() => {
+    if (!detailPlayerId) return null;
+    if (artilhariaFiltro === 'todas') return artilhariaSeparada;
+    return {
+      jogadoresLinha: calcularArtilhariaDoAno({
         associados,
         eventosPontuacao,
         campeonatoAtual,
@@ -355,14 +400,29 @@ export function CapasDoAnoTab({
         golsLegacy,
         ano: selectedYear,
         filtroCompeticao: 'todas',
-        apenasGoleiros: isGk,
-        apenasLinha: !isGk,
+        apenasGoleiros: false,
+        apenasLinha: true,
         planilhaRegistros,
-      }).find((r) => r.associado.id === detailPlayerId) ?? null
-    );
+      }),
+      goleiros: calcularArtilhariaDoAno({
+        associados,
+        eventosPontuacao,
+        campeonatoAtual,
+        jogos,
+        eventos,
+        sumulas,
+        golsLegacy,
+        ano: selectedYear,
+        filtroCompeticao: 'todas',
+        apenasGoleiros: true,
+        apenasLinha: false,
+        planilhaRegistros,
+      }),
+    };
   }, [
     detailPlayerId,
-    detailPlayer,
+    artilhariaFiltro,
+    artilhariaSeparada,
     associados,
     eventosPontuacao,
     campeonatoAtual,
@@ -373,6 +433,31 @@ export function CapasDoAnoTab({
     selectedYear,
     planilhaRegistros,
   ]);
+
+  const detailGolsLinhaRow = useMemo(() => {
+    if (!detailPlayerId || !detailArtilhariaTodos) return null;
+    return (
+      detailArtilhariaTodos.jogadoresLinha.find((r) => r.associado.id === detailPlayerId) ?? null
+    );
+  }, [detailPlayerId, detailArtilhariaTodos]);
+
+  const detailGolsGkRow = useMemo(() => {
+    if (!detailPlayerId || !detailArtilhariaTodos) return null;
+    return detailArtilhariaTodos.goleiros.find((r) => r.associado.id === detailPlayerId) ?? null;
+  }, [detailPlayerId, detailArtilhariaTodos]);
+
+  const detailGolsRow = useMemo(() => {
+    if (!detailPlayer) return null;
+    if (detailPlayer.jogaLinhaEGol) {
+      return (
+        somarLinhaEGolArtilharia(
+          detailGolsLinhaRow ? [detailGolsLinhaRow] : [],
+          detailGolsGkRow ? [detailGolsGkRow] : []
+        )[0] ?? null
+      );
+    }
+    return isAtletaGoleiro(detailPlayer) ? detailGolsGkRow : detailGolsLinhaRow;
+  }, [detailPlayer, detailGolsLinhaRow, detailGolsGkRow]);
 
   const eligibleHistoricos = useMemo(
     () =>
@@ -424,7 +509,13 @@ export function CapasDoAnoTab({
     setEvTitulo(ev.titulo);
     setEvData(ev.data);
     setEvTipo(ev.tipo);
-    setEvTimes(ev.times.map((t) => ({ ...t, jogadorIds: [...t.jogadorIds] })));
+    setEvTimes(
+      ev.times.map((t) => ({
+        ...t,
+        jogadorIds: [...t.jogadorIds],
+        ...(t.posicoesPorJogador ? { posicoesPorJogador: { ...t.posicoesPorJogador } } : {}),
+      }))
+    );
     setEvCampeaoId(ev.campeaoTimeId || ev.times[0]?.id || '');
     setEvViceId(ev.viceTimeId || '');
     setEvGols((ev.gols || []).map((g) => ({ ...g })));
@@ -438,15 +529,38 @@ export function CapasDoAnoTab({
 
   const handleTogglePlayerInActiveTeam = (pid: string) => {
     if (!isYuri) return;
+    const assoc = associadoMap.get(pid);
     setEvTimes((prev) =>
       prev.map((t) => {
         if (t.id !== activeTeamSlotId) return t;
         const exists = t.jogadorIds.includes(pid);
+        const nextIds = exists ? t.jogadorIds.filter((id) => id !== pid) : [...t.jogadorIds, pid];
+        const nextPos = { ...(t.posicoesPorJogador || {}) };
+        if (exists) {
+          delete nextPos[pid];
+        } else if (assoc?.jogaLinhaEGol && !nextPos[pid]) {
+          nextPos[pid] = isAtletaGoleiro(assoc) ? 'goleiro' : 'linha';
+        }
         return {
           ...t,
-          jogadorIds: exists
-            ? t.jogadorIds.filter((id) => id !== pid)
-            : [...t.jogadorIds, pid],
+          jogadorIds: nextIds,
+          ...(Object.keys(nextPos).length > 0 ? { posicoesPorJogador: nextPos } : { posicoesPorJogador: undefined }),
+        };
+      })
+    );
+  };
+
+  const handleSetPlayerEventRole = (teamId: string, pid: string, role: 'linha' | 'goleiro') => {
+    if (!isYuri) return;
+    setEvTimes((prev) =>
+      prev.map((t) => {
+        if (t.id !== teamId) return t;
+        return {
+          ...t,
+          posicoesPorJogador: {
+            ...(t.posicoesPorJogador || {}),
+            [pid]: role,
+          },
         };
       })
     );
@@ -808,31 +922,119 @@ export function CapasDoAnoTab({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {(
-                  [
-                    { id: 'todos', label: 'Todos (Separados)' },
-                    { id: 'linha', label: 'Só Linha' },
-                    { id: 'goleiros', label: 'Só Goleiros' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setCapasScopeFilter(opt.id)}
-                    className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer ${
-                      capasScopeFilter === opt.id
-                        ? opt.id === 'goleiros'
-                          ? 'bg-amber-400 text-slate-950 border-amber-400'
-                          : 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
-                        : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                {!somarLinhaEGol &&
+                  (
+                    [
+                      { id: 'todos', label: 'Todos (Separados)' },
+                      { id: 'linha', label: 'Só Linha' },
+                      { id: 'goleiros', label: 'Só Goleiros' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setCapasScopeFilter(opt.id)}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer ${
+                        capasScopeFilter === opt.id
+                          ? opt.id === 'goleiros'
+                            ? 'bg-amber-400 text-slate-950 border-amber-400'
+                            : 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
+                          : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  onClick={() => setSomarLinhaEGol((v) => !v)}
+                  aria-pressed={somarLinhaEGol}
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer ${
+                    somarLinhaEGol
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
+                  }`}
+                >
+                  Somar linha + gol
+                </button>
               </div>
             </div>
 
+            {somarLinhaEGol ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-[#A3E635]">
+                    Ranking Combinado · Linha + Gol ({filteredCapasCombinado.length})
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Soma das conquistas de Linha + Goleiro sem duplicidade
+                  </span>
+                </div>
+
+                {filteredCapasCombinado.length === 0 ? (
+                  <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-6">
+                    Nenhum atleta encontrado para {selectedYear}.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 pr-2">#</th>
+                          <th className="py-2.5 px-2">Atleta</th>
+                          <th className="py-2.5 px-2 text-right">Linha</th>
+                          <th className="py-2.5 px-2 text-right">Gol</th>
+                          <th className="py-2.5 px-2 text-right">Babas</th>
+                          <th className="py-2.5 px-2 text-right">Camp.</th>
+                          <th className="py-2.5 pl-2 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
+                        {filteredCapasCombinado.map((row, idx) => (
+                          <tr
+                            key={row.associado.id}
+                            onClick={() => setDetailPlayerId(row.associado.id)}
+                            className="hover:bg-slate-50 dark:hover:bg-[#071716]/70 cursor-pointer"
+                          >
+                            <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
+                              {idx + 1}º
+                            </td>
+                            <td className="py-3 px-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-bold text-slate-900 dark:text-white truncate">
+                                  {row.associado.apelido || row.associado.nome}
+                                </span>
+                                {row.associado.jogaLinhaEGol && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold shrink-0">
+                                    Linha + Gol
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.capasLinha}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.capasGoleiro}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.babas}
+                            </td>
+                            <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              {row.campeonatos}
+                            </td>
+                            <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-[#65A30D] dark:text-[#A3E635]">
+                              {row.totalCapas}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
             {capasScopeFilter !== 'goleiros' && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -886,9 +1088,16 @@ export function CapasDoAnoTab({
                                       .toUpperCase()}
                                   </div>
                                 )}
-                                <p className="font-bold text-slate-900 dark:text-white truncate">
-                                  {row.associado.apelido || row.associado.nome}
-                                </p>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <p className="font-bold text-slate-900 dark:text-white truncate">
+                                    {row.associado.apelido || row.associado.nome}
+                                  </p>
+                                  {row.associado.jogaLinhaEGol && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[9px] font-extrabold shrink-0">
+                                      Linha + Gol
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             </td>
                             <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
@@ -974,9 +1183,16 @@ export function CapasDoAnoTab({
                                   </div>
                                 )}
                                 <div className="min-w-0">
-                                  <p className="font-bold text-slate-900 dark:text-white truncate">
-                                    {row.associado.apelido || row.associado.nome}
-                                  </p>
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="font-bold text-slate-900 dark:text-white truncate">
+                                      {row.associado.apelido || row.associado.nome}
+                                    </p>
+                                    {row.associado.jogaLinhaEGol && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[9px] font-extrabold shrink-0">
+                                        Linha + Gol
+                                      </span>
+                                    )}
+                                  </div>
                                   <span className="text-[10px] font-bold text-amber-600 dark:text-amber-300">
                                     Goleiro
                                   </span>
@@ -1011,6 +1227,8 @@ export function CapasDoAnoTab({
                   </div>
                 )}
               </div>
+            )}
+              </>
             )}
 
             {resumoAvulsos.length > 0 && (
@@ -1086,6 +1304,18 @@ export function CapasDoAnoTab({
                   {tab.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setSomarLinhaEGol((v) => !v)}
+                aria-pressed={somarLinhaEGol}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer ${
+                  somarLinhaEGol
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-slate-50 dark:bg-[#071716] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
+                }`}
+              >
+                Somar linha + gol
+              </button>
             </div>
 
             <div className="relative sm:w-60">
@@ -1100,6 +1330,77 @@ export function CapasDoAnoTab({
             </div>
           </div>
 
+          {somarLinhaEGol ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-block px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-[#A3E635]">
+                  Artilharia Combinada · Linha + Gol ({filteredArtilhariaCombinada.length})
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Soma gols na linha e no gol sem duplicidade
+                </span>
+              </div>
+
+              {filteredArtilhariaCombinada.length === 0 ? (
+                <p className="text-center text-xs text-slate-500 dark:text-slate-400 py-6">
+                  Nenhum gol contabilizado em {selectedYear} para este filtro.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-emerald-900/60 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        <th className="py-2.5 pr-2">#</th>
+                        <th className="py-2.5 px-2">Atleta</th>
+                        <th className="py-2.5 px-2 text-right">Linha</th>
+                        <th className="py-2.5 px-2 text-right">Gol</th>
+                        <th className="py-2.5 px-2 text-right">Babas</th>
+                        <th className="py-2.5 px-2 text-right">Camp.</th>
+                        <th className="py-2.5 pl-2 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-emerald-900/40 text-xs">
+                      {filteredArtilhariaCombinada.map((row, idx) => (
+                        <tr
+                          key={row.associado.id}
+                          onClick={() => setDetailPlayerId(row.associado.id)}
+                          className="hover:bg-slate-50 dark:hover:bg-[#071716]/70 cursor-pointer"
+                        >
+                          <td className="py-3 pr-2 font-mono font-bold text-slate-500 dark:text-slate-400">
+                            {idx + 1}º
+                          </td>
+                          <td className="py-3 px-2 font-bold text-slate-900 dark:text-white">
+                            <span>{row.associado.apelido || row.associado.nome}</span>
+                            {row.associado.jogaLinhaEGol && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[9px] font-extrabold">
+                                Linha + Gol
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {row.golsLinha}
+                          </td>
+                          <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {row.golsGoleiro}
+                          </td>
+                          <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {row.golsBabas}
+                          </td>
+                          <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {row.golsCampeonato}
+                          </td>
+                          <td className="py-3 pl-2 text-right font-mono font-extrabold tabular-nums text-amber-600 dark:text-amber-300">
+                            {row.totalGols}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           <div className="space-y-2.5">
             <span className="inline-block px-2.5 py-1 rounded-lg bg-[#A3E635]/15 border border-[#A3E635]/40 text-[11px] font-extrabold uppercase tracking-wider text-[#3F6212] dark:text-[#A3E635]">
               Artilharia — Jogadores de Linha ({filteredArtilhariaLinha.length})
@@ -1137,7 +1438,12 @@ export function CapasDoAnoTab({
                           {idx + 1}º
                         </td>
                         <td className="py-3 px-2 font-bold text-slate-900 dark:text-white">
-                          {row.associado.apelido || row.associado.nome}
+                          <span>{row.associado.apelido || row.associado.nome}</span>
+                          {row.associado.jogaLinhaEGol && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[9px] font-extrabold">
+                              Linha + Gol
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                           {row.golsBabas}
@@ -1211,6 +1517,11 @@ export function CapasDoAnoTab({
                           <span className="text-[10px] font-bold text-amber-600 dark:text-amber-300">
                             (GOL)
                           </span>
+                          {row.associado.jogaLinhaEGol && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-700 dark:text-amber-300 text-[9px] font-extrabold">
+                              Linha + Gol
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-2 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                           {row.eventosDisputados}
@@ -1234,6 +1545,8 @@ export function CapasDoAnoTab({
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1247,6 +1560,7 @@ export function CapasDoAnoTab({
           planilhaRegistros={planilhaRegistros}
           onSavePlanilhaRegistros={onSavePlanilhaRegistros}
           onAssignApelidoAssociado={onAssignApelidoAssociado}
+          onCreateAssociadoWithInvite={onCreateAssociadoWithInvite}
         />
       )}
 
@@ -1479,9 +1793,16 @@ export function CapasDoAnoTab({
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Resumo Anual · {selectedYear}
                 </p>
-                <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white">
-                  {detailPlayer.apelido || detailPlayer.nome}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white">
+                    {detailPlayer.apelido || detailPlayer.nome}
+                  </h3>
+                  {detailPlayer.jogaLinhaEGol && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/45 text-amber-700 dark:text-amber-300 text-[10px] font-extrabold">
+                      Linha + Gol
+                    </span>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
@@ -1495,11 +1816,22 @@ export function CapasDoAnoTab({
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-xl bg-[#A3E635]/15 border border-[#A3E635]/40 p-3.5">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#65A30D] dark:text-[#A3E635]">
-                  Capas no ano {isAtletaGoleiro(detailPlayer) ? '(Goleiro)' : ''}
+                  Capas no ano{' '}
+                  {detailPlayer.jogaLinhaEGol
+                    ? '(Linha + Gol)'
+                    : isAtletaGoleiro(detailPlayer)
+                    ? '(Goleiro)'
+                    : ''}
                 </p>
                 <p className="font-mono text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
                   {detailCapasRow?.totalCapas ?? 0}
                 </p>
+                {detailPlayer.jogaLinhaEGol && (
+                  <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200 mt-1">
+                    Linha: {detailCapasLinhaRow?.totalCapas ?? 0} · Goleiro:{' '}
+                    {detailCapasGkRow?.totalCapas ?? 0} · Total: {detailCapasRow?.totalCapas ?? 0}
+                  </p>
+                )}
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                   Babas: {detailCapasRow?.babas ?? 0} · Quad.: {detailCapasRow?.quadrangulares ?? 0} · Camp.: {detailCapasRow?.campeonatos ?? 0}
                   {(detailCapasRow?.planilhaCapas || 0) > 0 ? ` · Planilha: ${detailCapasRow?.planilhaCapas}` : ''}
@@ -1508,20 +1840,36 @@ export function CapasDoAnoTab({
 
               <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 p-3.5">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                  {isAtletaGoleiro(detailPlayer) ? 'Desempenho & Gols' : 'Gols no ano'}
+                  {detailPlayer.jogaLinhaEGol
+                    ? 'Gols no ano (Linha + Gol)'
+                    : isAtletaGoleiro(detailPlayer)
+                    ? 'Desempenho & Gols'
+                    : 'Gols no ano'}
                 </p>
                 <p className="font-mono text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
                   {detailGolsRow?.totalGols ?? 0}
                 </p>
+                {detailPlayer.jogaLinhaEGol && (
+                  <p className="text-[11px] font-bold text-slate-700 dark:text-slate-200 mt-1">
+                    Linha: {detailGolsLinhaRow?.totalGols ?? 0} · Goleiro:{' '}
+                    {detailGolsGkRow?.totalGols ?? 0} · Total: {detailGolsRow?.totalGols ?? 0}
+                  </p>
+                )}
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
                   Babas: {detailGolsRow?.golsBabas ?? 0} · Quad.: {detailGolsRow?.golsQuadrangulares ?? 0} · Camp.: {detailGolsRow?.golsCampeonato ?? 0}
                   {(detailGolsRow?.golsPlanilha || 0) > 0 ? ` · Planilha: ${detailGolsRow?.golsPlanilha}` : ''}
-                  {isAtletaGoleiro(detailPlayer) && (detailCapasRow?.golsSofridos || detailGolsRow?.golsSofridos)
+                  {atuaComoGoleiro(detailPlayer) && (detailCapasRow?.golsSofridos || detailGolsRow?.golsSofridos)
                     ? ` · Gols Sofridos: ${detailCapasRow?.golsSofridos || detailGolsRow?.golsSofridos || 0}`
                     : ''}
                 </p>
               </div>
             </div>
+
+            {(detailCapasRow?.papeisNaoInformados || 0) > 0 && (
+              <div className="px-3 py-2 rounded-xl bg-amber-400/15 border border-amber-400/40 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                {detailCapasRow?.papeisNaoInformados} evento(s) com papel não informado foram atribuídos à função principal ({isAtletaGoleiro(detailPlayer) ? 'Goleiro' : 'Linha'}). Edite o evento se quiser ajustar.
+              </div>
+            )}
 
             <div className="space-y-2">
               <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -1533,15 +1881,33 @@ export function CapasDoAnoTab({
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {detailCapasRow.eventosDetalhe.map((d) => (
+                  {detailCapasRow.eventosDetalhe.map((d, dIdx) => (
                     <div
-                      key={`${d.eventoId}-${d.papel}`}
+                      key={`${d.eventoId}-${d.papel}-${d.categoriaContada || 'std'}-${dIdx}`}
                       className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0">
-                        <p className="font-bold text-slate-900 dark:text-white truncate">
-                          {d.titulo}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-bold text-slate-900 dark:text-white truncate">
+                            {d.titulo}
+                          </p>
+                          {detailPlayer.jogaLinhaEGol && d.categoriaContada && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                                d.categoriaContada === 'goleiro'
+                                  ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
+                                  : 'bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635]'
+                              }`}
+                            >
+                              como {d.categoriaContada === 'goleiro' ? 'Goleiro' : 'Linha'}
+                            </span>
+                          )}
+                          {d.papelNaoInformado && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#112E2B] text-slate-600 dark:text-slate-300 text-[9px] font-bold shrink-0">
+                              papel não informado
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           {formatDataBR(d.data)} · {tipoLabel(d.tipo)} ({d.papel === 'campeao' ? 'Campeão' : 'Vice'})
                         </p>
@@ -1805,6 +2171,66 @@ export function CapasDoAnoTab({
                     );
                   })}
               </div>
+
+              {(() => {
+                const activeTeam = evTimes.find((t) => t.id === activeTeamSlotId);
+                const dualInTeam = (activeTeam?.jogadorIds || [])
+                  .map((pid) => associadoMap.get(pid))
+                  .filter((a): a is Associado => Boolean(a && a.jogaLinhaEGol));
+                if (!activeTeam || dualInTeam.length === 0) return null;
+                return (
+                  <div className="p-2.5 rounded-xl bg-amber-400/10 border border-amber-400/40 space-y-1.5 text-xs">
+                    <p className="text-[11px] font-extrabold text-amber-800 dark:text-amber-200">
+                      Função neste evento (atletas Linha + Gol no {activeTeam.nome}):
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {dualInTeam.map((a) => {
+                        const raw = activeTeam.posicoesPorJogador?.[a.id] || '';
+                        const currentRole: 'linha' | 'goleiro' =
+                          raw.toLowerCase().includes('gol')
+                            ? 'goleiro'
+                            : raw
+                            ? 'linha'
+                            : isAtletaGoleiro(a)
+                            ? 'goleiro'
+                            : 'linha';
+                        return (
+                          <div
+                            key={a.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-[#0C2422] border border-amber-400/40"
+                          >
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {a.apelido || a.nome}:
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleSetPlayerEventRole(activeTeam.id, a.id, 'linha')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+                                currentRole === 'linha'
+                                  ? 'bg-[#A3E635] text-[#071716]'
+                                  : 'bg-slate-100 dark:bg-[#071716] text-slate-500 dark:text-slate-300'
+                              }`}
+                            >
+                              Linha
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSetPlayerEventRole(activeTeam.id, a.id, 'goleiro')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+                                currentRole === 'goleiro'
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'bg-slate-100 dark:bg-[#071716] text-slate-500 dark:text-slate-300'
+                              }`}
+                            >
+                              Goleiro
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Gols do evento (para Baba e Quadrangular — Campeonato lê da súmula) */}

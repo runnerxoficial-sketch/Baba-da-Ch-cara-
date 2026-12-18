@@ -2,11 +2,14 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Copy,
   Edit3,
+  MessageCircle,
   Plus,
   Search,
   Shield,
@@ -45,7 +48,9 @@ import { isPlaceholderTeamName } from '../utils/teamEscudos';
 import {
   buildFirstNameTokenCounts,
   getRecopaEdicaoVencedora,
+  isMarcacaoGoleiro,
   resolverAssociadoParaItemElenco,
+  stripMarcacaoGoleiro,
 } from '../utils/tournamentEngine';
 import {
   buildTextoMaioresCampeoesWhatsApp,
@@ -71,10 +76,17 @@ interface CampeoesHistoriaProps {
   onAddCampeao: (novo: Omit<CampeaoHistorico, 'id'>) => void;
   onUpdateCampeao: (id: string, patch: Partial<CampeaoHistorico>) => void;
   onDeleteCampeao: (id: string) => void;
-  onAddRecopa: (nova: Omit<RecopaEdicao, 'id'>) => void;
+  onAddRecopa?: (nova: Omit<RecopaEdicao, 'id'>) => void;
   onUpdateRecopa: (id: string, patch: Partial<RecopaEdicao>) => void;
   onOpenImportarCopaFacil?: (targetHistId?: string) => void;
   onOpenEscudoManager?: () => void;
+  onAssignApelidoAssociado?: (associadoId: string, novoApelido: string) => void;
+  onCreateAssociadoWithInvite?: (params: {
+    nome: string;
+    ehGoleiro?: boolean;
+    apelido?: string;
+  }) => Promise<{ associado: Associado; inviteUrl: string }>;
+  onOpenRecopaAmbiente?: () => void;
 }
 
 function parseElencoTextoParaItens(raw: string): {
@@ -88,12 +100,12 @@ function parseElencoTextoParaItens(raw: string): {
 
   const elencoDetalhado: CampeaoElencoItem[] = parts.map((item, idx) => {
     const low = item.toLowerCase();
-    const ehGoleiro = /\(g\)|goleiro/.test(low);
+    const ehGoleiro = isMarcacaoGoleiro(item);
     const ehCapitao = /\(c\)|capit[aã]o/.test(low);
     const confirmar = /confirmar/.test(low);
     const vagaPreencher = /preencher|vago/.test(low);
-    const cleanName = item
-      .replace(/\((?:g|c|goleiro|capit[aã]o|confirmar)\)/gi, '')
+    const cleanName = stripMarcacaoGoleiro(item)
+      .replace(/\((?:c|capit[aã]o|confirmar)\)/gi, '')
       .replace(/-\s*confirmar/gi, '')
       .trim();
 
@@ -132,11 +144,14 @@ export function CampeoesHistoria({
   onUpdateRecopa,
   onOpenImportarCopaFacil,
   onOpenEscudoManager,
+  onAssignApelidoAssociado,
+  onCreateAssociadoWithInvite,
+  onOpenRecopaAmbiente,
 }: CampeoesHistoriaProps) {
+  void onAddRecopa;
   const isDirecao = nivelAcesso === 'direcao';
 
   const [editingHistId, setEditingHistId] = useState<string | null>(null);
-  const [editingRecopaId, setEditingRecopaId] = useState<string | null>(null);
   const [editingHistoria, setEditingHistoria] = useState(false);
   const [expandedSnapshotId, setExpandedSnapshotId] = useState<string | null>(null);
 
@@ -165,18 +180,6 @@ export function CampeoesHistoria({
   const [obsHistDraft, setObsHistDraft] = useState('');
   const [confirmarDraft, setConfirmarDraft] = useState(false);
 
-  // Rascunhos Recopa
-  const [recopaEdicao1Id, setRecopaEdicao1Id] = useState('');
-  const [recopaEdicao2Id, setRecopaEdicao2Id] = useState('');
-  const [recopaEdicaoVencedoraId, setRecopaEdicaoVencedoraId] = useState('');
-  const [recopaCamp1, setRecopaCamp1] = useState('');
-  const [recopaTema1, setRecopaTema1] = useState('');
-  const [recopaCamp2, setRecopaCamp2] = useState('');
-  const [recopaTema2, setRecopaTema2] = useState('');
-  const [recopaPlacar1, setRecopaPlacar1] = useState('');
-  const [recopaPlacar2, setRecopaPlacar2] = useState('');
-  const [recopaVencedor, setRecopaVencedor] = useState('');
-
   // Auditoria de Títulos (só Direção)
   const [auditoriaOpen, setAuditoriaOpen] = useState(true);
   const [auditoriaFiltro, setAuditoriaFiltro] = useState<'pendencias' | 'todas'>('todas');
@@ -189,6 +192,12 @@ export function CampeoesHistoria({
   const [pickerSelected, setPickerSelected] = useState<
     Record<string, { ehGoleiro: boolean; ehCapitao: boolean }>
   >({});
+  const [creatingAuditKey, setCreatingAuditKey] = useState<string | null>(null);
+  const [auditInviteBanner, setAuditInviteBanner] = useState<{
+    nome: string;
+    inviteUrl: string;
+    copied: boolean;
+  } | null>(null);
 
   const pendentesConfirmacao = useMemo(
     () => campeoes.filter((c) => c.confirmar),
@@ -299,59 +308,6 @@ export function CampeoesHistoria({
     setEditingHistId(null);
   };
 
-  const startEditRecopa = (r: RecopaEdicao) => {
-    setEditingRecopaId(r.id);
-    setRecopaEdicao1Id(r.edicaoCampeao1Id || '');
-    setRecopaEdicao2Id(r.edicaoCampeao2Id || '');
-    setRecopaEdicaoVencedoraId(r.edicaoVencedoraId || '');
-    setRecopaCamp1(r.campeao1Semestre);
-    setRecopaTema1(r.tema1Semestre);
-    setRecopaCamp2(r.campeao2Semestre);
-    setRecopaTema2(r.tema2Semestre);
-    setRecopaPlacar1(r.placar1Semestre !== null ? String(r.placar1Semestre) : '');
-    setRecopaPlacar2(r.placar2Semestre !== null ? String(r.placar2Semestre) : '');
-    setRecopaVencedor(r.vencedorRecopa);
-  };
-
-  const handlePickRecopaSemestre = (semestre: 1 | 2, edicaoId: string) => {
-    const ed = campeoes.find((c) => c.id === edicaoId);
-    if (semestre === 1) {
-      setRecopaEdicao1Id(edicaoId);
-      if (ed) {
-        setRecopaCamp1(ed.nomeTimeCampeao);
-        setRecopaTema1(
-          ed.temaCampeonato && ed.temaCampeonato !== 'A preencher'
-            ? `${ed.rotuloEdicao} · ${ed.temaCampeonato}`
-            : ed.rotuloEdicao
-        );
-        if (recopaEdicaoVencedoraId === ed.id) {
-          setRecopaVencedor(ed.nomeTimeCampeao);
-        }
-      }
-    } else {
-      setRecopaEdicao2Id(edicaoId);
-      if (ed) {
-        setRecopaCamp2(ed.nomeTimeCampeao);
-        setRecopaTema2(
-          ed.temaCampeonato && ed.temaCampeonato !== 'A preencher'
-            ? `${ed.rotuloEdicao} · ${ed.temaCampeonato}`
-            : ed.rotuloEdicao
-        );
-        if (recopaEdicaoVencedoraId === ed.id) {
-          setRecopaVencedor(ed.nomeTimeCampeao);
-        }
-      }
-    }
-  };
-
-  const handlePickRecopaVencedora = (edicaoId: string) => {
-    setRecopaEdicaoVencedoraId(edicaoId);
-    const ed = campeoes.find((c) => c.id === edicaoId);
-    if (ed) {
-      setRecopaVencedor(ed.nomeTimeCampeao);
-    }
-  };
-
   const associadosOrdenados = useMemo(
     () =>
       [...associados].sort((a, b) =>
@@ -371,7 +327,7 @@ export function CampeoesHistoria({
       : (c.jogadoresCampeoes || []).map((nome, idx) => ({
           id: `leg-${c.id}-${idx}`,
           nome,
-          ehGoleiro: /\(g\)|goleiro/i.test(nome) || undefined,
+          ehGoleiro: isMarcacaoGoleiro(nome) || undefined,
           ehCapitao: /\(c\)|capit[aã]o/i.test(nome) || undefined,
           confirmar: /confirmar/i.test(nome) || undefined,
           vagaPreencher: /preencher|vago/i.test(nome) || undefined,
@@ -384,10 +340,12 @@ export function CampeoesHistoria({
     associadoId: string
   ) => {
     if (!associadoId) return;
+    let boundRawName = '';
     if (kind === 'campeao') {
       const c = campeoes.find((x) => x.id === targetId);
       if (!c) return;
       const baseElenco = getRawElencoCampeao(c);
+      boundRawName = baseElenco[itemIndex]?.nome || '';
       const nextElenco = baseElenco.map((el, idx) =>
         idx === itemIndex
           ? {
@@ -403,6 +361,7 @@ export function CampeoesHistoria({
       const r = recopas.find((x) => x.id === targetId);
       if (!r) return;
       const baseElenco = r.elencoDetalhado || [];
+      boundRawName = baseElenco[itemIndex]?.nome || '';
       const nextElenco = baseElenco.map((el, idx) =>
         idx === itemIndex
           ? {
@@ -414,6 +373,47 @@ export function CampeoesHistoria({
           : el
       );
       onUpdateRecopa(r.id, { elencoDetalhado: nextElenco });
+    }
+
+    if (boundRawName && onAssignApelidoAssociado) {
+      const cleanAlias = stripMarcacaoGoleiro(boundRawName)
+        .replace(/\((?:c|cap|capit[aã]o|confirmar)\)/gi, '')
+        .replace(/-\s*confirmar/gi, '')
+        .trim();
+      if (cleanAlias && !/preencher|vago/i.test(cleanAlias)) {
+        onAssignApelidoAssociado(associadoId, cleanAlias);
+      }
+    }
+  };
+
+  const handleCreateProfileFromAudit = async (
+    kind: 'campeao' | 'recopa',
+    targetId: string,
+    itemIndex: number,
+    item: CampeaoElencoItem
+  ) => {
+    if (!onCreateAssociadoWithInvite) return;
+    const cleanName = stripMarcacaoGoleiro(item.nome)
+      .replace(/\((?:c|cap|capit[aã]o|confirmar)\)/gi, '')
+      .replace(/-\s*confirmar/gi, '')
+      .trim();
+    if (!cleanName || /preencher|vago/i.test(cleanName)) return;
+    const rowKey = `${kind}:${targetId}:${itemIndex}`;
+    setCreatingAuditKey(rowKey);
+    try {
+      const created = await onCreateAssociadoWithInvite({
+        nome: cleanName,
+        apelido: cleanName,
+        ehGoleiro: Boolean(item.ehGoleiro || isMarcacaoGoleiro(item.nome)),
+      });
+      handleBindElencoAssociado(kind, targetId, itemIndex, created.associado.id);
+      setAuditInviteBanner({
+        nome: created.associado.apelido || created.associado.nome,
+        inviteUrl: created.inviteUrl,
+        copied: true,
+      });
+    } finally {
+      setCreatingAuditKey(null);
     }
   };
 
@@ -750,251 +750,29 @@ export function CampeoesHistoria({
         </section>
       )}
 
-      {/* RECOPA BABA DA CHÁCARA */}
-      <section className="bg-gradient-to-br from-[#0C2422] via-[#112E2B] to-[#071716] border-2 border-[#A3E635]/50 rounded-3xl p-5 sm:p-6 text-white space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#A3E635]">
-              <Sparkles className="w-3.5 h-3.5" />
-              Finalíssima Anual · Jogo Único
-            </span>
-            <h2 className="font-display text-xl font-extrabold mt-0.5">
-              RECOPA Baba da Chácara
-            </h2>
-            <p className="text-xs text-slate-300">
-              Confronto anual entre o Campeão do 1º Semestre e o Campeão do 2º Semestre.
-            </p>
-          </div>
-          {isDirecao && (
-            <button
-              type="button"
-              onClick={() =>
-                onAddRecopa({
-                  ano: 2024,
-                  titulo: 'RECOPA Baba da Chácara 2024',
-                  campeao1Semestre: 'A preencher (1º Sem 2024)',
-                  tema1Semestre: '1º Semestre 2024',
-                  campeao2Semestre: 'A preencher (2º Sem 2024)',
-                  tema2Semestre: '2º Semestre 2024',
-                  placar1Semestre: null,
-                  placar2Semestre: null,
-                  vencedorRecopa: 'A preencher',
-                  local: 'Chácara Alegria',
-                })
-              }
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A3E635] text-[#071716] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Adicionar Recopa</span>
-            </button>
-          )}
+      {/* Destaque compacto direcionando para o Ambiente Separado da RECOPA */}
+      <section className="bg-gradient-to-br from-[#062115] via-[#0B3B24] to-[#071716] border border-[#D4AF37]/50 rounded-2xl p-4 sm:p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#FDE047]">
+            <Sparkles className="w-3.5 h-3.5" />
+            Ambiente Separado · Finalíssima Anual
+          </span>
+          <h2 className="font-display text-base sm:text-lg font-extrabold">
+            RECOPA Baba da Chácara ({recopas.length} {recopas.length === 1 ? 'edição' : 'edições'})
+          </h2>
+          <p className="text-xs text-slate-300">
+            A RECOPA possui ambiente exclusivo próprio e seus títulos continuam somando normalmente com peso oficial em Maiores Campeões e perfis.
+          </p>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {recopas.map((r) => (
-            <div
-              key={r.id}
-              className="p-4 rounded-2xl bg-[#071716]/80 border border-emerald-900/60 space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-display text-sm font-bold text-[#A3E635]">
-                  {r.titulo}
-                </span>
-                {isDirecao && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      editingRecopaId === r.id ? setEditingRecopaId(null) : startEditRecopa(r)
-                    }
-                    className="text-xs text-slate-300 hover:text-[#A3E635] cursor-pointer"
-                  >
-                    {editingRecopaId === r.id ? 'Fechar' : 'Editar'}
-                  </button>
-                )}
-              </div>
-
-              {editingRecopaId === r.id ? (
-                <div className="space-y-2.5 text-xs">
-                  <div className="space-y-1">
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#A3E635]">
-                      Campeão 1º Semestre (lista de edições)
-                    </label>
-                    <select
-                      value={recopaEdicao1Id}
-                      onChange={(e) => handlePickRecopaSemestre(1, e.target.value)}
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    >
-                      <option value="">Selecionar edição do 1º Semestre (opcional)...</option>
-                      {campeoes.map((c) => (
-                        <option key={`r1-${c.id}`} value={c.id}>
-                          {c.rotuloEdicao} — {c.nomeTimeCampeao}
-                          {c.ano ? ` (${c.ano})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={recopaCamp1}
-                      onChange={(e) => setRecopaCamp1(e.target.value)}
-                      placeholder="Nome do Campeão 1º Semestre"
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#A3E635]">
-                      Campeão 2º Semestre (lista de edições)
-                    </label>
-                    <select
-                      value={recopaEdicao2Id}
-                      onChange={(e) => handlePickRecopaSemestre(2, e.target.value)}
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    >
-                      <option value="">Selecionar edição do 2º Semestre (opcional)...</option>
-                      {campeoes.map((c) => (
-                        <option key={`r2-${c.id}`} value={c.id}>
-                          {c.rotuloEdicao} — {c.nomeTimeCampeao}
-                          {c.ano ? ` (${c.ano})` : ''}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={recopaCamp2}
-                      onChange={(e) => setRecopaCamp2(e.target.value)}
-                      placeholder="Nome do Campeão 2º Semestre"
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="number"
-                      value={recopaPlacar1}
-                      onChange={(e) => setRecopaPlacar1(e.target.value)}
-                      placeholder="Gols 1º Sem"
-                      className="min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    />
-                    <input
-                      type="number"
-                      value={recopaPlacar2}
-                      onChange={(e) => setRecopaPlacar2(e.target.value)}
-                      placeholder="Gols 2º Sem"
-                      className="min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="block text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                      Vencedor da Recopa
-                    </label>
-                    <select
-                      value={recopaEdicaoVencedoraId}
-                      onChange={(e) => handlePickRecopaVencedora(e.target.value)}
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    >
-                      <option value="">Escolher edição vencedora (ou preencher abaixo)...</option>
-                      {campeoes.map((c) => (
-                        <option key={`rw-${c.id}`} value={c.id}>
-                          {c.nomeTimeCampeao} ({c.rotuloEdicao}
-                          {c.id === recopaEdicao1Id
-                            ? ' · 1º Sem'
-                            : c.id === recopaEdicao2Id
-                            ? ' · 2º Sem'
-                            : ''}
-                          )
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={recopaVencedor}
-                      onChange={(e) => {
-                        setRecopaVencedor(e.target.value);
-                        const linked = campeoes.find((c) => c.id === recopaEdicaoVencedoraId);
-                        if (linked && linked.nomeTimeCampeao !== e.target.value) {
-                          setRecopaEdicaoVencedoraId('');
-                        }
-                      }}
-                      placeholder="Campeão da Recopa (preenchido automaticamente)"
-                      className="w-full min-h-[36px] px-3 rounded-lg bg-[#0C2422] border border-emerald-800 text-white"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onUpdateRecopa(r.id, {
-                          edicaoCampeao1Id: recopaEdicao1Id || undefined,
-                          edicaoCampeao2Id: recopaEdicao2Id || undefined,
-                          edicaoVencedoraId: recopaEdicaoVencedoraId || undefined,
-                          campeao1Semestre: recopaCamp1,
-                          tema1Semestre: recopaTema1 || r.tema1Semestre,
-                          campeao2Semestre: recopaCamp2,
-                          tema2Semestre: recopaTema2 || r.tema2Semestre,
-                          placar1Semestre: recopaPlacar1 === '' ? null : Number(recopaPlacar1),
-                          placar2Semestre: recopaPlacar2 === '' ? null : Number(recopaPlacar2),
-                          vencedorRecopa: recopaVencedor,
-                        });
-                        setEditingRecopaId(null);
-                      }}
-                      className="min-h-[36px] px-4 rounded-lg bg-[#A3E635] text-[#071716] font-bold cursor-pointer"
-                    >
-                      Salvar Recopa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openChampionPicker('recopa', r.id, r.titulo)}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#112E2B] border border-emerald-700/60 text-[#A3E635] font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Users className="w-3.5 h-3.5" />
-                      <span>Elenco específico ({r.elencoDetalhado?.length || 0})</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs">
-                    <div className="flex items-center justify-end gap-2 min-w-0 text-right">
-                      <div className="min-w-0">
-                        <p className="font-bold text-white truncate">{r.campeao1Semestre}</p>
-                        <span className="text-[10px] text-slate-400 block truncate">{r.tema1Semestre}</span>
-                      </div>
-                      {!isPlaceholderTeamName(r.campeao1Semestre) && (
-                        <TeamEscudo nomeTime={r.campeao1Semestre} size="md" />
-                      )}
-                    </div>
-                    <div className="px-2.5 py-1 rounded-lg bg-[#112E2B] font-mono font-bold text-[#A3E635] shrink-0">
-                      {r.placar1Semestre !== null && r.placar2Semestre !== null
-                        ? `${r.placar1Semestre} × ${r.placar2Semestre}`
-                        : 'VS'}
-                    </div>
-                    <div className="flex items-center gap-2 min-w-0 text-left">
-                      {!isPlaceholderTeamName(r.campeao2Semestre) && (
-                        <TeamEscudo nomeTime={r.campeao2Semestre} size="md" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-bold text-white truncate">{r.campeao2Semestre}</p>
-                        <span className="text-[10px] text-slate-400 block truncate">{r.tema2Semestre}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="pt-2 border-t border-emerald-900/50 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-300 inline-flex items-center gap-1.5 min-w-0">
-                      <span>Troféu:</span>
-                      {!isPlaceholderTeamName(r.vencedorRecopa) && (
-                        <TeamEscudo nomeTime={r.vencedorRecopa} size="2xs" />
-                      )}
-                      <strong className="text-white truncate">{r.vencedorRecopa}</strong>
-                    </span>
-                    <span className="text-slate-400 shrink-0">{r.dataJogo || r.local}</span>
-                  </div>
-                </>
-              )}
-            </div>
-          ))}
-        </div>
+        {onOpenRecopaAmbiente && (
+          <button
+            type="button"
+            onClick={onOpenRecopaAmbiente}
+            className="min-h-[38px] px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#EAB308] text-[#071716] text-xs font-extrabold shrink-0 cursor-pointer"
+          >
+            Abrir Ambiente RECOPA →
+          </button>
+        )}
       </section>
 
       {/* MAIORES CAMPEÕES (POR JOGADOR / POR TIME) */}
@@ -1375,6 +1153,56 @@ export function CampeoesHistoria({
             </div>
           </div>
 
+          {auditInviteBanner && (
+            <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <p className="font-extrabold text-emerald-800 dark:text-[#A3E635] flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>Perfil &ldquo;{auditInviteBanner.nome}&rdquo; criado e vinculado!</span>
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                  Convite{auditInviteBanner.copied ? ' (copiado)' : ''}: {auditInviteBanner.inviteUrl}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(auditInviteBanner.inviteUrl);
+                      setAuditInviteBanner((prev) => (prev ? { ...prev, copied: true } : prev));
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="min-h-[30px] px-2.5 rounded-lg bg-white dark:bg-[#071716] border border-emerald-500/40 font-bold text-slate-800 dark:text-white inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Copiar link</span>
+                </button>
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    `Olá ${auditInviteBanner.nome}! Seu perfil no app Baba da Chácara já foi criado. Acesse pelo link: ${auditInviteBanner.inviteUrl}`
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[30px] px-2.5 rounded-lg bg-[#25D366] text-[#071716] font-extrabold inline-flex items-center gap-1"
+                >
+                  <MessageCircle className="w-3 h-3" />
+                  <span>WhatsApp</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setAuditInviteBanner(null)}
+                  className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  aria-label="Fechar"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {auditoriaOpen && (
             <div className="space-y-3">
               {auditEntries
@@ -1484,25 +1312,53 @@ export function CampeoesHistoria({
                               </div>
 
                               {status === 'sem_vinculo' && (
-                                <select
-                                  value=""
-                                  onChange={(e) =>
-                                    handleBindElencoAssociado(
-                                      targetKindForBind,
-                                      targetIdForBind,
-                                      index,
-                                      e.target.value
-                                    )
-                                  }
-                                  className="min-h-[34px] px-2.5 rounded-lg border border-amber-400/50 bg-slate-50 dark:bg-[#071716] text-[11px] font-semibold text-slate-900 dark:text-white sm:max-w-[230px]"
-                                >
-                                  <option value="">Vincular associado...</option>
-                                  {associadosOrdenados.map((a) => (
-                                    <option key={`bind-${a.id}`} value={a.id}>
-                                      {a.apelido || a.nome} — {a.nome}
-                                    </option>
-                                  ))}
-                                </select>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <select
+                                    value=""
+                                    onChange={(e) =>
+                                      handleBindElencoAssociado(
+                                        targetKindForBind,
+                                        targetIdForBind,
+                                        index,
+                                        e.target.value
+                                      )
+                                    }
+                                    className="min-h-[34px] px-2.5 rounded-lg border border-amber-400/50 bg-slate-50 dark:bg-[#071716] text-[11px] font-semibold text-slate-900 dark:text-white sm:max-w-[215px]"
+                                  >
+                                    <option value="">Vincular associado (+ apelido)...</option>
+                                    {associadosOrdenados.map((a) => (
+                                      <option key={`bind-${a.id}`} value={a.id}>
+                                        {a.apelido || a.nome} — {a.nome}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {onCreateAssociadoWithInvite && (
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        creatingAuditKey ===
+                                        `${targetKindForBind}:${targetIdForBind}:${index}`
+                                      }
+                                      onClick={() =>
+                                        void handleCreateProfileFromAudit(
+                                          targetKindForBind,
+                                          targetIdForBind,
+                                          index,
+                                          item
+                                        )
+                                      }
+                                      className="min-h-[34px] px-2.5 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                    >
+                                      <UserPlus className="w-3.5 h-3.5" />
+                                      <span>
+                                        {creatingAuditKey ===
+                                        `${targetKindForBind}:${targetIdForBind}:${index}`
+                                          ? 'Criando...'
+                                          : 'Criar novo perfil'}
+                                      </span>
+                                    </button>
+                                  )}
+                                </div>
                               )}
                             </div>
                           ))}

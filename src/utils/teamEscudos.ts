@@ -11,6 +11,36 @@ export interface EscudoPresetVisual {
 }
 
 export const MAX_ESCUDO_DATA_URL_CHARS = 24_000;
+export const MAX_ESCUDO_DOC_BYTES = 30_720;
+
+export function toEscudoDocId(raw?: string | null): string {
+  if (!raw) return '';
+  const cleaned = String(raw)
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 128);
+  return cleaned;
+}
+
+export function isEscudoRefString(raw?: string | null): boolean {
+  if (!raw) return false;
+  return /^escudos\/[a-zA-Z0-9_-]{1,128}$/.test(String(raw).trim());
+}
+
+export function parseEscudoRefDocId(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('escudos/')) {
+    const id = trimmed.slice('escudos/'.length);
+    return /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : null;
+  }
+  return /^[a-zA-Z0-9_-]{1,128}$/.test(trimmed) ? trimmed : null;
+}
 
 export function normalizeTeamEscudoKey(raw?: string | null): string {
   if (!raw) return '';
@@ -311,6 +341,7 @@ export function resolveTeamEscudo(params: {
   corSecundaria?: string | null;
   escudoUrlOverride?: string | null;
   escudosEquipes?: Record<string, string> | null;
+  escudosCollection?: Record<string, string> | null;
 }): ResolvedTeamEscudo {
   const {
     team,
@@ -321,6 +352,7 @@ export function resolveTeamEscudo(params: {
     corSecundaria,
     escudoUrlOverride,
     escudosEquipes,
+    escudosCollection,
   } = params;
 
   const displayName = team?.nomeTime || nomeTime || 'Equipe';
@@ -332,6 +364,32 @@ export function resolveTeamEscudo(params: {
 
   const hasExplicitOverride = escudoUrlOverride !== undefined;
   const overrideUrl = hasExplicitOverride ? sanitizeStoredEscudoUrl(escudoUrlOverride) : undefined;
+
+  const refCandidates = [
+    parseEscudoRefDocId(team?.escudoRef),
+    parseEscudoRefDocId(team?.id),
+    parseEscudoRefDocId(teamId),
+    toEscudoDocId(team?.id),
+    toEscudoDocId(teamId),
+    toEscudoDocId(normFromName),
+    toEscudoDocId(normFromId),
+    parseEscudoRefDocId(team?.id ? escudosEquipes?.[team.id] : undefined),
+    parseEscudoRefDocId(teamId ? escudosEquipes?.[teamId] : undefined),
+    parseEscudoRefDocId(normFromName ? escudosEquipes?.[normFromName] : undefined),
+    parseEscudoRefDocId(normFromId ? escudosEquipes?.[normFromId] : undefined),
+  ].filter((id): id is string => Boolean(id));
+
+  let collectionUrl: string | undefined;
+  if (escudosCollection) {
+    for (const candidateId of refCandidates) {
+      const val = sanitizeStoredEscudoUrl(escudosCollection[candidateId]);
+      if (val) {
+        collectionUrl = val;
+        break;
+      }
+    }
+  }
+
   const teamUrl = sanitizeStoredEscudoUrl(team?.escudoUrl);
   const mapUrl =
     sanitizeStoredEscudoUrl(team?.id ? escudosEquipes?.[team.id] : undefined) ||
@@ -339,7 +397,7 @@ export function resolveTeamEscudo(params: {
     sanitizeStoredEscudoUrl(normFromName ? escudosEquipes?.[normFromName] : undefined) ||
     sanitizeStoredEscudoUrl(normFromId ? escudosEquipes?.[normFromId] : undefined);
 
-  const chosenUrl = hasExplicitOverride ? overrideUrl : teamUrl || mapUrl;
+  const chosenUrl = hasExplicitOverride ? overrideUrl : collectionUrl || teamUrl || mapUrl;
 
   let presetOverride: EscudoPresetVisual | undefined;
   let imageUrl: string | undefined = chosenUrl;
@@ -601,11 +659,12 @@ export async function comprimirEscudoParaBase64(file: File): Promise<string> {
         fctx.drawImage(img, Math.round((80 - dw) / 2), Math.round((80 - dh) / 2), dw, dh);
         for (const q of [0.76, 0.6, 0.45]) {
           const jpg = fallbackCanvas.toDataURL('image/jpeg', q);
-          if (jpg.length <= MAX_ESCUDO_DATA_URL_CHARS || q === 0.45) {
+          if (jpg.length <= MAX_ESCUDO_DATA_URL_CHARS) {
             resolve(jpg);
             return;
           }
         }
+        reject(new Error('escudo complexo demais; use uma imagem mais simples'));
       };
       img.onerror = () => reject(new Error('Não foi possível decodificar a imagem do escudo.'));
       img.src = String(reader.result);

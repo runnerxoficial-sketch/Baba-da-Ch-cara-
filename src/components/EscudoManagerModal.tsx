@@ -21,7 +21,9 @@ import {
   comprimirEscudoParaBase64,
   isValidEscudoInput,
   normalizeTeamEscudoKey,
+  parseEscudoRefDocId,
   sanitizeStoredEscudoUrl,
+  toEscudoDocId,
 } from '../utils/teamEscudos';
 import { TeamEscudo } from './TeamEscudo';
 
@@ -35,6 +37,7 @@ interface EscudoManagerModalProps {
   onClose: () => void;
   times: TimeCampeonato[];
   escudosEquipes: Record<string, string>;
+  escudosCollection?: Record<string, string>;
   campeoesHistoricos: CampeaoHistorico[];
   recopas: RecopaEdicao[];
   initialTab?: 'atuais' | 'historicos';
@@ -49,6 +52,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
   onClose,
   times,
   escudosEquipes,
+  escudosCollection = {},
   campeoesHistoricos,
   recopas,
   initialTab = 'atuais',
@@ -64,6 +68,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
   const [customAddedNames, setCustomAddedNames] = useState<string[]>([]);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [savePhase, setSavePhase] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err' | 'saving';
     msg: string;
@@ -75,6 +80,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
+      setConfirmCloseOpen(false);
       return;
     }
     if (wasOpenRef.current) return;
@@ -82,17 +88,43 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
     setActiveTab(initialTab);
     const tInit: Record<string, string> = {};
     const uInit: Record<string, string> = {};
+    const teamDocIds = new Set<string>();
     for (const t of times) {
-      const val = sanitizeStoredEscudoUrl(t.escudoUrl) || '';
+      const refDocId = parseEscudoRefDocId(t.escudoRef);
+      const idDoc = toEscudoDocId(t.id);
+      const nameDoc = toEscudoDocId(normalizeTeamEscudoKey(t.nomeTime));
+      if (refDocId) teamDocIds.add(refDocId);
+      if (idDoc) teamDocIds.add(idDoc);
+      if (nameDoc) teamDocIds.add(nameDoc);
+      const fromCollection =
+        sanitizeStoredEscudoUrl(refDocId ? escudosCollection?.[refDocId] : undefined) ||
+        sanitizeStoredEscudoUrl(idDoc ? escudosCollection?.[idDoc] : undefined) ||
+        sanitizeStoredEscudoUrl(nameDoc ? escudosCollection?.[nameDoc] : undefined);
+      const val = fromCollection || sanitizeStoredEscudoUrl(t.escudoUrl) || '';
       tInit[t.id] = val;
       uInit[`team:${t.id}`] = val.startsWith('data:') ? '' : val;
     }
     const hInit: Record<string, string> = {};
     for (const [k, v] of Object.entries(escudosEquipes || {})) {
-      const clean = sanitizeStoredEscudoUrl(v);
+      const refId = parseEscudoRefDocId(v);
+      const colVal =
+        (refId ? sanitizeStoredEscudoUrl(escudosCollection?.[refId]) : undefined) ||
+        sanitizeStoredEscudoUrl(escudosCollection?.[toEscudoDocId(k)]);
+      const clean = colVal || sanitizeStoredEscudoUrl(v);
       if (clean) {
         hInit[k] = clean;
         uInit[`hist:${k}`] = clean.startsWith('data:') ? '' : clean;
+      }
+    }
+    for (const teamName of collectKnownHistoricalTeamNames(campeoesHistoricos, recopas, escudosEquipes)) {
+      const normKey = normalizeTeamEscudoKey(teamName);
+      if (!normKey || hInit[normKey]) continue;
+      const colVal =
+        sanitizeStoredEscudoUrl(escudosCollection?.[toEscudoDocId(normKey)]) ||
+        sanitizeStoredEscudoUrl(escudosCollection?.[normKey]);
+      if (colVal) {
+        hInit[normKey] = colVal;
+        uInit[`hist:${normKey}`] = colVal.startsWith('data:') ? '' : colVal;
       }
     }
     setDraftTimes(tInit);
@@ -102,9 +134,10 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
     setCustomAddedNames([]);
     setNewTeamName('');
     setSavePhase('idle');
+    setConfirmCloseOpen(false);
     setFeedback(null);
     lastFailedPayloadRef.current = null;
-  }, [isOpen, initialTab, times, escudosEquipes]);
+  }, [isOpen, initialTab, times, escudosEquipes, escudosCollection, campeoesHistoricos, recopas]);
 
   const historicalTeams = useMemo(() => {
     const base = collectKnownHistoricalTeamNames(campeoesHistoricos, recopas, draftHistoricos);
@@ -155,6 +188,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
   const publishPayloadInBackground = async (payload: EscudoSavePayload) => {
     const seq = ++saveSeqRef.current;
     lastFailedPayloadRef.current = payload;
+    setConfirmCloseOpen(false);
     setSavePhase('saving');
     setFeedback({
       type: 'saving',
@@ -173,6 +207,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
       } else {
         lastFailedPayloadRef.current = null;
         setSavePhase('saved');
+        setConfirmCloseOpen(false);
         const hora = formatTimeHHMM(res.updatedAt || new Date().toISOString());
         const extraKb = typeof res.sizeKb === 'number' ? ` · ${Math.round(res.sizeKb)} KB` : '';
         setFeedback({
@@ -279,6 +314,14 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
     await publishPayloadInBackground(buildSavePayload(draftTimes, draftHistoricos));
   };
 
+  const requestClose = () => {
+    if (savePhase === 'saving' || savePhase === 'error') {
+      setConfirmCloseOpen(true);
+      return;
+    }
+    onClose();
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
       <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl bg-[#071716] border border-[#1E4742] shadow-2xl overflow-hidden text-white">
@@ -299,7 +342,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={requestClose}
             className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 transition-colors"
             title="Fechar"
           >
@@ -341,6 +384,39 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
           </span>
         </div>
 
+        {/* Aviso inline ao fechar durante salvamento ou erro (sem window.confirm) */}
+        {confirmCloseOpen && (
+          <div className="mx-5 mt-3 px-4 py-3 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-100 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+              <span className="font-bold">
+                {savePhase === 'saving'
+                  ? 'O salvamento do escudo ainda está em andamento. Se fechar agora, a confirmação pode não aparecer.'
+                  : 'Alteração de escudo ainda não confirmada no servidor devido a erro. Deseja fechar mesmo assim?'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 ml-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setConfirmCloseOpen(false)}
+                className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer"
+              >
+                Continuar aqui
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmCloseOpen(false);
+                  onClose();
+                }}
+                className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-black cursor-pointer"
+              >
+                Fechar mesmo assim
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Feedback / Status de salvamento em segundo plano */}
         {feedback && (
           <div
@@ -362,7 +438,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
               )}
               <span>{feedback.msg}</span>
             </div>
-            {feedback.type === 'err' && (
+            {(feedback.type === 'err' || savePhase === 'error') && (
               <button
                 type="button"
                 onClick={() => {
@@ -645,7 +721,7 @@ export const EscudoManagerModal: React.FC<EscudoManagerModalProps> = ({
           <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-200"
             >
               Fechar

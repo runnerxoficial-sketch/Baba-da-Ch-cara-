@@ -352,6 +352,62 @@ export function calcularPlacarPorEventos(
   return { mandante, visitante };
 }
 
+export interface CompletarLancesPlacarValidation {
+  hasOfficialScore: boolean;
+  placarOficialMandante: number;
+  placarOficialVisitante: number;
+  golsLancadosMandante: number;
+  golsLancadosVisitante: number;
+  matchesOfficialScore: boolean;
+  diffMandante: number;
+  diffVisitante: number;
+  diffMessage: string | null;
+}
+
+export function validateCompletarLancesPlacar(
+  jogo: Pick<
+    Jogo,
+    'id' | 'timeMandanteId' | 'timeVisitanteId' | 'placarMandante' | 'placarVisitante'
+  >,
+  eventosJogo: JogoEvento[]
+): CompletarLancesPlacarValidation {
+  const hasOfficialScore =
+    jogo.placarMandante !== null &&
+    jogo.placarMandante !== undefined &&
+    jogo.placarVisitante !== null &&
+    jogo.placarVisitante !== undefined;
+  const placarOficialMandante = hasOfficialScore
+    ? Math.max(0, Number(jogo.placarMandante) || 0)
+    : 0;
+  const placarOficialVisitante = hasOfficialScore
+    ? Math.max(0, Number(jogo.placarVisitante) || 0)
+    : 0;
+
+  const golsLancados = calcularPlacarPorEventos(jogo, eventosJogo);
+  const diffMandante = placarOficialMandante - golsLancados.mandante;
+  const diffVisitante = placarOficialVisitante - golsLancados.visitante;
+  const matchesOfficialScore = hasOfficialScore && diffMandante === 0 && diffVisitante === 0;
+
+  let diffMessage: string | null = null;
+  if (!hasOfficialScore) {
+    diffMessage = 'Este jogo ainda não possui placar oficial gravado.';
+  } else if (!matchesOfficialScore) {
+    diffMessage = `Os gols lançados (${golsLancados.mandante} × ${golsLancados.visitante}) diferem do placar oficial (${placarOficialMandante} × ${placarOficialVisitante}). Complete ou ajuste os gols antes de concluir.`;
+  }
+
+  return {
+    hasOfficialScore,
+    placarOficialMandante,
+    placarOficialVisitante,
+    golsLancadosMandante: golsLancados.mandante,
+    golsLancadosVisitante: golsLancados.visitante,
+    matchesOfficialScore,
+    diffMandante,
+    diffVisitante,
+    diffMessage,
+  };
+}
+
 export function obterPlacarEfetivoJogo(
   jogo: Jogo,
   eventos: JogoEvento[],
@@ -1130,6 +1186,19 @@ function escolherMelhorJogoParaDiaVotacao(a: Jogo, b: Jogo): Jogo {
   return a.id.localeCompare(b.id) <= 0 ? a : b;
 }
 
+export function isValidIsoDateYmd(raw?: string | null): boolean {
+  if (!raw || !/^\d{4}-\d{2}-\d{2}/.test(raw.trim())) return false;
+  const iso = raw.trim().slice(0, 10);
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
 export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
   const validGames = jogos.filter((j) => {
     const r = Number(j.rodada) || 0;
@@ -1168,100 +1237,93 @@ export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
   }
   const cleanGames = ordenarJogos(Array.from(dedupMap.values()));
 
-  const nonFinalRodadas = new Set(
-    cleanGames
-      .filter((j) => j.fase !== 'final')
-      .map((j) => Math.trunc(Number(j.rodada) || 1))
-  );
-  const nonFinalDates = Array.from(
-    new Set(
-      cleanGames
-        .filter(
-          (j) =>
-            j.fase !== 'final' &&
-            j.dataIso &&
-            /^\d{4}-\d{2}-\d{2}/.test(j.dataIso)
-        )
-        .map((j) => j.dataIso!.slice(0, 10))
-    )
-  ).sort((a, b) => a.localeCompare(b));
+  // DATA É A FONTE DA VERDADE: agrupa primeiro por dataIso válida (YYYY-MM-DD).
+  // Um jogo NUNCA entra em um dia cuja data seja diferente do seu dataIso.
+  const gamesByDateIso = new Map<string, Jogo[]>();
+  const undatedGames: Jogo[] = [];
 
-  const useDateFallbackForBuckets =
-    nonFinalRodadas.size <= 1 && nonFinalDates.length >= 2;
-
-  // Estrutura estrita em até 3 Sábados: Dia 1 (1º Sáb), Dia 2 (2º Sáb), Dia 3 (3º Sáb + Final inclusa)
-  const bucketMap = new Map<1 | 2 | 3, Jogo[]>();
   for (const j of cleanGames) {
-    let bucket: 1 | 2 | 3;
-    if (j.fase === 'final') {
-      bucket = 3;
-    } else if (useDateFallbackForBuckets && j.dataIso && /^\d{4}-\d{2}-\d{2}/.test(j.dataIso)) {
-      const idx = nonFinalDates.indexOf(j.dataIso.slice(0, 10));
-      bucket = idx === 0 ? 1 : idx === 1 ? 2 : 3;
+    if (isValidIsoDateYmd(j.dataIso)) {
+      const iso = j.dataIso!.trim().slice(0, 10);
+      const arr = gamesByDateIso.get(iso) || [];
+      arr.push(j);
+      gamesByDateIso.set(iso, arr);
     } else {
-      const r = Math.trunc(Number(j.rodada) || 1);
-      bucket = r <= 1 ? 1 : r === 2 ? 2 : 3;
+      undatedGames.push(j);
     }
-    const arr = bucketMap.get(bucket) || [];
-    arr.push(j);
-    bucketMap.set(bucket, arr);
   }
 
-  const bucketsOrder: Array<1 | 2 | 3> = [1, 2, 3];
+  const sortedDateIsos = Array.from(gamesByDateIso.keys()).sort((a, b) => a.localeCompare(b));
+
+  // Último recurso: jogos SEM data válida são agrupados pelo número da rodada (nunca misturados em outra dataIso)
+  const undatedByRodada = new Map<number, Jogo[]>();
+  for (const j of undatedGames) {
+    const fallbackRodada =
+      j.fase === 'final'
+        ? Math.max(4, Math.trunc(Number(j.rodadaGlobal ?? j.rodada) || 4))
+        : Math.max(1, Math.trunc(Number(j.rodada) || 1));
+    const arr = undatedByRodada.get(fallbackRodada) || [];
+    arr.push(j);
+    undatedByRodada.set(fallbackRodada, arr);
+  }
+  const sortedUndatedRodadas = Array.from(undatedByRodada.keys()).sort((a, b) => a - b);
+
+  type GroupEntry = {
+    primaryIso: string;
+    list: Jogo[];
+    fallbackRodada?: number;
+  };
+
+  const orderedEntries: GroupEntry[] = [
+    ...sortedDateIsos.map((iso) => ({
+      primaryIso: iso,
+      list: gamesByDateIso.get(iso) || [],
+    })),
+    ...sortedUndatedRodadas.map((r) => ({
+      primaryIso: '',
+      list: undatedByRodada.get(r) || [],
+      fallbackRodada: r,
+    })),
+  ];
+
   const result: DiaDeVotacaoInfo[] = [];
 
-  for (const bucket of bucketsOrder) {
-    const list = bucketMap.get(bucket);
-    if (!list || list.length === 0) continue;
+  orderedEntries.forEach((entry, idx) => {
+    const { primaryIso, list, fallbackRodada } = entry;
+    if (list.length === 0) return;
 
-    // Data principal do dia (prioriza jogos classificatórios do próprio sábado)
-    const dateCounts = new Map<string, number>();
-    const dateSource = list.some((g) => g.fase !== 'final')
-      ? list.filter((g) => g.fase !== 'final')
-      : list;
-    for (const g of dateSource) {
-      if (g.dataIso && /^\d{4}-\d{2}-\d{2}/.test(g.dataIso)) {
-        const iso = g.dataIso.slice(0, 10);
-        dateCounts.set(iso, (dateCounts.get(iso) || 0) + 1);
-      }
-    }
-    let primaryIso = '';
-    let bestCount = -1;
-    for (const [iso, count] of dateCounts.entries()) {
-      if (count > bestCount) {
-        bestCount = count;
-        primaryIso = iso;
-      }
-    }
-
-    const firstWithRotulo = dateSource.find((g) => g.rotuloData) || list[0];
-    const dataFormatada = primaryIso
-      ? formatDataBrShort(primaryIso, firstWithRotulo?.rotuloData)
-      : formatDataBrShort(undefined, firstWithRotulo?.rotuloData) || `${bucket}º Sábado`;
-
+    const diaNum = idx + 1;
     const hasFinal = list.some((g) => g.fase === 'final');
-    const ordinalLabel =
-      bucket === 1
-        ? '1º Dia de Escolha'
-        : bucket === 2
-        ? '2º Dia de Escolha'
-        : hasFinal || bucket === 3
-        ? '3º Dia de Escolha (com Final)'
-        : '3º Dia de Escolha';
+    const firstWithRotulo = list.find((g) => g.rotuloData) || list[0];
+    const dataFormatada = primaryIso
+      ? formatDataBrShort(primaryIso)
+      : formatDataBrShort(undefined, firstWithRotulo?.rotuloData) ||
+        `${fallbackRodada ?? diaNum}º Sábado (sem data)`;
 
-    const tituloCompleto = dataFormatada
-      ? `${ordinalLabel} — Sábado ${dataFormatada}`
-      : ordinalLabel;
+    const baseOrdinal = `${diaNum}º Dia de Escolha`;
+    const ordinalLabel = hasFinal ? `${baseOrdinal} (com Final)` : baseOrdinal;
+
+    let tituloCompleto = ordinalLabel;
+    if (primaryIso) {
+      const [y, m, d] = primaryIso.split('-').map(Number);
+      const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+      const dayName = dayOfWeek === 6 ? 'Sábado' : '';
+      tituloCompleto = dayName
+        ? `${ordinalLabel} — ${dayName} ${dataFormatada}`
+        : `${ordinalLabel} — ${dataFormatada}`;
+    } else if (dataFormatada) {
+      tituloCompleto = `${ordinalLabel} — ${dataFormatada}`;
+    }
 
     result.push({
-      rodadaRef: bucket,
+      rodadaRef: diaNum,
       dataIso: primaryIso,
       dataFormatada,
       ordinalLabel,
       tituloCompleto,
       jogosDoDia: ordenarJogos(list),
     });
-  }
+  });
 
   return result.length > 0
     ? result
@@ -1283,7 +1345,7 @@ export function getRodadasCampeonato(jogos: Jogo[] = []): number[] {
     new Set(
       dias
         .map((d) => d.rodadaRef)
-        .filter((r) => Number.isInteger(r) && r >= 1 && r <= 3)
+        .filter((r) => Number.isInteger(r) && r >= 1 && r < RODADA_SELECAO_CAMPEONATO)
     )
   ).sort((a, b) => a - b);
   return refs.length > 0 ? refs : [1];
@@ -1302,29 +1364,29 @@ export function getJogosDoDiaDeVotacao(
         j.status !== 'adiado'
     );
   }
-  const normalizedRef = rodada >= 3 && rodada < RODADA_SELECAO_CAMPEONATO ? 3 : rodada;
-  const dias = getDiasDeVotacao(jogos);
-  const diaMatch = dias.find((d) => d.rodadaRef === normalizedRef);
-  if (diaMatch && diaMatch.jogosDoDia.length > 0) {
-    return diaMatch.jogosDoDia.filter(
-      (j) => j.status !== 'cancelado' && j.status !== 'adiado'
-    );
-  }
-  if (dataIsoFilter) {
+  if (dataIsoFilter && isValidIsoDateYmd(dataIsoFilter)) {
+    const targetIso = dataIsoFilter.trim().slice(0, 10);
     return jogos.filter(
       (j) =>
-        j.dataIso?.slice(0, 10) === dataIsoFilter.slice(0, 10) &&
+        isValidIsoDateYmd(j.dataIso) &&
+        j.dataIso!.trim().slice(0, 10) === targetIso &&
         j.rodada < RODADA_SELECAO_CAMPEONATO &&
         j.status !== 'cancelado' &&
         j.status !== 'adiado'
     );
   }
+  const dias = getDiasDeVotacao(jogos);
+  const diaMatch = dias.find((d) => d.rodadaRef === rodada);
+  if (diaMatch && diaMatch.jogosDoDia.length > 0) {
+    return diaMatch.jogosDoDia.filter(
+      (j) => j.status !== 'cancelado' && j.status !== 'adiado'
+    );
+  }
+  // Último recurso somente quando não há agrupamento correspondente por data
   return jogos.filter((j) => {
     if (j.status === 'cancelado' || j.status === 'adiado') return false;
-    if (normalizedRef === 3) {
-      return (j.fase === 'final' || j.rodada >= 3) && j.rodada < RODADA_SELECAO_CAMPEONATO;
-    }
-    return j.rodada === normalizedRef;
+    if (isValidIsoDateYmd(j.dataIso)) return false;
+    return j.rodada === rodada;
   });
 }
 
@@ -1874,12 +1936,57 @@ export interface HistoricoAtletaResumo {
   edicoesDisputadas: string[];
 }
 
+const GOLEIRO_MARKER_PATTERNS: RegExp[] = [
+  /(?:\(|\[)\s*(?:g|gol|gk|goleiro|goleira)(?:\s*\/\s*[^)\]]+|\s+[^)\]]*)?\s*(?:\)|\])/i,
+  /(?:^|[\s\-/,])(?:goleiro|goleira|gk)(?:$|[\s\-/,])/i,
+  /(?:[\s\-/]+)(?:g|gol)\s*$/i,
+];
+
+export function isMarcacaoGoleiro(
+  texto?: string | null,
+  flags?: {
+    ehGoleiro?: boolean | null;
+    posicao?: string | null;
+    observacao?: string | null;
+  }
+): boolean {
+  if (flags?.ehGoleiro === true) return true;
+  if (flags?.posicao) {
+    const posNorm = flags.posicao
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+    if (posNorm === 'goleiro' || posNorm === 'goleira' || posNorm === 'gol' || posNorm === 'gk' || posNorm === 'g') {
+      return true;
+    }
+  }
+  if (flags?.observacao) {
+    const obs = flags.observacao;
+    if (GOLEIRO_MARKER_PATTERNS.some((rx) => rx.test(obs))) return true;
+  }
+  const raw = String(texto || '').trim();
+  if (!raw) return false;
+  return GOLEIRO_MARKER_PATTERNS.some((rx) => rx.test(raw));
+}
+
+export function stripMarcacaoGoleiro(texto?: string | null): string {
+  return String(texto || '')
+    .replace(/\(\s*(?:g|gol|gk|goleiro|goleira)\s*\)/gi, ' ')
+    .replace(/\[\s*(?:g|gol|gk|goleiro|goleira)\s*\]/gi, ' ')
+    .replace(/(?:^|\s)[-/]\s*(?:g|gol|gk|goleiro|goleira)\s*$/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function normalizePersonToken(txt: string): string {
   return txt
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\(.*?\)/g, ' ')
+    .replace(/\[.*?\]/g, ' ')
+    .replace(/(?:^|\s)[-/]\s*(?:g|gol|gk|goleiro|goleira)\s*$/gi, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -2489,6 +2596,52 @@ export interface MinutagemDiaJogoDetalhe {
   emCampoAgora: boolean;
 }
 
+export function getLocalTodayIso(nowMs = Date.now()): string {
+  const d = new Date(nowMs);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export function isDiaHistoricoEncerrado(params: {
+  diaChave: string;
+  jogos: Jogo[];
+  sumulas: SumulaJogo[];
+  eventos?: JogoEvento[];
+  nowMs?: number;
+}): boolean {
+  const { diaChave, jogos, sumulas, eventos = [], nowMs = Date.now() } = params;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(diaChave)) return false;
+  const todayIso = getLocalTodayIso(nowMs);
+  if (diaChave >= todayIso) return false;
+
+  const jogosDoDia = jogos.filter(
+    (j) =>
+      j.status !== 'cancelado' &&
+      j.status !== 'adiado' &&
+      getDiaChaveJogo(j) === diaChave
+  );
+  if (jogosDoDia.length === 0) return false;
+
+  const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const todosEncerrados = jogosDoDia.every(
+    (j) => j.status === 'finalizado' || Boolean(sumulaMap.get(j.id)?.encerrada)
+  );
+  if (!todosEncerrados) return false;
+
+  const jogoIds = new Set(jogosDoDia.map((j) => j.id));
+  const hasLiveTimerTracking = jogosDoDia.some((j) => {
+    const s = sumulaMap.get(j.id);
+    return typeof s?.cronometroAtualizadoEm === 'number' && s.cronometroAtualizadoEm > 0;
+  });
+  const hasSubEvents = eventos.some(
+    (ev) => jogoIds.has(ev.jogoId) && ev.tipo === 'substituicao'
+  );
+
+  // Dias passados com jogos finalizados que não tiveram controle ao vivo de cronômetro/substituição
+  return !hasLiveTimerTracking && !hasSubEvents;
+}
+
 export interface MinutagemAcumuladaDiaItem {
   associado: Associado;
   segundosTotal: number;
@@ -2496,6 +2649,7 @@ export interface MinutagemAcumuladaDiaItem {
   faltaSegundosPara15: number;
   meta15Cumprida: boolean;
   ausenteNoDia: boolean;
+  historicoDispensado?: boolean;
   jogosNoDiaCount: number;
   jogosComMinutoCount: number;
   atualmenteEmCampo: boolean;
@@ -2516,6 +2670,7 @@ export function calcularMinutagemAcumuladaDia(params: {
   ausentesDiaIds?: string[];
   jogoAtualId?: string;
   nowMs?: number;
+  ignorarModoHistorico?: boolean;
 }): MinutagemAcumuladaDiaItem[] {
   const {
     diaChave,
@@ -2528,6 +2683,7 @@ export function calcularMinutagemAcumuladaDia(params: {
     ausentesDiaIds = [],
     jogoAtualId,
     nowMs = Date.now(),
+    ignorarModoHistorico = false,
   } = params;
 
   const ausentesSet = new Set(ausentesDiaIds);
@@ -2541,6 +2697,10 @@ export function calcularMinutagemAcumuladaDia(params: {
         getDiaChaveJogo(j) === diaChave
     )
   );
+
+  const diaHistoricoSemTimer =
+    !ignorarModoHistorico &&
+    isDiaHistoricoEncerrado({ diaChave, jogos, sumulas, eventos, nowMs });
 
   const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
   const roster = getRosterPlayersForTeam(timeId, associados, elencoJogadores);
@@ -2603,10 +2763,14 @@ export function calcularMinutagemAcumuladaDia(params: {
     }
 
     const ausenteNoDia = ausentesSet.has(associado.id);
-    const faltaSegundosPara15 = ausenteNoDia
-      ? 0
-      : Math.max(0, META_MINUTAGEM_DIA_SEGUNDOS - segundosTotal);
-    const meta15Cumprida = !ausenteNoDia && segundosTotal >= META_MINUTAGEM_DIA_SEGUNDOS;
+    const cumpridaPorHistorico = !ausenteNoDia && diaHistoricoSemTimer;
+    const faltaSegundosPara15 =
+      ausenteNoDia || cumpridaPorHistorico
+        ? 0
+        : Math.max(0, META_MINUTAGEM_DIA_SEGUNDOS - segundosTotal);
+    const meta15Cumprida =
+      !ausenteNoDia &&
+      (cumpridaPorHistorico || segundosTotal >= META_MINUTAGEM_DIA_SEGUNDOS);
     const statusMeta: MinutagemAcumuladaDiaItem['statusMeta'] = ausenteNoDia
       ? 'ausente'
       : meta15Cumprida
@@ -2622,6 +2786,7 @@ export function calcularMinutagemAcumuladaDia(params: {
       faltaSegundosPara15,
       meta15Cumprida,
       ausenteNoDia,
+      ...(cumpridaPorHistorico ? { historicoDispensado: true } : {}),
       jogosNoDiaCount: jogosDoTimeNoDia.length,
       jogosComMinutoCount,
       atualmenteEmCampo,
@@ -2664,6 +2829,7 @@ export interface AlertaFinalDia15MinResult {
   abaixoDe15: AlertaFinalDia15MinItem[];
   ausentesNoDia: Array<{ time: TimeCampeonato; associado: Associado }>;
   regraCumprida: boolean;
+  isHistoricoEncerrado?: boolean;
 }
 
 export function calcularAlertaFinalDia15Min(params: {
@@ -2676,6 +2842,7 @@ export function calcularAlertaFinalDia15Min(params: {
   elencoJogadores?: ElencoJogador[];
   ausentesDiaIds?: string[];
   nowMs?: number;
+  ignorarModoHistorico?: boolean;
 }): AlertaFinalDia15MinResult {
   const {
     diaChave,
@@ -2687,6 +2854,7 @@ export function calcularAlertaFinalDia15Min(params: {
     elencoJogadores = [],
     ausentesDiaIds = [],
     nowMs = Date.now(),
+    ignorarModoHistorico = false,
   } = params;
 
   const jogosDoDia = ordenarJogos(
@@ -2697,12 +2865,35 @@ export function calcularAlertaFinalDia15Min(params: {
         getDiaChaveJogo(j) === diaChave
     )
   );
+
+  // Fallback seguro: dia sem jogos visíveis não dispara alerta global nem quebra
+  if (jogosDoDia.length === 0) {
+    return {
+      diaChave,
+      jogosDoDiaCount: 0,
+      jogosFinalizadosCount: 0,
+      todosJogosEncerrados: false,
+      presentesTotal: 0,
+      abaixoDe15: [],
+      ausentesNoDia: [],
+      regraCumprida: false,
+      isHistoricoEncerrado:
+        !ignorarModoHistorico &&
+        /^\d{4}-\d{2}-\d{2}$/.test(diaChave) &&
+        diaChave < getLocalTodayIso(nowMs),
+    };
+  }
+
   const sumulaMap = new Map(sumulas.map((s) => [s.jogoId, s]));
   const jogosFinalizadosCount = jogosDoDia.filter(
     (j) => j.status === 'finalizado' || Boolean(sumulaMap.get(j.id)?.encerrada)
   ).length;
   const todosJogosEncerrados =
     jogosDoDia.length > 0 && jogosFinalizadosCount === jogosDoDia.length;
+
+  const isHistoricoEncerrado =
+    !ignorarModoHistorico &&
+    isDiaHistoricoEncerrado({ diaChave, jogos, sumulas, eventos, nowMs });
 
   const teamMap = new Map(times.map((t) => [t.id, t]));
   const teamIdsNoDia: string[] = [];
@@ -2733,6 +2924,7 @@ export function calcularAlertaFinalDia15Min(params: {
       elencoJogadores,
       ausentesDiaIds,
       nowMs,
+      ignorarModoHistorico,
     });
 
     for (const item of minutagem) {
@@ -2741,7 +2933,7 @@ export function calcularAlertaFinalDia15Min(params: {
         continue;
       }
       presentesTotal += 1;
-      if (item.segundosTotal < META_MINUTAGEM_DIA_SEGUNDOS) {
+      if (!item.meta15Cumprida && item.segundosTotal < META_MINUTAGEM_DIA_SEGUNDOS) {
         abaixoDe15.push({
           time,
           associado: item.associado,
@@ -2780,7 +2972,8 @@ export function calcularAlertaFinalDia15Min(params: {
     presentesTotal,
     abaixoDe15,
     ausentesNoDia,
-    regraCumprida: todosJogosEncerrados && abaixoDe15.length === 0,
+    regraCumprida: todosJogosEncerrados && (isHistoricoEncerrado || abaixoDe15.length === 0),
+    isHistoricoEncerrado,
   };
 }
 

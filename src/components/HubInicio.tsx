@@ -362,8 +362,8 @@ export function HubInicio({
         </div>
       )}
 
-      {/* Seleção rápida entre os 2 Ambientes Independentes */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+      {/* Seleção rápida entre os 3 Ambientes Independentes */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
         <div className="rounded-2xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 p-4 flex flex-col justify-between gap-3">
           <div className="space-y-1">
             <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#A3E635]/15 text-[#65A30D] dark:text-[#A3E635] text-[10px] font-extrabold uppercase tracking-wider">
@@ -431,6 +431,29 @@ export function HubInicio({
               className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 text-xs font-bold cursor-pointer"
             >
               Inscrição 2027
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-gradient-to-br from-[#0B2219] to-[#123526] border border-[#D4AF37]/45 p-4 flex flex-col justify-between gap-3 text-white">
+          <div className="space-y-1">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#D4AF37]/20 text-[#F3D26A] text-[10px] font-extrabold uppercase tracking-wider">
+              Ambiente 3 · Finalíssima Anual
+            </span>
+            <h2 className="font-display text-sm sm:text-base font-extrabold text-white">
+              RECOPA Baba da Chácara
+            </h2>
+            <p className="text-[11px] text-emerald-100/80">
+              Confronto anual entre os campeões dos 2 semestres, com elencos oficiais e peso de título oficial no ranking.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('recopa')}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#D4AF37] text-[#071716] text-xs font-extrabold cursor-pointer"
+            >
+              Abrir Ambiente RECOPA
             </button>
           </div>
         </div>

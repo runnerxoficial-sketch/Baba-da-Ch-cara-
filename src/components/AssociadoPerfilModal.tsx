@@ -4,7 +4,10 @@ import {
   CalendarDays,
   Camera,
   CheckCircle2,
+  Copy,
   KeyRound,
+  Link2,
+  MessageCircle,
   Phone,
   Plus,
   RotateCcw,
@@ -19,6 +22,7 @@ import {
   CampeaoElencoItem,
   CampeaoHistorico,
   CredencialAcessoRegistro,
+  DirecaoPermissao,
   Jogo,
   JogoEvento,
   NivelAcesso,
@@ -29,12 +33,15 @@ import {
   TimeCampeonato,
 } from '../types/club';
 import {
+  DIRETORIA_PERMISSOES_LABELS,
+  DIRETORIA_PERMISSOES_PADRAO,
   formatarCelular,
   isDefaultPasswordHash,
-  isDiretoriaId,
+  isDiretoriaPerfilAtivo,
   normalizarCelular,
   SENHA_PADRAO_UNICA,
 } from '../utils/phoneAuth';
+import { compartilharTextoWhatsApp, copiarTextoSeguro } from '../utils/whatsappShare';
 import {
   formatBRL,
   formatDataBR,
@@ -84,6 +91,7 @@ interface AssociadoPerfilModalProps {
   onUpdateCampeaoHistorico?: (id: string, patch: Partial<CampeaoHistorico>) => void;
   onAddRecopa?: (nova: Omit<RecopaEdicao, 'id'>) => void;
   onUpdateRecopa?: (id: string, patch: Partial<RecopaEdicao>) => void;
+  onGenerateInviteLink?: (associadoId: string) => Promise<string> | string;
   onResetOrSetUserPassword?: (params: {
     associadoId: string;
     novaSenha?: string;
@@ -159,10 +167,30 @@ export function AssociadoPerfilModal({
   onUpdateCampeaoHistorico,
   onAddRecopa,
   onUpdateRecopa,
+  onGenerateInviteLink,
   onResetOrSetUserPassword,
 }: AssociadoPerfilModalProps) {
   const [apelido, setApelido] = useState(associado?.apelido || '');
   const [posicao, setPosicao] = useState<Associado['posicao']>(associado?.posicao || 'Linha');
+  const [jogaLinhaEGolDraft, setJogaLinhaEGolDraft] = useState(
+    Boolean(associado?.jogaLinhaEGol)
+  );
+  const [ehDirecaoDraft, setEhDirecaoDraft] = useState(
+    Boolean(associado && isDiretoriaPerfilAtivo(associado))
+  );
+  const [cargoDirecaoDraft, setCargoDirecaoDraft] = useState(
+    associado?.cargoDirecao || 'Diretoria / Súmula'
+  );
+  const [permissoesDirecaoDraft, setPermissoesDirecaoDraft] = useState<DirecaoPermissao[]>(
+    associado?.permissoesDirecao?.length
+      ? [...associado.permissoesDirecao]
+      : [...DIRETORIA_PERMISSOES_PADRAO]
+  );
+  const [substituidoPorLesaoDraft, setSubstituidoPorLesaoDraft] = useState(
+    Boolean(associado?.substituidoPorLesao)
+  );
+  const [inviteUrlCopied, setInviteUrlCopied] = useState<string>('');
+  const [inviteCopyNotice, setInviteCopyNotice] = useState<string>('');
   const [telefoneDraft, setTelefoneDraft] = useState(associado?.telefone || '');
   const [apelidosDraftList, setApelidosDraftList] = useState<string[]>(() =>
     getAssociadoApelidosList(associado)
@@ -508,7 +536,26 @@ export function AssociadoPerfilModal({
       ehGoleiro: posicao === 'Goleiro',
     };
     if (isDirecao) {
+      patch.jogaLinhaEGol = jogaLinhaEGolDraft;
       patch.telefone = normalizarCelular(telefoneDraft);
+      patch.ehDirecao = ehDirecaoDraft;
+      patch.perfil = ehDirecaoDraft
+        ? 'direcao'
+        : associado.ehAssociadoOficial
+        ? 'associado'
+        : 'visitante';
+      patch.cargoDirecao = ehDirecaoDraft
+        ? cargoDirecaoDraft.trim() || 'Diretoria / Súmula'
+        : associado.ehAssociadoOficial
+        ? undefined
+        : 'Visitante Campeonato';
+      patch.permissoesDirecao = ehDirecaoDraft
+        ? permissoesDirecaoDraft.length > 0
+          ? [...permissoesDirecaoDraft]
+          : [...DIRETORIA_PERMISSOES_PADRAO]
+        : [];
+      patch.substituidoPorLesao = substituidoPorLesaoDraft;
+      patch.statusClinico = substituidoPorLesaoDraft ? 'afastado_machucado' : 'ativo';
       const pendingTyped = novoApelidoInput.trim();
       const combined = pendingTyped
         ? [...apelidosDraftList, pendingTyped]
@@ -588,12 +635,27 @@ export function AssociadoPerfilModal({
                 >
                   {associado.ehAssociadoOficial ? 'Associado Oficial' : 'Visitante Campeonato'}
                 </span>
-                {isDiretoriaId(associado.id) && (
+                {isDiretoriaPerfilAtivo(associado) && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/25 text-[#A3E635] border border-[#A3E635]/40">
-                    Diretoria / Súmula
+                    {associado.cargoDirecao || 'Diretoria / Súmula'}
                   </span>
                 )}
-                {associado.statusClinico === 'afastado_machucado' && (
+                {associado.jogaLinhaEGol && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-200 border border-amber-400/45">
+                    Linha + Gol
+                  </span>
+                )}
+                {associado.substituidoPorLesao && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/25 text-amber-200 border border-amber-400/50">
+                    Substituído por lesão
+                  </span>
+                )}
+                {associado.substituiuAssociadoId && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/25 text-sky-200 border border-sky-400/50">
+                    Entrou por lesão
+                  </span>
+                )}
+                {associado.statusClinico === 'afastado_machucado' && !associado.substituidoPorLesao && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/25 text-amber-300 border border-amber-400/40">
                     Afastado / Machucado
                   </span>
@@ -1141,6 +1203,15 @@ export function AssociadoPerfilModal({
                   onClick={() => {
                     setApelido(associado.apelido || associado.nome);
                     setPosicao(associado.posicao);
+                    setJogaLinhaEGolDraft(Boolean(associado.jogaLinhaEGol));
+                    setEhDirecaoDraft(isDiretoriaPerfilAtivo(associado));
+                    setCargoDirecaoDraft(associado.cargoDirecao || 'Diretoria / Súmula');
+                    setPermissoesDirecaoDraft(
+                      associado.permissoesDirecao?.length
+                        ? [...associado.permissoesDirecao]
+                        : [...DIRETORIA_PERMISSOES_PADRAO]
+                    );
+                    setSubstituidoPorLesaoDraft(Boolean(associado.substituidoPorLesao));
                     setTelefoneDraft(associado.telefone || '');
                     setApelidosDraftList(getAssociadoApelidosList(associado));
                     setNovoApelidoInput('');
@@ -1148,7 +1219,7 @@ export function AssociadoPerfilModal({
                   }}
                   className="w-full min-h-[42px] rounded-xl bg-slate-900 dark:bg-[#112E2B] text-white text-xs font-semibold cursor-pointer"
                 >
-                  {isDirecao ? 'Editar Dados / Celular' : 'Editar Apelido / Posição'}
+                  {isDirecao ? 'Editar Dados / Celular / Direção' : 'Editar Apelido / Posição'}
                 </button>
               ) : (
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 space-y-3">
@@ -1182,6 +1253,20 @@ export function AssociadoPerfilModal({
                   </div>
                   {isDirecao && (
                     <>
+                      <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-amber-400/40 bg-amber-400/10 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={jogaLinhaEGolDraft}
+                          onChange={(e) => setJogaLinhaEGolDraft(e.target.checked)}
+                          className="mt-0.5 accent-[#A3E635]"
+                        />
+                        <span className="text-[11px] text-slate-800 dark:text-slate-100 leading-snug">
+                          <strong>Atua também na linha e no gol (Linha + Gol)</strong>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            Permite aparecer em ambos os quadros (Linha e Goleiros) separadamente, sem somar em duplicidade.
+                          </span>
+                        </span>
+                      </label>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                           Celular de Acesso (somente dígitos)
@@ -1246,6 +1331,80 @@ export function AssociadoPerfilModal({
                           Cada variação conta títulos de Campeonatos, Copas e Recopas sem duplicar a mesma edição.
                         </p>
                       </div>
+
+                      <div className="p-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 space-y-2">
+                        <label className="flex items-start gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={ehDirecaoDraft}
+                            onChange={(e) => setEhDirecaoDraft(e.target.checked)}
+                            className="mt-0.5 accent-[#A3E635]"
+                          />
+                          <span className="text-[11px] text-slate-800 dark:text-slate-100 leading-snug">
+                            <strong>Perfil da Direção / Acesso Administrativo</strong>
+                            <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              Permite que este integrante acesse funções da Diretoria e opere súmulas conforme as permissões marcadas abaixo.
+                            </span>
+                          </span>
+                        </label>
+                        {ehDirecaoDraft && (
+                          <div className="space-y-2 pt-1">
+                            <input
+                              type="text"
+                              value={cargoDirecaoDraft}
+                              onChange={(e) => setCargoDirecaoDraft(e.target.value)}
+                              placeholder="Cargo / Função na Direção"
+                              className="w-full min-h-[36px] px-2.5 rounded-lg border border-emerald-500/35 bg-white dark:bg-[#0C2422] text-xs text-slate-900 dark:text-white"
+                            />
+                            <div className="flex flex-wrap gap-1.5">
+                              {(Object.keys(DIRETORIA_PERMISSOES_LABELS) as DirecaoPermissao[]).map(
+                                (perm) => {
+                                  const checked = permissoesDirecaoDraft.includes(perm);
+                                  return (
+                                    <label
+                                      key={perm}
+                                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold cursor-pointer ${
+                                        checked
+                                          ? 'bg-[#A3E635]/20 border-[#A3E635]/60 text-slate-900 dark:text-[#A3E635]'
+                                          : 'bg-white dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-500 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={(e) =>
+                                          setPermissoesDirecaoDraft((prev) =>
+                                            e.target.checked
+                                              ? [...prev, perm]
+                                              : prev.filter((item) => item !== perm)
+                                          )
+                                        }
+                                        className="accent-[#A3E635]"
+                                      />
+                                      <span>{DIRETORIA_PERMISSOES_LABELS[perm]}</span>
+                                    </label>
+                                  );
+                                }
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={substituidoPorLesaoDraft}
+                          onChange={(e) => setSubstituidoPorLesaoDraft(e.target.checked)}
+                          className="mt-0.5 accent-amber-400"
+                        />
+                        <span className="text-[11px] text-slate-800 dark:text-slate-100 leading-snug">
+                          <strong>Substituído por lesão no campeonato</strong>
+                          <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            Mantém súmulas anteriores intactas e impede reentrada automática nos próximos jogos.
+                          </span>
+                        </span>
+                      </label>
                     </>
                   )}
                   <div className="flex gap-2">
@@ -1264,6 +1423,93 @@ export function AssociadoPerfilModal({
                       Salvar
                     </button>
                   </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isDirecao && (associado.substituiuAssociadoId || associado.substituidoPorId || associado.motivoAfastamento) && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 px-3 py-2.5 text-xs space-y-1">
+              <p className="font-bold text-amber-700 dark:text-amber-300">
+                Registro de substituição por lesão
+              </p>
+              {associado.substituiuAssociadoId && (
+                <p className="text-[11px] text-slate-700 dark:text-slate-200">
+                  Assumiu a vaga de{' '}
+                  <strong>
+                    {associados.find((a) => a.id === associado.substituiuAssociadoId)?.apelido ||
+                      associados.find((a) => a.id === associado.substituiuAssociadoId)?.nome ||
+                      associado.substituiuAssociadoId}
+                  </strong>
+                  .
+                </p>
+              )}
+              {associado.substituidoPorId && (
+                <p className="text-[11px] text-slate-700 dark:text-slate-200">
+                  Substituído no elenco por{' '}
+                  <strong>
+                    {associados.find((a) => a.id === associado.substituidoPorId)?.apelido ||
+                      associados.find((a) => a.id === associado.substituidoPorId)?.nome ||
+                      associado.substituidoPorId}
+                  </strong>
+                  .
+                </p>
+              )}
+              {associado.motivoAfastamento && (
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  {associado.motivoAfastamento}
+                </p>
+              )}
+            </div>
+          )}
+
+          {isDirecao && (
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-700 dark:text-[#A3E635]">
+                  <Link2 className="w-4 h-4 shrink-0" />
+                  <span>Convite automático do perfil</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const url = onGenerateInviteLink
+                      ? await onGenerateInviteLink(associado.id)
+                      : `${window.location.origin}/?convitePerfil=${encodeURIComponent(associado.id)}`;
+                    setInviteUrlCopied(url);
+                    await copiarTextoSeguro(url);
+                    setInviteCopyNotice('Link de convite copiado!');
+                    setTimeout(() => setInviteCopyNotice(''), 3000);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#A3E635] text-[#071716] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Gerar &amp; copiar link</span>
+                </button>
+              </div>
+              {inviteCopyNotice && (
+                <p className="text-[11px] font-bold text-emerald-700 dark:text-[#A3E635]">
+                  {inviteCopyNotice}
+                </p>
+              )}
+              {inviteUrlCopied && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] font-mono text-slate-600 dark:text-slate-300 truncate flex-1">
+                    {inviteUrlCopied}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      compartilharTextoWhatsApp(
+                        'Convite Baba da Chácara',
+                        `Olá ${associado.apelido || associado.nome}! Acesse seu perfil no app do Baba da Chácara:\n${inviteUrlCopied}`
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-[#25D366] text-[#071716] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                    <span>WhatsApp</span>
+                  </button>
                 </div>
               )}
             </div>

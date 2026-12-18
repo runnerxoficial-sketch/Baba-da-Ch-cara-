@@ -18,7 +18,7 @@ import {
 import { ativarSessaoDiretoriaPinFirebase } from '../services/firestoreSync';
 import {
   DEFAULT_PASSWORD_HASH,
-  DIRETORIA_IDS,
+  getDiretoriaAssociados,
   hashSenhaCelular,
   isDefaultPasswordHash,
   SENHA_PADRAO_UNICA,
@@ -57,12 +57,10 @@ export function AuthGate({
   asModal = false,
   onClose,
 }: AuthGateProps) {
-  const diretoriaIntegrantes = useMemo(() => {
-    const byId = new Map(associados.map((a) => [a.id, a]));
-    return DIRETORIA_IDS.map((id) => byId.get(id)).filter(
-      (a): a is Associado => Boolean(a)
-    );
-  }, [associados]);
+  const diretoriaIntegrantes = useMemo(
+    () => getDiretoriaAssociados(associados),
+    [associados]
+  );
 
   const associadosParaSelecao = useMemo(
     () =>
@@ -510,7 +508,7 @@ export function AuthGate({
             <>
               <UserCheck className="w-4 h-4 text-[#A3E635] shrink-0 mt-0.5" />
               <span>
-                <strong>Diretoria / Súmula:</strong> acesso exclusivo aos 6 integrantes autorizados
+                <strong>Diretoria / Súmula:</strong> acesso exclusivo aos integrantes autorizados
                 para operar súmulas ao vivo, placares, calendário anual, clube e pagamentos.
               </span>
             </>
@@ -529,7 +527,7 @@ export function AuthGate({
           </div>
         ) : (
           <>
-            {/* Seleção dos 6 integrantes da Diretoria / Súmula */}
+            {/* Seleção dinâmica dos integrantes da Diretoria / Súmula */}
             {perfilSelecionado === 'direcao' && (
               <div className="space-y-2">
                 <label className="block text-[11px] font-semibold text-slate-300">

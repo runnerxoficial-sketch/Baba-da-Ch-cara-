@@ -501,6 +501,23 @@ service cloud.firestore {
         data.medias is map && data.medias.size() <= 300;
     }
 
+    function isValidEscudoDoc(data) {
+      return data.keys().hasAll(['timeId', 'dataUrl', 'updatedAt']) &&
+        data.keys().hasOnly(['timeId', 'dataUrl', 'updatedAt', 'updatedByUid']) &&
+        isValidId(data.timeId) &&
+        data.dataUrl is string &&
+        data.dataUrl.size() >= 1 &&
+        data.dataUrl.size() <= 30720 &&
+        (
+          data.dataUrl.matches('^data:image/(png|jpeg|jpg|webp|gif|svg\\+xml);(base64|utf8|charset=utf-8),.*') ||
+          data.dataUrl.matches('^https?://\\S+$') ||
+          data.dataUrl.matches('^/[a-zA-Z0-9_./-]+$') ||
+          data.dataUrl.matches('^preset:[a-z0-9][a-z0-9 -]*$')
+        ) &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128));
+    }
+
     // =========================================================================
     // Match Rules
     // =========================================================================
@@ -757,6 +774,22 @@ service cloud.firestore {
         anoId == string(int(incoming().ano)) &&
         incoming().ano == existing().ano;
       allow delete: if isValidId(anoId) && isDirecaoAutorizada();
+    }
+
+    // Escudos individuais das equipes (coleção própria com limite de 30 KB por documento)
+    match /escudos/{timeId} {
+      allow get: if isValidId(timeId);
+      allow list: if true;
+      allow create: if isValidId(timeId) &&
+        isDirecaoAutorizada() &&
+        isValidEscudoDoc(incoming()) &&
+        incoming().timeId == timeId;
+      allow update: if isValidId(timeId) &&
+        isDirecaoAutorizada() &&
+        isValidEscudoDoc(incoming()) &&
+        incoming().timeId == timeId &&
+        incoming().timeId == existing().timeId;
+      allow delete: if isValidId(timeId) && isDirecaoAutorizada();
     }
   }
 }

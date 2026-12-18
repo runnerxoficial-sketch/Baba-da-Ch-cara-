@@ -38,6 +38,39 @@ interface AtualizacaoItem {
 
 const ATUALIZACOES_LIST: AtualizacaoItem[] = [
   {
+    id: 'upd-recopa-identidade-lesao-direcao-2026',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Ambiente próprio da RECOPA, novo escudo oficial, substituições por lesão e convites',
+    descricao:
+      'A RECOPA ganhou um ambiente dedicado (mantendo o peso de título oficial nos rankings), os jogos da 2ª e 3ª rodadas foram atualizados sem perda de dados, a súmula passa a registrar substituições por lesão, goleiros marcados com (G)/(Goleiro) vão direto para a coluna certa, e a Direção pode cadastrar novos perfis com permissões e link de convite automático.',
+    rotuloBotao: 'Abrir Ambiente RECOPA',
+    destino: { tab: 'recopa' },
+    icon: 'trophy',
+  },
+  {
+    id: 'upd-atletas-linha-e-gol',
+    tipo: 'atualizacao',
+    data: 'Dez/2026',
+    titulo: 'Atletas que jogam na Linha e no Gol (quadros separados e soma opcional)',
+    descricao:
+      'Agora a Direção pode marcar um atleta como "Linha + Gol" no perfil. Os números de cada função ficam separados nos quadros de Linha e Goleiros (sem contar duas vezes) e quem quiser pode ativar o botão "Somar linha + gol" em Capas do Ano ou Artilharia para ver o total combinado.',
+    rotuloBotao: 'Abrir Capas do ano',
+    destino: { tab: 'clube', clubeSubTab: 'capas' },
+    icon: 'award',
+  },
+  {
+    id: 'upd-calendario-escudos-leitura-capas',
+    tipo: 'correcao',
+    data: 'Dez/2026',
+    titulo: 'Datas do Campeonato corrigidas, escudos mais rápidos e leitura de Capas otimizada',
+    descricao:
+      'Os jogos agora respeitam exatamente a data real de cada partida (com Auditoria de Calendário na Diretoria), os escudos dos times passam a ser salvos em espaço próprio fora do arquivo principal com proteção de limite em 900 KB, e a leitura de fotos das Capas ganhou recorte, compressão automática e proteção de 60s.',
+    rotuloBotao: 'Ver Jogos do Campeonato',
+    destino: { tab: 'campeonato', campSubTab: 'tabela' },
+    icon: 'refresh',
+  },
+  {
     id: 'upd-simulador-pendentes-probabilidades',
     tipo: 'correcao',
     data: 'Dez/2026',

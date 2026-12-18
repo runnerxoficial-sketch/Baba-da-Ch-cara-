@@ -29,9 +29,10 @@ import {
   VotoCapitaoRodada,
 } from '../types/club';
 import {
+  atuaComoGoleiro,
+  atuaComoLinha,
   calcularArtilhariaSeparada,
   calcularRankingCapasDoAno,
-  isAtletaGoleiro,
 } from '../utils/capasArtilharia';
 import { compartilharImagemArtilheiros } from '../utils/compartilharImagem';
 import {
@@ -213,7 +214,7 @@ export function RankingsTab({
   const rankingArtilharia = useMemo(() => {
     if (escopo === 'atual') {
       return Object.values(statsMap)
-        .filter((s) => !isAtletaGoleiro(s.associado) && (s.gols > 0 || s.assistencias > 0))
+        .filter((s) => atuaComoLinha(s.associado) && (s.gols > 0 || s.assistencias > 0))
         .sort(
           (a, b) =>
             b.gols - a.gols ||
@@ -245,7 +246,7 @@ export function RankingsTab({
   const top5ArtilheirosShare = useMemo(() => {
     if (escopo === 'atual') {
       return Object.values(statsMap)
-        .filter((s) => !isAtletaGoleiro(s.associado) && s.gols > 0)
+        .filter((s) => atuaComoLinha(s.associado) && s.gols > 0)
         .sort(
           (a, b) =>
             b.gols - a.gols ||
@@ -278,7 +279,7 @@ export function RankingsTab({
     const capasGkMap = new Map(rankingCapasGoleiros.map((c) => [c.associado.id, c]));
     const artGkMap = new Map(artilhariaSeparada.goleiros.map((g) => [g.associado.id, g]));
     return associados
-      .filter((a) => isAtletaGoleiro(a) && (a.status === 'ativo' || Boolean(a.timeId)))
+      .filter((a) => atuaComoGoleiro(a) && (a.status === 'ativo' || Boolean(a.timeId)))
       .map((a) => {
         const st = statsMap[a.id];
         const capaGk = capasGkMap.get(a.id);

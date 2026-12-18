@@ -16,6 +16,7 @@ import {
   buildFirstNameTokenCounts,
   calcularEstatisticasJogadores,
   getAssociadoApelidosList,
+  isMarcacaoGoleiro,
   normalizePersonToken,
   resolverAssociadoParaItemElenco,
 } from './tournamentEngine';
@@ -27,6 +28,8 @@ export interface CapaEventoDetalhe {
   tipo: EventoPontuacao['tipo'];
   papel: 'campeao' | 'vice';
   pontos: number;
+  categoriaContada?: 'linha' | 'goleiro';
+  papelNaoInformado?: boolean;
 }
 
 export interface RankingCapasItem {
@@ -38,6 +41,7 @@ export interface RankingCapasItem {
   planilhaCapas?: number;
   golsSofridos?: number;
   jogosPlanilha?: number;
+  papeisNaoInformados?: number;
   eventosDetalhe: CapaEventoDetalhe[];
 }
 
@@ -69,10 +73,51 @@ export interface NomeAuditResultado {
 }
 
 export function isAtletaGoleiro(
-  a?: Pick<Associado, 'ehGoleiro' | 'posicao'> | null
+  a?: Pick<Associado, 'ehGoleiro' | 'posicao' | 'nome' | 'apelido'> | null
 ): boolean {
   if (!a) return false;
-  return Boolean(a.ehGoleiro || a.posicao === 'Goleiro');
+  return isMarcacaoGoleiro(a.apelido || a.nome, {
+    ehGoleiro: a.ehGoleiro,
+    posicao: a.posicao,
+  });
+}
+
+export function atuaComoGoleiro(
+  a?: Pick<Associado, 'ehGoleiro' | 'posicao' | 'jogaLinhaEGol' | 'nome' | 'apelido'> | null
+): boolean {
+  if (!a) return false;
+  return isAtletaGoleiro(a) || Boolean(a.jogaLinhaEGol);
+}
+
+export function atuaComoLinha(
+  a?: Pick<Associado, 'ehGoleiro' | 'posicao' | 'jogaLinhaEGol' | 'nome' | 'apelido'> | null
+): boolean {
+  if (!a) return false;
+  return !isAtletaGoleiro(a) || Boolean(a.jogaLinhaEGol);
+}
+
+export function resolveCategoriaJogadorNoEvento(
+  associado: Pick<Associado, 'ehGoleiro' | 'posicao' | 'jogaLinhaEGol' | 'nome' | 'apelido'> | null | undefined,
+  posRaw?: string | null
+): { categoria: 'linha' | 'goleiro'; papelNaoInformado: boolean } {
+  const primaryIsGk = isAtletaGoleiro(associado);
+  const cleaned = (posRaw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+  if (cleaned) {
+    if (isMarcacaoGoleiro(posRaw, { posicao: cleaned })) {
+      return { categoria: 'goleiro', papelNaoInformado: false };
+    }
+    return { categoria: 'linha', papelNaoInformado: false };
+  }
+
+  return {
+    categoria: primaryIsGk ? 'goleiro' : 'linha',
+    papelNaoInformado: Boolean(associado?.jogaLinhaEGol),
+  };
 }
 
 export function atribuirApelidoSemDuplicar(
@@ -197,7 +242,7 @@ export function auditarNomeExtraidoContraAssociados(params: {
     }
 
     if (score > 0 && typeof preferGoleiro === 'boolean') {
-      if (isAtletaGoleiro(a) === preferGoleiro) score += 12;
+      if (preferGoleiro ? atuaComoGoleiro(a) : atuaComoLinha(a)) score += 12;
     }
     if (score > 0) candidateScores.push({ a, score });
   }
@@ -278,9 +323,8 @@ export function calcularRankingCapasDoAno(params: {
   const map = new Map<string, RankingCapasItem>();
 
   for (const a of associados) {
-    const gk = isAtletaGoleiro(a);
-    if (apenasGoleiros && !gk) continue;
-    if (apenasLinha && gk) continue;
+    if (apenasGoleiros && !atuaComoGoleiro(a)) continue;
+    if (apenasLinha && !atuaComoLinha(a)) continue;
     map.set(a.id, {
       associado: a,
       totalCapas: 0,
@@ -290,6 +334,7 @@ export function calcularRankingCapasDoAno(params: {
       planilhaCapas: 0,
       golsSofridos: 0,
       jogosPlanilha: 0,
+      papeisNaoInformados: 0,
       eventosDetalhe: [],
     });
   }
@@ -321,10 +366,21 @@ export function calcularRankingCapasDoAno(params: {
         for (const pid of new Set(campTeam.jogadorIds)) {
           const item = map.get(pid);
           if (!item) continue;
+          const { categoria, papelNaoInformado } = resolveCategoriaJogadorNoEvento(
+            item.associado,
+            campTeam.posicoesPorJogador?.[pid]
+          );
+          if (item.associado.jogaLinhaEGol && (apenasGoleiros || apenasLinha)) {
+            if (apenasGoleiros && categoria !== 'goleiro') continue;
+            if (apenasLinha && categoria !== 'linha') continue;
+          }
           item.totalCapas += pts;
           if (ev.tipo === 'baba') item.babas += pts;
           else if (ev.tipo === 'quadrangular') item.quadrangulares += pts;
           else item.campeonatos += pts;
+          if (papelNaoInformado) {
+            item.papeisNaoInformados = (item.papeisNaoInformados || 0) + 1;
+          }
           item.eventosDetalhe.push({
             eventoId: ev.id,
             titulo: ev.titulo,
@@ -332,6 +388,8 @@ export function calcularRankingCapasDoAno(params: {
             tipo: ev.tipo,
             papel: 'campeao',
             pontos: pts,
+            categoriaContada: categoria,
+            ...(papelNaoInformado ? { papelNaoInformado: true } : {}),
           });
         }
       }
@@ -342,8 +400,19 @@ export function calcularRankingCapasDoAno(params: {
       for (const pid of new Set(viceTeam.jogadorIds)) {
         const item = map.get(pid);
         if (!item) continue;
+        const { categoria, papelNaoInformado } = resolveCategoriaJogadorNoEvento(
+          item.associado,
+          viceTeam.posicoesPorJogador?.[pid]
+        );
+        if (item.associado.jogaLinhaEGol && (apenasGoleiros || apenasLinha)) {
+          if (apenasGoleiros && categoria !== 'goleiro') continue;
+          if (apenasLinha && categoria !== 'linha') continue;
+        }
         item.totalCapas += pts;
         item.campeonatos += pts;
+        if (papelNaoInformado) {
+          item.papeisNaoInformados = (item.papeisNaoInformados || 0) + 1;
+        }
         item.eventosDetalhe.push({
           eventoId: ev.id,
           titulo: ev.titulo,
@@ -351,6 +420,8 @@ export function calcularRankingCapasDoAno(params: {
           tipo: ev.tipo,
           papel: 'vice',
           pontos: pts,
+          categoriaContada: categoria,
+          ...(papelNaoInformado ? { papelNaoInformado: true } : {}),
         });
       }
     }
@@ -394,6 +465,7 @@ export function calcularRankingCapasDoAno(params: {
         tipo: 'baba',
         papel: 'campeao',
         pontos: capasVal,
+        categoriaContada: reg.ehGoleiro ? 'goleiro' : 'linha',
       });
     }
   }
@@ -431,6 +503,82 @@ export function calcularRankingCapasSeparado(params: {
       apenasGoleiros: true,
     }),
   };
+}
+
+export interface RankingCapasCombinadoItem extends RankingCapasItem {
+  capasLinha: number;
+  capasGoleiro: number;
+}
+
+export function somarLinhaEGolRankingCapas(
+  jogadoresLinha: RankingCapasItem[],
+  goleiros: RankingCapasItem[]
+): RankingCapasCombinadoItem[] {
+  const combined = new Map<string, RankingCapasCombinadoItem>();
+
+  const ensureEntry = (item: RankingCapasItem): RankingCapasCombinadoItem => {
+    const existing = combined.get(item.associado.id);
+    if (existing) return existing;
+    const created: RankingCapasCombinadoItem = {
+      associado: item.associado,
+      totalCapas: 0,
+      babas: 0,
+      quadrangulares: 0,
+      campeonatos: 0,
+      planilhaCapas: 0,
+      golsSofridos: 0,
+      jogosPlanilha: 0,
+      papeisNaoInformados: 0,
+      eventosDetalhe: [],
+      capasLinha: 0,
+      capasGoleiro: 0,
+    };
+    combined.set(item.associado.id, created);
+    return created;
+  };
+
+  for (const row of jogadoresLinha) {
+    const target = ensureEntry(row);
+    target.capasLinha += row.totalCapas;
+    target.totalCapas += row.totalCapas;
+    target.babas += row.babas;
+    target.quadrangulares += row.quadrangulares;
+    target.campeonatos += row.campeonatos;
+    target.planilhaCapas = (target.planilhaCapas || 0) + (row.planilhaCapas || 0);
+    target.papeisNaoInformados =
+      (target.papeisNaoInformados || 0) + (row.papeisNaoInformados || 0);
+    target.eventosDetalhe.push(...row.eventosDetalhe);
+  }
+
+  for (const row of goleiros) {
+    const target = ensureEntry(row);
+    target.capasGoleiro += row.totalCapas;
+    target.totalCapas += row.totalCapas;
+    target.babas += row.babas;
+    target.quadrangulares += row.quadrangulares;
+    target.campeonatos += row.campeonatos;
+    target.planilhaCapas = (target.planilhaCapas || 0) + (row.planilhaCapas || 0);
+    target.golsSofridos = (target.golsSofridos || 0) + (row.golsSofridos || 0);
+    target.jogosPlanilha = (target.jogosPlanilha || 0) + (row.jogosPlanilha || 0);
+    target.papeisNaoInformados =
+      (target.papeisNaoInformados || 0) + (row.papeisNaoInformados || 0);
+    target.eventosDetalhe.push(...row.eventosDetalhe);
+  }
+
+  return Array.from(combined.values())
+    .map((item) => ({
+      ...item,
+      eventosDetalhe: [...item.eventosDetalhe].sort((a, b) => b.data.localeCompare(a.data)),
+    }))
+    .sort((a, b) => {
+      if (b.totalCapas !== a.totalCapas) return b.totalCapas - a.totalCapas;
+      if (b.campeonatos !== a.campeonatos) return b.campeonatos - a.campeonatos;
+      if (b.quadrangulares !== a.quadrangulares) return b.quadrangulares - a.quadrangulares;
+      return (a.associado.apelido || a.associado.nome).localeCompare(
+        b.associado.apelido || b.associado.nome,
+        'pt-BR'
+      );
+    });
 }
 
 export interface AvulsoResumoItem {
@@ -548,9 +696,8 @@ export function calcularArtilhariaDoAno(params: {
   >();
 
   for (const a of associados) {
-    const gk = isAtletaGoleiro(a);
-    if (apenasGoleiros && !gk) continue;
-    if (apenasLinha && gk) continue;
+    if (apenasGoleiros && !atuaComoGoleiro(a)) continue;
+    if (apenasLinha && !atuaComoLinha(a)) continue;
     map.set(a.id, {
       associado: a,
       golsBabas: 0,
@@ -583,6 +730,11 @@ export function calcularArtilhariaDoAno(params: {
     for (const [pid, st] of Object.entries(campStats)) {
       const rec = map.get(pid);
       if (!rec) continue;
+      if (rec.associado.jogaLinhaEGol && (apenasGoleiros || apenasLinha)) {
+        const primaryIsGk = isAtletaGoleiro(rec.associado);
+        if (apenasGoleiros && !primaryIsGk) continue;
+        if (apenasLinha && primaryIsGk) continue;
+      }
       rec.golsCampeonato += st.gols;
       rec.jogosCampeonato += st.jogos;
     }
@@ -594,9 +746,23 @@ export function calcularArtilhariaDoAno(params: {
   );
 
   for (const ev of yearNonChampEvents) {
+    const evPosMap = new Map<string, string | undefined>();
     for (const t of ev.times) {
       for (const pid of t.jogadorIds) {
-        map.get(pid)?.eventosBabaQuad.add(ev.id);
+        if (!evPosMap.has(pid) || t.posicoesPorJogador?.[pid]) {
+          evPosMap.set(pid, t.posicoesPorJogador?.[pid]);
+        }
+        const rec = map.get(pid);
+        if (!rec) continue;
+        if (rec.associado.jogaLinhaEGol && (apenasGoleiros || apenasLinha)) {
+          const { categoria } = resolveCategoriaJogadorNoEvento(
+            rec.associado,
+            t.posicoesPorJogador?.[pid]
+          );
+          if (apenasGoleiros && categoria !== 'goleiro') continue;
+          if (apenasLinha && categoria !== 'linha') continue;
+        }
+        rec.eventosBabaQuad.add(ev.id);
       }
     }
     for (const golItem of ev.gols || []) {
@@ -604,6 +770,14 @@ export function calcularArtilhariaDoAno(params: {
       if (qtd <= 0) continue;
       const rec = map.get(golItem.jogadorId);
       if (!rec) continue;
+      if (rec.associado.jogaLinhaEGol && (apenasGoleiros || apenasLinha)) {
+        const { categoria } = resolveCategoriaJogadorNoEvento(
+          rec.associado,
+          evPosMap.get(golItem.jogadorId)
+        );
+        if (apenasGoleiros && categoria !== 'goleiro') continue;
+        if (apenasLinha && categoria !== 'linha') continue;
+      }
       rec.eventosBabaQuad.add(ev.id);
       if (ev.tipo === 'baba') rec.golsBabas += qtd;
       else if (ev.tipo === 'quadrangular') rec.golsQuadrangulares += qtd;
@@ -720,6 +894,79 @@ export function calcularArtilhariaSeparada(params: {
       apenasGoleiros: true,
     }),
   };
+}
+
+export interface ArtilhariaCombinadaItem extends ArtilhariaAnoItem {
+  golsLinha: number;
+  golsGoleiro: number;
+}
+
+export function somarLinhaEGolArtilharia(
+  jogadoresLinha: ArtilhariaAnoItem[],
+  goleiros: ArtilhariaAnoItem[]
+): ArtilhariaCombinadaItem[] {
+  const combined = new Map<string, ArtilhariaCombinadaItem>();
+
+  const ensureEntry = (item: ArtilhariaAnoItem): ArtilhariaCombinadaItem => {
+    const existing = combined.get(item.associado.id);
+    if (existing) return existing;
+    const created: ArtilhariaCombinadaItem = {
+      associado: item.associado,
+      totalGols: 0,
+      golsBabas: 0,
+      golsQuadrangulares: 0,
+      golsCampeonato: 0,
+      golsPlanilha: 0,
+      golsSofridos: 0,
+      eventosDisputados: 0,
+      mediaPorEvento: 0,
+      golsLinha: 0,
+      golsGoleiro: 0,
+    };
+    combined.set(item.associado.id, created);
+    return created;
+  };
+
+  for (const row of jogadoresLinha) {
+    const target = ensureEntry(row);
+    target.golsLinha += row.totalGols;
+    target.totalGols += row.totalGols;
+    target.golsBabas += row.golsBabas;
+    target.golsQuadrangulares += row.golsQuadrangulares;
+    target.golsCampeonato += row.golsCampeonato;
+    target.golsPlanilha = (target.golsPlanilha || 0) + (row.golsPlanilha || 0);
+    target.eventosDisputados += row.eventosDisputados;
+  }
+
+  for (const row of goleiros) {
+    const target = ensureEntry(row);
+    target.golsGoleiro += row.totalGols;
+    target.totalGols += row.totalGols;
+    target.golsBabas += row.golsBabas;
+    target.golsQuadrangulares += row.golsQuadrangulares;
+    target.golsCampeonato += row.golsCampeonato;
+    target.golsPlanilha = (target.golsPlanilha || 0) + (row.golsPlanilha || 0);
+    target.golsSofridos = (target.golsSofridos || 0) + (row.golsSofridos || 0);
+    target.eventosDisputados += row.eventosDisputados;
+  }
+
+  return Array.from(combined.values())
+    .map((item) => ({
+      ...item,
+      mediaPorEvento:
+        item.eventosDisputados > 0
+          ? Number((item.totalGols / item.eventosDisputados).toFixed(2))
+          : 0,
+    }))
+    .sort((a, b) => {
+      if (b.totalGols !== a.totalGols) return b.totalGols - a.totalGols;
+      if (b.golsCampeonato !== a.golsCampeonato) return b.golsCampeonato - a.golsCampeonato;
+      if (b.mediaPorEvento !== a.mediaPorEvento) return b.mediaPorEvento - a.mediaPorEvento;
+      return (a.associado.apelido || a.associado.nome).localeCompare(
+        b.associado.apelido || b.associado.nome,
+        'pt-BR'
+      );
+    });
 }
 
 function shuffleArray<T>(arr: T[]): T[] {
@@ -885,5 +1132,449 @@ export function converterHistoricoParaEvento(params: {
     gols: [],
     observacoes: camp.observacoes || `Importado do histórico (${camp.rotuloEdicao}).`,
     campeaoHistoricoId: camp.id,
+  };
+}
+
+export type CapasExtractErrorCategory =
+  | 'offline'
+  | 'route_missing'
+  | 'payload_too_large'
+  | 'api_key'
+  | 'quota'
+  | 'timeout'
+  | 'unrecognized'
+  | 'network'
+  | 'server';
+
+export interface CapasExtractClassifiedError {
+  category: CapasExtractErrorCategory;
+  message: string;
+  httpCode?: number;
+  retryable: boolean;
+}
+
+export function formatBytesCompact(bytes: number): string {
+  const safe = Math.max(0, Number(bytes) || 0);
+  if (safe < 1024) return `${safe} B`;
+  const kb = safe / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(2).replace('.', ',')} MB`;
+}
+
+export function estimateDataUrlBytes(dataUrl: string): number {
+  if (!dataUrl) return 0;
+  const idx = dataUrl.indexOf(',');
+  const b64 = idx >= 0 ? dataUrl.slice(idx + 1).trim() : dataUrl.trim();
+  if (!b64) return 0;
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
+}
+
+export function classifyCapasExtractError(params: {
+  online?: boolean;
+  httpStatus?: number;
+  contentType?: string;
+  rawBody?: string;
+  serverMessage?: string;
+  isTimeout?: boolean;
+  errorMessage?: string;
+}): CapasExtractClassifiedError {
+  const online = params.online !== false;
+  const status = typeof params.httpStatus === 'number' && params.httpStatus > 0 ? params.httpStatus : undefined;
+  const contentType = (params.contentType || '').toLowerCase();
+  const rawBodyTrim = (params.rawBody || '').trim();
+  const rawLower = rawBodyTrim.toLowerCase();
+  const serverMsg = (params.serverMessage || '').trim();
+  const errMsg = (params.errorMessage || '').trim();
+  const combinedLower = `${serverMsg} ${errMsg} ${rawLower.slice(0, 400)}`.toLowerCase();
+
+  if (!online) {
+    return {
+      category: 'offline',
+      message: 'Sem internet no aparelho. Conecte-se e tente novamente ou use "Colar texto da tabela".',
+      httpCode: status,
+      retryable: false,
+    };
+  }
+
+  const looksLikeHtml =
+    contentType.includes('text/html') ||
+    rawLower.startsWith('<!doctype html') ||
+    rawLower.startsWith('<html') ||
+    (rawLower.includes('<html') && rawLower.includes('<body'));
+
+  if (status === 404 || looksLikeHtml) {
+    return {
+      category: 'route_missing',
+      message: 'O servidor deste site não tem a leitura de imagens. Publique a versão mais recente.',
+      httpCode: status ?? 404,
+      retryable: false,
+    };
+  }
+
+  if (status === 413 || combinedLower.includes('entity.too.large') || combinedLower.includes('grande demais')) {
+    return {
+      category: 'payload_too_large',
+      message:
+        serverMsg ||
+        'Foto grande demais para enviar ao servidor. Reduza, recorte a tabela ou envie menos imagens por vez.',
+      httpCode: status ?? 413,
+      retryable: false,
+    };
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    combinedLower.includes('gemini_api_key') ||
+    combinedLower.includes('api_key') ||
+    combinedLower.includes('chave de ia')
+  ) {
+    return {
+      category: 'api_key',
+      message:
+        serverMsg ||
+        'Chave de IA ausente ou inválida no servidor. Use "Colar texto da tabela" ou preencha manualmente.',
+      httpCode: status ?? 401,
+      retryable: false,
+    };
+  }
+
+  if (
+    status === 429 ||
+    combinedLower.includes('cota') ||
+    combinedLower.includes('quota') ||
+    combinedLower.includes('resource_exhausted') ||
+    combinedLower.includes('rate limit')
+  ) {
+    return {
+      category: 'quota',
+      message:
+        serverMsg ||
+        'Cota da IA excedida no momento. Aguarde alguns instantes ou use "Colar texto da tabela".',
+      httpCode: status ?? 429,
+      retryable: false,
+    };
+  }
+
+  if (
+    params.isTimeout ||
+    status === 504 ||
+    status === 408 ||
+    combinedLower.includes('tempo esgotado') ||
+    combinedLower.includes('timeout') ||
+    combinedLower.includes('deadline_exceeded')
+  ) {
+    return {
+      category: 'timeout',
+      message:
+        serverMsg ||
+        'Tempo esgotado na leitura da imagem. Tente enviar menos imagens por vez ou use "Colar texto da tabela".',
+      httpCode: status ?? 504,
+      retryable: true,
+    };
+  }
+
+  if (status === 422 || combinedLower.includes('nada reconhecido')) {
+    return {
+      category: 'unrecognized',
+      message:
+        serverMsg ||
+        'Nada reconhecido na imagem. Tente recortar só a tabela ou use "Colar texto da tabela".',
+      httpCode: status ?? 422,
+      retryable: false,
+    };
+  }
+
+  if (!status) {
+    return {
+      category: 'network',
+      message:
+        errMsg ||
+        'Não foi possível conectar ao servidor para ler a imagem. Verifique sua conexão ou use "Colar texto da tabela".',
+      retryable: true,
+    };
+  }
+
+  return {
+    category: 'server',
+    message:
+      serverMsg ||
+      'O servidor não conseguiu concluir a leitura automática da imagem. Use "Colar texto da tabela" ou edite as linhas manualmente.',
+    httpCode: status,
+    retryable: status >= 500,
+  };
+}
+
+export interface ParsedPlanilhaTextoRow {
+  nome: string;
+  ehGoleiro: boolean;
+  capas: number;
+  gols: number;
+  jogos: number;
+  golsSofridos: number;
+  observacao?: string;
+}
+
+export interface ParsedPlanilhaTextoResult {
+  ano?: number;
+  jogadoresLinha: ParsedPlanilhaTextoRow[];
+  goleiros: ParsedPlanilhaTextoRow[];
+}
+
+function parsePtNumber(raw: string): number {
+  const cleaned = raw.trim().replace(',', '.');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+}
+
+export function parseCapasTabelaTextoDeterministico(
+  rawText: string,
+  modo: 'ambos' | 'capas' | 'artilharia' = 'ambos'
+): ParsedPlanilhaTextoResult {
+  const lines = (rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const jogadoresLinha: ParsedPlanilhaTextoRow[] = [];
+  const goleiros: ParsedPlanilhaTextoRow[] = [];
+  let inGoleirosSection = false;
+  let detectedAno: number | undefined;
+
+  let colOrder: Array<'capas' | 'gols' | 'jogos' | 'gs'> | null = null;
+
+  for (const originalLine of lines) {
+    const lineNorm = originalLine
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    if (!detectedAno) {
+      const yearMatch = originalLine.match(/\b(202[0-9]|203[0-5])\b/);
+      if (yearMatch) {
+        detectedAno = Number(yearMatch[1]);
+      }
+    }
+
+    // Ignora títulos de tabela que contenham ano (ex.: "ARTILHARIA 2026", "CAPAS DO ANO 2026", "GOLEIROS 2026")
+    if (
+      /\b(202[0-9]|203[0-5])\b/.test(lineNorm) &&
+      /(artilhari|capas?\b|ranking|baba\s+da\s+chacara|classificac|planilha|temporada|edicao|goleiro)/i.test(
+        lineNorm
+      )
+    ) {
+      if (lineNorm.includes('goleiro')) inGoleirosSection = true;
+      continue;
+    }
+
+    // Detecta cabeçalhos de seção
+    if (
+      /^(goleiros?|ranking de goleiros?|quadro de goleiros?|artilheiros? goleiros?|pos[\s.:]*goleiros?)\b/i.test(
+        lineNorm
+      ) ||
+      (lineNorm.includes('goleiro') && !/\d/.test(lineNorm))
+    ) {
+      inGoleirosSection = true;
+      continue;
+    }
+
+    if (
+      /^(jogadores( de linha)?|atletas( de linha)?|linha|ranking geral|capas do ano|artilheiros? do ano|artilharia)\b/i.test(
+        lineNorm
+      ) &&
+      !/\d\s*$/.test(lineNorm)
+    ) {
+      inGoleirosSection = false;
+      continue;
+    }
+
+    // Detecta linha de cabeçalho das colunas (Nome | Capas | Gols | Jogos | GS)
+    if (
+      /(nome|atleta|jogador)/i.test(lineNorm) &&
+      /(capas?|pontos?|gols?|jogos?|partidas?|gs|sofridos?)/i.test(lineNorm)
+    ) {
+      const tokens = lineNorm.split(/[\t|;]+|\s{2,}/).map((t) => t.trim());
+      const detectedCols: Array<'capas' | 'gols' | 'jogos' | 'gs'> = [];
+      for (const tok of tokens) {
+        if (/^(capas?|pts?|pontos?)$/.test(tok) || /\bcapa/.test(tok)) detectedCols.push('capas');
+        else if (/^(gs|gols?\s*sofridos?|sofridos?)$/.test(tok)) detectedCols.push('gs');
+        else if (/^(gols?|g)$/.test(tok) || /\bgol/.test(tok)) detectedCols.push('gols');
+        else if (/^(jogos?|partidas?|j)$/.test(tok) || /\bjogo/.test(tok)) detectedCols.push('jogos');
+      }
+      if (detectedCols.length > 0) {
+        colOrder = detectedCols;
+      }
+      continue;
+    }
+
+    // Ignora linhas puramente decorativas / separadores
+    if (/^[-=_*.\s]+$/.test(originalLine)) continue;
+
+    // Suporte a etiquetas inline: Ex. "Yuri - 10 capas - 8 gols - 12 jogos"
+    const hasExplicitTags =
+      /\b(\d+(?:[.,]\d+)?)\s*(capas?|pts?|pontos?|gols?|jogos?|partidas?|gs|gols?\s*sofridos?)\b/i.test(
+        lineNorm
+      );
+
+    // Verifica marcação explícita de goleiro na linha
+    const hasGkTag = /\((g|gol|goleiro)\)|\bgoleiro\b|-\s*gol\b/i.test(lineNorm);
+    const isGk = inGoleirosSection || hasGkTag;
+
+    // Remove numeração inicial de ranking ("1.", "1º", "01)", "1 - ")
+    let bodyLine = originalLine
+      .replace(/^\s*\d{1,3}\s*[º°.)\-–]+\s*/, '')
+      .replace(/\s*\((g|gol|goleiro)\)\s*/gi, ' ')
+      .replace(/\s*-\s*gol(?:eiro)?\b/gi, ' ')
+      .trim();
+
+    if (!bodyLine) continue;
+
+    if (hasExplicitTags) {
+      let capas = 0;
+      let gols = 0;
+      let jogos = 0;
+      let golsSofridos = 0;
+
+      const tagRegex =
+        /(\d+(?:[.,]\d+)?)\s*(capas?|pts?|pontos?|gols?\s*sofridos?|gs|sofridos?|gols?|jogos?|partidas?)\b/gi;
+      let m: RegExpExecArray | null;
+      let firstTagIdx = bodyLine.length;
+      while ((m = tagRegex.exec(lineNorm)) !== null) {
+        const val = parsePtNumber(m[1]);
+        const unit = m[2].toLowerCase();
+        if (unit.startsWith('capa') || unit.startsWith('pt') || unit.startsWith('ponto')) {
+          capas = val;
+        } else if (unit.includes('sofrido') || unit === 'gs') {
+          golsSofridos = Math.trunc(val);
+        } else if (unit.startsWith('gol')) {
+          gols = Math.trunc(val);
+        } else if (unit.startsWith('jogo') || unit.startsWith('partida')) {
+          jogos = Math.trunc(val);
+        }
+      }
+      const origTagMatch = bodyLine.match(
+        /(\d+(?:[.,]\d+)?)\s*(capas?|pts?|pontos?|gols?\s*sofridos?|gs|sofridos?|gols?|jogos?|partidas?)\b/i
+      );
+      if (origTagMatch && typeof origTagMatch.index === 'number') {
+        firstTagIdx = origTagMatch.index;
+      }
+      const nomeRaw = bodyLine
+        .slice(0, firstTagIdx)
+        .replace(/[\s\-–—|;:,\t]+$/g, '')
+        .trim();
+      if (nomeRaw.length >= 2) {
+        const row: ParsedPlanilhaTextoRow = {
+          nome: nomeRaw,
+          ehGoleiro: isGk,
+          capas,
+          gols,
+          jogos,
+          golsSofridos,
+        };
+        if (isGk) goleiros.push(row);
+        else jogadoresLinha.push(row);
+      }
+      continue;
+    }
+
+    // Divide por tabulação, pipe, ponto e vírgula ou múltiplos espaços / separadores com números à direita
+    let parts = bodyLine
+      .split(/[\t|;]+|\s{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    if (parts.length <= 1) {
+      // Fallback: "Nome 10 8 12" ou "Nome - 10 - 8"
+      const trailingNums = bodyLine.match(
+        /^(.+?)\s*(?:[-–—:]\s*|\s+)(\d+(?:[.,]\d+)?(?:\s*(?:[-–—/,:\s]+)\s*\d+(?:[.,]\d+)?)*)$/
+      );
+      if (trailingNums) {
+        const namePart = trailingNums[1].replace(/[-–—:\s]+$/, '').trim();
+        const nums = trailingNums[2].match(/\d+(?:[.,]\d+)?/g) || [];
+        parts = [namePart, ...nums];
+      }
+    }
+
+    if (parts.length === 0) continue;
+
+    // Extrai nome e lista de números das colunas restantes
+    const nonNumericParts: string[] = [];
+    const numericCols: number[] = [];
+    for (const p of parts) {
+      const cleanNumCandidate = p.replace(',', '.');
+      if (/^\d+(?:\.\d+)?$/.test(cleanNumCandidate) && nonNumericParts.length > 0) {
+        numericCols.push(parsePtNumber(cleanNumCandidate));
+      } else {
+        // Caso uma coluna seja "10 gols" ou algo misto que não casou antes
+        const stripped = p.replace(/[-–—:]+$/g, '').trim();
+        if (stripped) nonNumericParts.push(stripped);
+      }
+    }
+
+    const nome = nonNumericParts.join(' ').trim();
+    if (!nome || /^\d+$/.test(nome)) continue;
+
+    let capas = 0;
+    let gols = 0;
+    let jogos = 0;
+    let golsSofridos = 0;
+
+    if (colOrder && colOrder.length > 0) {
+      numericCols.forEach((val, idx) => {
+        const key = colOrder![idx];
+        if (key === 'capas') capas = val;
+        else if (key === 'gols') gols = Math.trunc(val);
+        else if (key === 'jogos') jogos = Math.trunc(val);
+        else if (key === 'gs') golsSofridos = Math.trunc(val);
+      });
+    } else if (numericCols.length === 1) {
+      if (modo === 'artilharia') gols = Math.trunc(numericCols[0]);
+      else capas = numericCols[0];
+    } else if (numericCols.length === 2) {
+      if (modo === 'artilharia') {
+        gols = Math.trunc(numericCols[0]);
+        jogos = Math.trunc(numericCols[1]);
+      } else if (modo === 'capas') {
+        capas = numericCols[0];
+        jogos = Math.trunc(numericCols[1]);
+      } else {
+        capas = numericCols[0];
+        gols = Math.trunc(numericCols[1]);
+      }
+    } else if (numericCols.length >= 3) {
+      capas = numericCols[0];
+      if (isGk && numericCols.length >= 4) {
+        gols = Math.trunc(numericCols[1]);
+        jogos = Math.trunc(numericCols[2]);
+        golsSofridos = Math.trunc(numericCols[3]);
+      } else {
+        gols = Math.trunc(numericCols[1]);
+        jogos = Math.trunc(numericCols[2]);
+        if (isGk && numericCols.length === 3 && modo === 'capas') {
+          jogos = Math.trunc(numericCols[1]);
+          golsSofridos = Math.trunc(numericCols[2]);
+          gols = 0;
+        }
+      }
+    }
+
+    const row: ParsedPlanilhaTextoRow = {
+      nome,
+      ehGoleiro: isGk,
+      capas,
+      gols,
+      jogos,
+      golsSofridos,
+    };
+    if (isGk) goleiros.push(row);
+    else jogadoresLinha.push(row);
+  }
+
+  return {
+    ...(detectedAno ? { ano: detectedAno } : {}),
+    jogadoresLinha,
+    goleiros,
   };
 }

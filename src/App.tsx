@@ -49,6 +49,7 @@ import { ImportarCopaFacilModal } from './components/ImportarCopaFacilModal';
 import { MaisMenuModal } from './components/MaisMenuModal';
 import { MemorialSection } from './components/MemorialSection';
 import { NotasBabaTab } from './components/NotasBabaTab';
+import { RecopaAmbienteTab } from './components/RecopaAmbienteTab';
 import { SqlSchemaModal } from './components/SqlSchemaModal';
 import { getSumulaDeviceId, SumulaModal } from './components/SumulaModal';
 import { EscudosProvider } from './components/TeamEscudo';
@@ -58,6 +59,7 @@ import {
 } from './components/VotacaoCapitaesTab';
 import { getStatusPrazoVotacao } from './components/VotacaoPrazoControls';
 import {
+  applyJacareLesaoMigrationIfNeeded,
   applyRodada1SeedIfMissing,
   applyRodada2UpdatesIfNeeded,
   gerarTabelaTurnoReturno,
@@ -108,6 +110,7 @@ import {
   pushVotoCraqueToFirestore,
   resetCredencialAcessoToDefaultInFirestore,
   resetFinanceiroInFirestore,
+  saveEscudosBatchToFirestore,
   saveOrSyncNotaResumoParaAno,
   submitVotoEleicaoCapitaoToFirestore,
   submitVotoSelecaoToFirestore,
@@ -116,6 +119,7 @@ import {
   subscribeRealtimeClubData,
   upsertInscricao2027ToFirestore,
   verificarSessaoDiretoriaNoServidor,
+  migrateLegacyInlineEscudosToCollection,
   migrateLegacyVotesToUnifiedCollection,
 } from './services/firestoreSync';
 import {
@@ -125,6 +129,7 @@ import {
   hashSenhaCelular,
   isAssociadoAprovado,
   isDiretoriaId,
+  isDiretoriaPerfilAtivo,
   isYuriDirecao,
   isYuriPrincipal,
   normalizarCelular,
@@ -132,6 +137,7 @@ import {
 } from './utils/phoneAuth';
 import {
   APP_BUILD_VERSION_LABEL,
+  atualizarConfrontoFinalSeGruposEncerrados,
   downloadStoreBackupJson,
   executarReparoCompletoState,
   formatTimeHHMM,
@@ -141,7 +147,11 @@ import {
 } from './utils/rosterRepair';
 import { buildNotasResumoMediasMap } from './utils/notasJogadores';
 import { atribuirApelidoSemDuplicar } from './utils/capasArtilharia';
-import { sanitizeStoredEscudoUrl } from './utils/teamEscudos';
+import { copiarTextoSeguro } from './utils/whatsappShare';
+import {
+  isEscudoRefString,
+  sanitizeStoredEscudoUrl,
+} from './utils/teamEscudos';
 import {
   AmbienteApp,
   Associado,
@@ -230,6 +240,7 @@ interface VoteNotificationItem {
 const NAV_ITEMS: Array<{ id: TabId; label: string }> = [
   { id: 'inicio', label: 'Início' },
   { id: 'campeonato', label: 'Campeonatos' },
+  { id: 'recopa', label: 'RECOPA' },
   { id: 'calendario', label: 'Calendário' },
   { id: 'pagamentos', label: 'Financeiro' },
   { id: 'clube', label: 'Clube' },
@@ -242,11 +253,11 @@ function hydrateStore(
 ): ClubStoreState {
   if (!parsed || typeof parsed !== 'object') return INITIAL_STATE;
 
-  // Garante os 6 integrantes oficiais da Diretoria / Súmula e preserva elencos/cadastros existentes (sem descartar quando < 45)
+  // Garante os integrantes oficiais e dinâmicos da Diretoria / Súmula e preserva elencos/cadastros existentes
   let baseAssociados: Associado[] =
     Array.isArray(parsed.associados) && parsed.associados.length > 0
       ? parsed.associados.map((a) => {
-          const isDir = isDiretoriaId(a.id);
+          const isDir = isDiretoriaId(a.id) || isDiretoriaPerfilAtivo(a);
           const seedMatch = INITIAL_STATE.associados.find(
             (seed) =>
               seed.id === a.id ||
@@ -330,10 +341,17 @@ function hydrateStore(
           .slice(0, 5)
           .map((t) => {
             const seedTeam = INITIAL_STATE.times.find((seed) => seed.id === t.id);
+            const cleanEscudoRef = isEscudoRefString(t.escudoRef)
+              ? t.escudoRef!.trim()
+              : isEscudoRefString(seedTeam?.escudoRef)
+              ? seedTeam?.escudoRef
+              : undefined;
+            const cleanEscudoUrl = sanitizeStoredEscudoUrl(t.escudoUrl || seedTeam?.escudoUrl);
             return {
               ...t,
               sigla: t.sigla || seedTeam?.sigla,
-              escudoUrl: sanitizeStoredEscudoUrl(t.escudoUrl || seedTeam?.escudoUrl),
+              ...(cleanEscudoRef ? { escudoRef: cleanEscudoRef } : {}),
+              escudoUrl: cleanEscudoUrl,
               capitaoAssociadoId: t.capitaoAssociadoId || seedTeam?.capitaoAssociadoId,
             };
           })
@@ -405,6 +423,11 @@ function hydrateStore(
     configuracoes: {
       ...INITIAL_STATE.configuracoes,
       ...(parsed.configuracoes ?? {}),
+      rotuloCriacao:
+        parsed.configuracoes?.rotuloCriacao &&
+        !/a definir|preencher|confirmar n[uú]mero/i.test(parsed.configuracoes.rotuloCriacao)
+          ? parsed.configuracoes.rotuloCriacao
+          : INITIAL_STATE.configuracoes.rotuloCriacao,
       tesoureiroIds:
         Array.isArray(parsed.configuracoes?.tesoureiroIds) &&
         parsed.configuracoes.tesoureiroIds.length > 0
@@ -420,6 +443,10 @@ function hydrateStore(
       const out: Record<string, string> = {};
       if (parsed.escudosEquipes && typeof parsed.escudosEquipes === 'object') {
         for (const [k, v] of Object.entries(parsed.escudosEquipes)) {
+          if (isEscudoRefString(v)) {
+            out[k] = v.trim();
+            continue;
+          }
           const clean = sanitizeStoredEscudoUrl(v);
           if (clean) out[k] = clean;
         }
@@ -601,26 +628,27 @@ function hydrateStore(
       typeof parsed.rodada3FinalSyncVersion === 'number' ? parsed.rodada3FinalSyncVersion : 0,
   };
 
-  const withRound1 = applyRodada1SeedIfMissing({
-    ...hydratedResult,
-    jogos: ordenarJogos(hydratedResult.jogos),
-  });
-  const withRound2 = applyRodada2UpdatesIfNeeded(withRound1);
-  const deduped = limparJogosDuplicadosState(withRound2);
-  if (deduped.removedCount > 0 && typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(
-        DEDUP_BACKUP_KEY,
-        JSON.stringify({ savedAt: new Date().toISOString(), state: withRound2 })
-      );
-    } catch {
-      // Ignora cota
-    }
-  }
-  const reconciled = reconciliarRodada3EFinal(deduped.nextState);
+  const isCamp12 =
+    !hydratedResult.campeonatoAtual?.id ||
+    hydratedResult.campeonatoAtual.id === 'camp-12-libertadores-2026';
+
+  const normalizedLoaded = isCamp12
+    ? hydratedResult
+    : reconciliarRodada3EFinal(
+        limparJogosDuplicadosState(
+          applyRodada2UpdatesIfNeeded(
+            applyRodada1SeedIfMissing({
+              ...hydratedResult,
+              jogos: ordenarJogos(hydratedResult.jogos),
+            })
+          )
+        ).nextState
+      ).nextState;
+
+  const withJacare = applyJacareLesaoMigrationIfNeeded(normalizedLoaded);
   return {
-    ...reconciled.nextState,
-    jogos: ordenarJogos(reconciled.nextState.jogos),
+    ...withJacare,
+    jogos: ordenarJogos(withJacare.jogos),
   };
 }
 
@@ -708,6 +736,14 @@ export default function App() {
       Number.isInteger(rodadaParam) && rodadaParam >= 1 && rodadaParam <= 50 ? rodadaParam : 1;
     return { token, nome, rodada };
   }, []);
+
+  const profileInviteId = useMemo<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const id = (params.get('convitePerfil') || '').trim();
+    return id && /^[a-zA-Z0-9_-]{3,80}$/.test(id) ? id : null;
+  }, []);
+  const handledProfileInviteRef = useRef(false);
 
   const [activeTab, setActiveTab] = useState<TabId>(() => {
     if (guestInviteContext) return 'campeonato';
@@ -858,6 +894,10 @@ export default function App() {
     })()
   );
   const seenAllCapsRoundsRef = useRef<Set<number>>(new Set());
+  const [escudosCollection, setEscudosCollection] = useState<Record<string, string>>({});
+  const escudosCollectionRef = useRef(escudosCollection);
+  escudosCollectionRef.current = escudosCollection;
+  const escudosMigratedRef = useRef(false);
   const [escudoManagerState, setEscudoManagerState] = useState<{
     open: boolean;
     initialTab?: 'atuais' | 'historicos';
@@ -961,7 +1001,11 @@ export default function App() {
   const visibleNavItems = useMemo(() => {
     if (nivelAcesso === 'visitante') {
       return NAV_ITEMS.filter(
-        (i) => i.id === 'campeonato' || i.id === 'calendario' || i.id === 'atualizacoes'
+        (i) =>
+          i.id === 'campeonato' ||
+          i.id === 'recopa' ||
+          i.id === 'calendario' ||
+          i.id === 'atualizacoes'
       );
     }
     return NAV_ITEMS;
@@ -971,12 +1015,21 @@ export default function App() {
     if (
       nivelAcesso === 'visitante' &&
       activeTab !== 'campeonato' &&
+      activeTab !== 'recopa' &&
       activeTab !== 'calendario' &&
       activeTab !== 'atualizacoes'
     ) {
       setActiveTab('campeonato');
     }
   }, [nivelAcesso, activeTab]);
+
+  useEffect(() => {
+    if (!profileInviteId || handledProfileInviteRef.current) return;
+    const found = store.associados.find((a) => a.id === profileInviteId);
+    if (!found) return;
+    handledProfileInviteRef.current = true;
+    setSelectedAssociado(found);
+  }, [profileInviteId, store.associados]);
 
   // Persiste sessão do perfil conectado
   useEffect(() => {
@@ -1139,6 +1192,7 @@ export default function App() {
               timeId: ra.timeId || local?.timeId,
               numeroCamisa: ra.numeroCamisa ?? local?.numeroCamisa,
               ehGoleiro: ra.ehGoleiro ?? local?.ehGoleiro,
+              jogaLinhaEGol: ra.jogaLinhaEGol ?? local?.jogaLinhaEGol,
               ehCapitao: ra.ehCapitao ?? local?.ehCapitao,
               telefone: ra.telefone || local?.telefone || '',
               email: ra.email || local?.email || '',
@@ -1725,6 +1779,9 @@ export default function App() {
           }),
         }));
       },
+      onEscudosCollection: (map) => {
+        setEscudosCollection(map);
+      },
       onPublicSettled: () => {
         setPublicStoreLoaded(true);
       },
@@ -1856,6 +1913,42 @@ export default function App() {
       cancelled = true;
     };
   }, [isOnline, isDiretoriaFirestoreAuthed, handleRefreshVotosSelecao]);
+
+  // Migração segura única de escudos inline antigos para a coleção /escudos/{timeId}
+  useEffect(() => {
+    if (!isOnline || !isDiretoriaFirestoreAuthed || !publicStoreLoaded) return;
+    if (escudosMigratedRef.current) return;
+    const current = storeRef.current;
+    const hasInlineLegacy =
+      current.times.some((t) => Boolean(sanitizeStoredEscudoUrl(t.escudoUrl))) ||
+      Object.values(current.escudosEquipes || {}).some(
+        (v) => !isEscudoRefString(v) && Boolean(sanitizeStoredEscudoUrl(v))
+      );
+    if (!hasInlineLegacy) {
+      escudosMigratedRef.current = true;
+      return;
+    }
+    escudosMigratedRef.current = true;
+    let cancelled = false;
+    void migrateLegacyInlineEscudosToCollection(current, escudosCollectionRef.current).then(
+      (res) => {
+        if (cancelled || res.migratedCount === 0) return;
+        if (Object.keys(res.writtenEntries).length > 0) {
+          setEscudosCollection((prev) => ({ ...prev, ...res.writtenEntries }));
+        }
+        if (res.nextTimes || res.nextEscudosEquipes) {
+          setStore((prev) => ({
+            ...prev,
+            ...(res.nextTimes ? { times: res.nextTimes } : {}),
+            ...(res.nextEscudosEquipes ? { escudosEquipes: res.nextEscudosEquipes } : {}),
+          }));
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline, isDiretoriaFirestoreAuthed, publicStoreLoaded]);
 
   // Flush automático da fila offline ao voltar a conexão
   useEffect(() => {
@@ -2140,6 +2233,90 @@ export default function App() {
     }
   }, [hasExplicitSession]);
 
+  const handleAssignApelidoAssociado = useCallback(
+    (associadoId: string, novoApelido: string) => {
+      if (!isDiretoriaAtivaRef.current) return;
+      commitStore(
+        (prev) => ({
+          ...prev,
+          associados: prev.associados.map((a) =>
+            a.id === associadoId ? { ...a, ...atribuirApelidoSemDuplicar(a, novoApelido) } : a
+          ),
+        }),
+        true
+      );
+    },
+    [commitStore]
+  );
+
+  const handleGenerateInviteLinkForAssociado = useCallback(
+    (associadoId: string): string => {
+      const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const nowIso = new Date().toISOString();
+      if (isDiretoriaAtivaRef.current) {
+        commitStore(
+          (prev) => ({
+            ...prev,
+            associados: prev.associados.map((a) =>
+              a.id === associadoId
+                ? { ...a, conviteToken: token, conviteGeradoEm: nowIso }
+                : a
+            ),
+          }),
+          true
+        );
+      }
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      return `${origin}/?convitePerfil=${encodeURIComponent(associadoId)}&token=${encodeURIComponent(token)}`;
+    },
+    [commitStore]
+  );
+
+  const handleCreateAssociadoWithInvite = useCallback(
+    async (params: {
+      nome: string;
+      ehGoleiro?: boolean;
+      apelido?: string;
+    }): Promise<{ associado: Associado; inviteUrl: string }> => {
+      const cleanNome = params.nome.trim();
+      const cleanApelido = (params.apelido || cleanNome).trim();
+      const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const nowIso = new Date().toISOString();
+      const newAssoc: Associado = {
+        id: `assoc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        nome: cleanNome,
+        apelido: cleanApelido,
+        apelidos: cleanApelido !== cleanNome ? [cleanApelido] : [],
+        apelidosHistoricos: cleanApelido !== cleanNome ? [cleanApelido] : [],
+        telefone: '',
+        email: '',
+        posicao: params.ehGoleiro ? 'Goleiro' : 'Linha',
+        perfil: 'visitante',
+        ehAssociadoOficial: false,
+        cargoDirecao: 'Visitante / Convidado',
+        ehGoleiro: Boolean(params.ehGoleiro),
+        ehCapitao: false,
+        status: 'ativo',
+        aprovado: true,
+        dataEntrada: nowIso.slice(0, 10),
+        conviteToken: token,
+        conviteGeradoEm: nowIso,
+      };
+      commitStore(
+        (prev) => ({
+          ...prev,
+          associados: [newAssoc, ...prev.associados],
+        }),
+        true
+      );
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const inviteUrl = `${origin}/?convitePerfil=${encodeURIComponent(newAssoc.id)}&token=${encodeURIComponent(token)}`;
+      await copiarTextoSeguro(inviteUrl);
+      return { associado: newAssoc, inviteUrl };
+    },
+    [commitStore]
+  );
+
   const handleRefreshPublicState = useCallback(async () => {
     setRefreshingServer(true);
     try {
@@ -2351,6 +2528,9 @@ export default function App() {
     abrirSumulaLimpa = false
   ) => {
     if (!isDiretoriaAtiva) return;
+    if (storeRef.current.campeonatoAtual?.id === 'camp-12-libertadores-2026') {
+      return;
+    }
     if (
       !novo.timeMandanteId ||
       !novo.timeVisitanteId ||
@@ -2434,14 +2614,24 @@ export default function App() {
   const handleDeleteJogo = (jogoId: string) => {
     if (!isDiretoriaAtiva) return;
     commitStore(
-      (prev) => ({
-        ...prev,
-        classificacaoImportada: null,
-        jogos: prev.jogos.filter((j) => j.id !== jogoId),
-        sumulas: prev.sumulas.filter((s) => s.jogoId !== jogoId),
-        eventos: prev.eventos.filter((e) => e.jogoId !== jogoId),
-        votosCraque: prev.votosCraque.filter((v) => v.jogoId !== jogoId),
-      }),
+      (prev) => {
+        const target = prev.jogos.find((j) => j.id === jogoId);
+        if (
+          prev.campeonatoAtual?.id === 'camp-12-libertadores-2026' &&
+          target &&
+          target.fase !== 'final'
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          classificacaoImportada: null,
+          jogos: prev.jogos.filter((j) => j.id !== jogoId),
+          sumulas: prev.sumulas.filter((s) => s.jogoId !== jogoId),
+          eventos: prev.eventos.filter((e) => e.jogoId !== jogoId),
+          votosCraque: prev.votosCraque.filter((v) => v.jogoId !== jogoId),
+        };
+      },
       false,
       true
     );
@@ -3086,7 +3276,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore(
       (prev) =>
-        reconciliarRodada3EFinal({
+        atualizarConfrontoFinalSeGruposEncerrados({
           ...prev,
           classificacaoImportada: null,
           jogos: prev.jogos.map((j) =>
@@ -3102,7 +3292,7 @@ export default function App() {
           sumulas: prev.sumulas.some((s) => s.jogoId === jogoId)
             ? prev.sumulas.map((s) => (s.jogoId === jogoId ? sumulaFinal : s))
             : [...prev.sumulas, sumulaFinal],
-        }).nextState,
+        }),
       true
     );
   };
@@ -3113,7 +3303,7 @@ export default function App() {
       loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente;
     void commitSumulaStore(
       (prev) =>
-        reconciliarRodada3EFinal({
+        atualizarConfrontoFinalSeGruposEncerrados({
           ...prev,
           classificacaoImportada: null,
           jogos: prev.jogos.map((j) =>
@@ -3142,7 +3332,7 @@ export default function App() {
                 }
               : s
           ),
-        }).nextState,
+        }),
       true
     );
   };
@@ -3642,31 +3832,61 @@ export default function App() {
           error: 'Ative o Acesso Diretoria para alterar e publicar escudos.',
         };
       }
+
+      // 1) Grava primeiro na coleção dedicada escudos/{timeId}; só atualiza clube_publico/main se tudo confirmar
+      const batchRes = await saveEscudosBatchToFirestore({
+        timesEscudos: payload.timesEscudos,
+        escudosEquipes: payload.escudosEquipes,
+        existingCollection: escudosCollectionRef.current,
+        currentTimes: storeRef.current.times,
+        currentEscudosEquipes: storeRef.current.escudosEquipes,
+      });
+
+      if (!batchRes.ok) {
+        return {
+          ok: false,
+          error: batchRes.error || 'Falha ao salvar escudo na coleção escudos.',
+        };
+      }
+
+      // Atualiza estado local da coleção de escudos imediatamente
+      if (
+        Object.keys(batchRes.writtenCollectionEntries).length > 0 ||
+        batchRes.deletedDocIds.length > 0
+      ) {
+        setEscudosCollection((prev) => {
+          const next = { ...prev, ...batchRes.writtenCollectionEntries };
+          for (const delId of batchRes.deletedDocIds) {
+            delete next[delId];
+          }
+          return next;
+        });
+      }
+
+      // 2) Grava apenas as referências leves (escudoRef) em clube_publico/main, limpando base64 inline pesado
       const res = await commitStoreConfirmed(
         (prev) => {
           const nextTimes = prev.times.map((t) => {
-            if (!Object.prototype.hasOwnProperty.call(payload.timesEscudos, t.id)) {
+            if (!Object.prototype.hasOwnProperty.call(batchRes.timeRefs, t.id)) {
               return t;
             }
-            const clean = sanitizeStoredEscudoUrl(payload.timesEscudos[t.id]);
-            if (clean === sanitizeStoredEscudoUrl(t.escudoUrl)) {
-              return t;
-            }
+            const nextRef = batchRes.timeRefs[t.id];
             const nextTeam = { ...t };
-            if (clean) {
-              nextTeam.escudoUrl = clean;
+            if (nextRef) {
+              nextTeam.escudoRef = nextRef;
             } else {
-              delete nextTeam.escudoUrl;
+              delete nextTeam.escudoRef;
             }
+            delete nextTeam.escudoUrl;
             return nextTeam;
           });
           const escudosChanged =
             JSON.stringify(prev.escudosEquipes || {}) !==
-            JSON.stringify(payload.escudosEquipes || {});
+            JSON.stringify(batchRes.histRefs || {});
           return {
             ...prev,
             times: nextTimes,
-            ...(escudosChanged ? { escudosEquipes: payload.escudosEquipes } : {}),
+            ...(escudosChanged ? { escudosEquipes: batchRes.histRefs } : {}),
           };
         },
         false,
@@ -4203,6 +4423,7 @@ export default function App() {
     }`;
     if (id === 'inicio') return <Home className={cls} />;
     if (id === 'campeonato') return <Trophy className={cls} />;
+    if (id === 'recopa') return <Award className={cls} />;
     if (id === 'calendario') return <Calendar className={cls} />;
     if (id === 'pagamentos') return <Wallet className={cls} />;
     if (id === 'atualizacoes') return <Sparkles className={cls} />;
@@ -4210,7 +4431,11 @@ export default function App() {
   };
 
   return (
-    <EscudosProvider times={store.times} escudosEquipes={store.escudosEquipes}>
+    <EscudosProvider
+      times={store.times}
+      escudosEquipes={store.escudosEquipes}
+      escudosCollection={escudosCollection}
+    >
     <div className="min-h-screen flex bg-[#F6F8F7] dark:bg-[#071716] text-slate-900 dark:text-slate-100">
       {/* Desktop Lean Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white dark:bg-[#0C2422] border-r border-slate-200 dark:border-emerald-900/60 z-30">
@@ -4220,25 +4445,25 @@ export default function App() {
             <span className="font-display text-base font-extrabold tracking-tight text-slate-900 dark:text-white block truncate">
               Baba da Chácara
             </span>
-            <span className="text-[10px] font-semibold text-[#65A30D] dark:text-[#A3E635] block">
-              {store.campeonatoAtual.rotuloEdicao} · 2026
-            </span>
           </div>
         </div>
 
         <nav aria-label="Navegação lateral" className="flex-1 px-3 py-4 space-y-2.5 overflow-y-auto">
           {nivelAcesso !== 'visitante' && (
-            <div className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 grid grid-cols-2 gap-1">
+            <div className="p-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 grid grid-cols-3 gap-1">
               {(
                 [
-                  { id: 'baba', label: 'Baba da Chácara' },
-                  { id: 'campeonatos', label: 'Campeonatos' },
+                  { id: 'baba', label: 'Baba' },
+                  { id: 'campeonatos', label: 'Camp.' },
+                  { id: 'recopa', label: 'RECOPA' },
                 ] as Array<{ id: AmbienteApp; label: string }>
               ).map((amb) => {
                 const isAmbActive =
                   amb.id === 'campeonatos'
                     ? activeTab === 'campeonato'
-                    : activeTab !== 'campeonato';
+                    : amb.id === 'recopa'
+                    ? activeTab === 'recopa'
+                    : activeTab !== 'campeonato' && activeTab !== 'recopa';
                 return (
                   <button
                     key={amb.id}
@@ -4246,13 +4471,17 @@ export default function App() {
                     onClick={() => {
                       if (amb.id === 'campeonatos') {
                         setActiveTab('campeonato');
-                      } else if (activeTab === 'campeonato') {
+                      } else if (amb.id === 'recopa') {
+                        setActiveTab('recopa');
+                      } else if (activeTab === 'campeonato' || activeTab === 'recopa') {
                         setActiveTab('inicio');
                       }
                     }}
-                    className={`min-h-[34px] px-2 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                    className={`min-h-[34px] px-1.5 py-1 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
                       isAmbActive
-                        ? 'bg-[#A3E635] text-[#071716]'
+                        ? amb.id === 'recopa'
+                          ? 'bg-[#D4AF37] text-[#071716]'
+                          : 'bg-[#A3E635] text-[#071716]'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
@@ -4265,7 +4494,7 @@ export default function App() {
 
           <div className="space-y-1">
             {(nivelAcesso !== 'visitante'
-              ? visibleNavItems.filter((item) => item.id !== 'campeonato')
+              ? visibleNavItems.filter((item) => item.id !== 'campeonato' && item.id !== 'recopa')
               : visibleNavItems
             ).map((item) => {
               const active = activeTab === item.id;
@@ -4936,15 +5165,31 @@ export default function App() {
                     if (!isDiretoriaAtiva) return;
                     commitStore(
                       (prev) => {
+                        const target = prev.jogos.find((j) => j.id === jogoId);
+                        const isLockedCamp12Classif =
+                          prev.campeonatoAtual?.id === 'camp-12-libertadores-2026' &&
+                          target &&
+                          target.fase !== 'final';
+                        const safePatch: Partial<Jogo> = isLockedCamp12Classif
+                          ? {
+                              ...(patch.dataIso !== undefined ? { dataIso: patch.dataIso } : {}),
+                              ...(patch.rotuloData !== undefined
+                                ? { rotuloData: patch.rotuloData }
+                                : {}),
+                              ...(patch.horario !== undefined ? { horario: patch.horario } : {}),
+                              ...(patch.local !== undefined ? { local: patch.local } : {}),
+                            }
+                          : patch;
+
                         const nextJogos = prev.jogos.map((j) =>
-                          j.id === jogoId ? { ...j, ...patch } : j
+                          j.id === jogoId ? { ...j, ...safePatch } : j
                         );
                         const updated = nextJogos.find((j) => j.id === jogoId);
                         const shouldCloseSumula =
                           updated?.status === 'finalizado' &&
                           updated.placarMandante !== null &&
                           updated.placarVisitante !== null;
-                        return reconciliarRodada3EFinal({
+                        return atualizarConfrontoFinalSeGruposEncerrados({
                           ...prev,
                           classificacaoImportada: null,
                           jogos: nextJogos,
@@ -4961,7 +5206,7 @@ export default function App() {
                                   : s
                               )
                             : prev.sumulas,
-                        }).nextState;
+                        });
                       },
                       false,
                       true
@@ -4994,7 +5239,7 @@ export default function App() {
                           )
                           .map((j) => j.id)
                       );
-                      return reconciliarRodada3EFinal({
+                      return atualizarConfrontoFinalSeGruposEncerrados({
                         ...prev,
                         classificacaoImportada:
                           updates.length > 0 ? null : prev.classificacaoImportada,
@@ -5016,11 +5261,14 @@ export default function App() {
                         campeonatoAtual: campPatch
                           ? { ...prev.campeonatoAtual, ...campPatch }
                           : prev.campeonatoAtual,
-                      }).nextState;
+                      });
                     });
                   }}
                   onRegenerarTabela={() => {
                     if (!isDiretoriaAtiva) return;
+                    if (storeRef.current.campeonatoAtual?.id === 'camp-12-libertadores-2026') {
+                      return;
+                    }
                     commitStore(
                       (prev) => ({
                         ...prev,
@@ -5201,6 +5449,43 @@ export default function App() {
                   }
                   disciplinaProcessos={store.disciplinaProcessos || []}
                   onUpdateProcesso={handleUpdateProcessoDisciplinar}
+                  onAssignApelidoAssociado={handleAssignApelidoAssociado}
+                  onCreateAssociadoWithInvite={
+                    isDiretoriaAtiva ? handleCreateAssociadoWithInvite : undefined
+                  }
+                  onOpenRecopaAmbiente={() => setActiveTab('recopa')}
+                />
+              )}
+
+              {activeTab === 'recopa' && (
+                <RecopaAmbienteTab
+                  nivelAcesso={nivelAcesso}
+                  recopas={store.recopas}
+                  campeoes={store.campeoesHistoricos}
+                  associados={store.associados}
+                  onAddRecopa={(nova: Omit<RecopaEdicao, 'id'>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      recopas: [{ ...nova, id: `recopa-${Date.now()}` }, ...prev.recopas],
+                    }));
+                  }}
+                  onUpdateRecopa={(id: string, patch: Partial<RecopaEdicao>) => {
+                    if (!isDiretoriaAtiva) return;
+                    commitStore((prev) => ({
+                      ...prev,
+                      recopas: prev.recopas.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+                    }));
+                  }}
+                  onAssignApelidoAssociado={handleAssignApelidoAssociado}
+                  onCreateAssociadoWithInvite={
+                    isDiretoriaAtiva ? handleCreateAssociadoWithInvite : undefined
+                  }
+                  onSelectAssociado={setSelectedAssociado}
+                  onOpenMaioresCampeoes={() => {
+                    setCampSubTab('historico');
+                    setActiveTab('campeonato');
+                  }}
                 />
               )}
 
@@ -5372,7 +5657,7 @@ export default function App() {
                               },
                             ] as const)
                           : []),
-                        { id: 'campeoes', label: 'Campeões & RECOPA', icon: Trophy },
+                        { id: 'campeoes', label: 'Campeões', icon: Trophy },
                         { id: 'capas', label: 'Capas do ano', icon: Flame },
                         { id: 'disciplina', label: 'Disciplina Anual', icon: Scale },
                         { id: 'historia', label: 'História & Config', icon: Award },
@@ -5498,20 +5783,10 @@ export default function App() {
                           capasPlanilhaRegistros: next,
                         }));
                       }}
-                      onAssignApelidoAssociado={(associadoId: string, novoApelido: string) => {
-                        if (!isDiretoriaAtiva) return;
-                        commitStore(
-                          (prev) => ({
-                            ...prev,
-                            associados: prev.associados.map((a) =>
-                              a.id === associadoId
-                                ? { ...a, ...atribuirApelidoSemDuplicar(a, novoApelido) }
-                                : a
-                            ),
-                          }),
-                          true
-                        );
-                      }}
+                      onAssignApelidoAssociado={handleAssignApelidoAssociado}
+                      onCreateAssociadoWithInvite={
+                        isDiretoriaAtiva ? handleCreateAssociadoWithInvite : undefined
+                      }
                     />
                   )}
 
@@ -5617,6 +5892,11 @@ export default function App() {
                               })
                           : undefined
                       }
+                      onAssignApelidoAssociado={handleAssignApelidoAssociado}
+                      onCreateAssociadoWithInvite={
+                        isDiretoriaAtiva ? handleCreateAssociadoWithInvite : undefined
+                      }
+                      onOpenRecopaAmbiente={() => setActiveTab('recopa')}
                     />
                   )}
 
@@ -5692,7 +5972,9 @@ export default function App() {
       >
         <div
           className={`grid h-[62px] ${
-            visibleNavItems.length === 6
+            visibleNavItems.length >= 7
+              ? 'grid-cols-7'
+              : visibleNavItems.length === 6
               ? 'grid-cols-6'
               : visibleNavItems.length === 5
               ? 'grid-cols-5'
@@ -5710,11 +5992,13 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className="flex flex-col items-center justify-center min-h-[44px] px-1 cursor-pointer"
+                className="flex flex-col items-center justify-center min-h-[44px] px-0.5 cursor-pointer"
               >
                 {renderNavIcon(item.id, active)}
                 <span
-                  className={`text-[10px] tracking-tight mt-1 ${
+                  className={`${
+                    visibleNavItems.length >= 7 ? 'text-[9px]' : 'text-[10px]'
+                  } tracking-tight mt-1 truncate max-w-full ${
                     active
                       ? 'font-bold text-[#65A30D] dark:text-[#A3E635]'
                       : 'font-medium text-slate-500 dark:text-slate-400'
@@ -5735,6 +6019,7 @@ export default function App() {
           open={Boolean(activeSumulaJogo)}
           onClose={closeSumula}
           nivelAcesso={nivelAcesso}
+          isYuri={isYuri}
           loggedAssociado={loggedAssociado}
           operadorNome={
             loggedAssociado?.apelido || loggedAssociado?.nome || store.configuracoes.presidente
@@ -5857,6 +6142,7 @@ export default function App() {
         notasResumo={nivelAcesso !== 'visitante' ? notasResumoAno : null}
         notasResumoAno={currentNotesYear}
         onResetOrSetUserPassword={handleResetOrSetUserPassword}
+        onGenerateInviteLink={handleGenerateInviteLinkForAssociado}
         onUpdateAssociado={(id, patch) => {
           if (!isDiretoriaAtiva && (!loggedAssociado || loggedAssociado.id !== id)) return;
           if (id.startsWith('assoc-pend-') && patch.aprovado) {
@@ -6046,6 +6332,7 @@ export default function App() {
         onClose={() => setEscudoManagerState({ open: false })}
         times={store.times}
         escudosEquipes={store.escudosEquipes || {}}
+        escudosCollection={escudosCollection}
         campeoesHistoricos={store.campeoesHistoricos}
         recopas={store.recopas}
         initialTab={escudoManagerState.initialTab || 'atuais'}

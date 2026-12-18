@@ -13,6 +13,31 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_GEMINI_MODEL_FALLBACK = 'gemini-3.5-flash-lite';
+
+function resolveGeminiModels(preferFallback = false): string[] {
+  const primary = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL;
+  const fallback =
+    (process.env.GEMINI_MODEL_FALLBACK || DEFAULT_GEMINI_MODEL_FALLBACK).trim() ||
+    DEFAULT_GEMINI_MODEL_FALLBACK;
+  if (preferFallback) {
+    return fallback === primary ? [fallback] : [fallback, primary];
+  }
+  return fallback === primary ? [primary] : [primary, fallback];
+}
+
+function mapThinkingLevelForModel(
+  model: string,
+  desired: 'minimal' | 'low' | 'medium' | 'high'
+): 'minimal' | 'low' | 'medium' | 'high' {
+  // gemini-3.8-flash suporta low/medium/high (não minimal); gemini-3.5-flash-lite aceita minimal
+  if (desired === 'minimal' && model.startsWith('gemini-3.8-flash')) {
+    return 'low';
+  }
+  return desired;
+}
+
 // Cliente Gemini exclusivamente no servidor
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -25,6 +50,60 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+async function generateContentWithFallback(
+  ai: GoogleGenAI,
+  params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
+  options?: { preferFallback?: boolean }
+) {
+  const models = resolveGeminiModels(Boolean(options?.preferFallback));
+  let lastError: unknown;
+  for (const model of models) {
+    try {
+      const response = await ai.models.generateContent({
+        ...params,
+        model,
+      });
+      return { response, modelUsed: model };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Falha ao chamar o modelo Gemini.');
+}
+
+type InteractionNonStream = Exclude<
+  Awaited<ReturnType<GoogleGenAI['interactions']['create']>>,
+  AsyncIterable<unknown>
+>;
+
+async function createInteractionWithFallback(
+  ai: GoogleGenAI,
+  params: Omit<Parameters<GoogleGenAI['interactions']['create']>[0], 'model' | 'generation_config'>,
+  options?: { preferFallback?: boolean; thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high' }
+): Promise<{ interaction: InteractionNonStream; modelUsed: string }> {
+  const models = resolveGeminiModels(Boolean(options?.preferFallback));
+  let lastError: unknown;
+  for (const model of models) {
+    try {
+      const generationConfig = options?.thinkingLevel
+        ? { thinking_level: mapThinkingLevelForModel(model, options.thinkingLevel) }
+        : undefined;
+      const interaction = (await ai.interactions.create({
+        ...params,
+        model,
+        stream: false,
+        ...(generationConfig ? { generation_config: generationConfig } : {}),
+      } as Parameters<GoogleGenAI['interactions']['create']>[0])) as InteractionNonStream;
+      return { interaction, modelUsed: model };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Falha ao chamar o modelo Gemini Interactions.');
 }
 
 // Proteção SSRF: permite apenas links públicos do domínio copafacil.com
@@ -203,8 +282,7 @@ async function extractWithGemini(params: {
 
   parts.push({ text: promptText });
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const { response } = await generateContentWithFallback(ai, {
     contents: { parts },
     config: {
       systemInstruction: EXTRACTION_SYSTEM_INSTRUCTION,
@@ -231,26 +309,345 @@ async function extractWithGemini(params: {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '120mb' }));
 
-  app.use(
-    (
-      err: { type?: string; status?: number } | null,
-      _req: express.Request,
-      res: express.Response,
-      next: express.NextFunction
-    ) => {
-      if (err && (err.type === 'entity.too.large' || err.status === 413)) {
-        res.status(413).json({
-          ok: false,
-          message:
-            'Os arquivos anexados ultrapassaram o limite de envio (máximo 8 arquivos de até 10 MB cada). Remova algum arquivo ou envie prints menores.',
+  // Rota de leitura de imagens para Capas/Artilharia aceita corpo de até 25 MB e até 4 imagens
+  app.post(
+    '/api/capas/extract-image',
+    express.json({ limit: '25mb' }),
+    async (req, res) => {
+      try {
+        const rawImagesInput = Array.isArray(req.body?.images)
+          ? req.body.images
+          : typeof req.body?.imageBase64 === 'string' && req.body.imageBase64.trim()
+          ? [{ imageBase64: req.body.imageBase64, mimeType: req.body.mimeType }]
+          : [];
+
+        if (rawImagesInput.length === 0) {
+          res.status(400).json({
+            ok: false,
+            message: 'Envie ou cole pelo menos uma imagem válida (PNG, JPG ou WebP).',
+          });
+          return;
+        }
+
+        if (rawImagesInput.length > 4) {
+          res.status(400).json({
+            ok: false,
+            message: 'Envie no máximo 4 imagens por vez para leitura.',
+          });
+          return;
+        }
+
+        const modoRaw =
+          typeof req.body?.modo === 'string' ? req.body.modo.trim().toLowerCase() : 'ambos';
+        const anoSugerido =
+          typeof req.body?.anoSugerido === 'number' && Number.isInteger(req.body.anoSugerido)
+            ? req.body.anoSugerido
+            : new Date().getFullYear();
+
+        const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+        const parsedImages: Array<{ mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; data: string }> = [];
+        let totalApproxBytes = 0;
+
+        for (const item of rawImagesInput) {
+          const obj = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+          const rawImgStr =
+            typeof obj.imageBase64 === 'string'
+              ? obj.imageBase64.trim()
+              : typeof obj.dataUrl === 'string'
+              ? obj.dataUrl.trim()
+              : '';
+          const rawMime =
+            typeof obj.mimeType === 'string' ? obj.mimeType.trim().toLowerCase() : 'image/jpeg';
+          const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+          const cleanBase64 = rawImgStr.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+
+          if (!cleanBase64 || !allowedMimes.has(normalizedMime)) {
+            res.status(400).json({
+              ok: false,
+              message: 'Formato de imagem inválido. Envie apenas PNG, JPG ou WebP.',
+            });
+            return;
+          }
+
+          totalApproxBytes += Math.floor((cleanBase64.length * 3) / 4);
+          parsedImages.push({
+            mimeType: normalizedMime as 'image/png' | 'image/jpeg' | 'image/webp',
+            data: cleanBase64,
+          });
+        }
+
+        if (totalApproxBytes > 25 * 1024 * 1024) {
+          res.status(413).json({
+            ok: false,
+            message: 'As imagens enviadas ultrapassaram o limite de 25 MB do servidor. Reduza ou envie menos fotos.',
+          });
+          return;
+        }
+
+        const ai = getGeminiClient();
+        if (!ai) {
+          res.status(401).json({
+            ok: false,
+            message:
+              'Chave de IA (GEMINI_API_KEY) ausente no servidor. Use o botão "Colar texto da tabela" ou edite as linhas manualmente.',
+          });
+          return;
+        }
+
+        const focoTexto =
+          modoRaw === 'capas'
+            ? 'Foco principal: Ranking / Capa do Ano (pontos ou capas por jogador e por goleiro).'
+            : modoRaw === 'artilharia'
+            ? 'Foco principal: Artilheiros do Ano (gols e jogos por jogador e quadro separado de goleiros).'
+            : 'Extraia todos os dados disponíveis de Capa do Ano (capas/pontos) e Artilheiros do Ano (gols), mantendo Goleiros separados.';
+
+        const systemInstruction = `Você é um extrator de tabelas e planilhas esportivas do clube amador Baba da Chácara.
+Analise a(s) imagem(ns) fornecida(s) (print de planilha, arte, tabela do WhatsApp ou placar de Capas do Ano / Artilheiros do Ano) e retorne APENAS JSON válido seguindo o schema solicitado.
+
+REGRAS OBRIGATÓRIAS:
+1. NUNCA invente nomes ou números que não estejam legíveis na imagem. Se algum número estiver vazio ou "-", retorne 0.
+2. Separe explicitamente:
+   - "jogadoresLinha": atletas de linha.
+   - "goleiros": goleiros (sempre que houver coluna/seção/rótulo "Goleiro", "Goleiros", "GOL", "(G)", quadro separado de goleiros ou estatísticas de gols sofridos).
+3. Para cada linha extraída, preserve o nome/apelido exatamente como aparece na imagem em "nome" (sem inventar sobrenome).
+4. Extraia "capas" (pontos de Capa do Ano / estrelas / pontuação), "gols", "jogos" (partidas) e, para goleiros, "golsSofridos" se constar na tabela.
+5. Se detectar o ano da temporada (ex.: 2025, 2026) ou título da edição/capa na imagem, preencha "ano" e "edicaoTitulo". Caso não apareça ano, use ${anoSugerido}.`;
+
+        const useFallbackModel = Boolean(req.body?.useFallbackModel);
+
+        const interactionPromise = createInteractionWithFallback(
+          ai,
+          {
+            system_instruction: systemInstruction,
+            input: [
+              ...parsedImages.map((img) => ({
+                type: 'image' as const,
+                mime_type: img.mimeType,
+                data: img.data,
+              })),
+              {
+                type: 'text',
+                text: `${focoTexto}\nConsolide os dados de todas as ${parsedImages.length} imagem(ns) enviada(s) em JSON para revisão manual antes de salvar.`,
+              },
+            ],
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  ano: { type: 'integer' },
+                  edicaoTitulo: { type: 'string' },
+                  competenciaLabel: { type: 'string' },
+                  jogadoresLinha: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        nome: { type: 'string' },
+                        capas: { type: 'number' },
+                        gols: { type: 'integer' },
+                        jogos: { type: 'integer' },
+                        observacao: { type: 'string' },
+                      },
+                      required: ['nome', 'capas', 'gols', 'jogos'],
+                    },
+                  },
+                  goleiros: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        nome: { type: 'string' },
+                        capas: { type: 'number' },
+                        gols: { type: 'integer' },
+                        jogos: { type: 'integer' },
+                        golsSofridos: { type: 'integer' },
+                        observacao: { type: 'string' },
+                      },
+                      required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
+                    },
+                  },
+                  observacoes: { type: 'string' },
+                },
+                required: [
+                  'ano',
+                  'edicaoTitulo',
+                  'competenciaLabel',
+                  'jogadoresLinha',
+                  'goleiros',
+                  'observacoes',
+                ],
+              },
+            },
+          },
+          {
+            preferFallback: useFallbackModel,
+            thinkingLevel: 'minimal',
+          }
+        );
+
+        let timeoutHandle: NodeJS.Timeout | null = null;
+        const { interaction, modelUsed } = await Promise.race([
+          interactionPromise,
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(() => {
+              const timeoutErr = new Error('DEADLINE_EXCEEDED: Tempo esgotado ao aguardar a IA (504).');
+              (timeoutErr as Error & { status?: number }).status = 504;
+              reject(timeoutErr);
+            }, 55_000);
+          }),
+        ]).finally(() => {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
         });
-        return;
+
+        let rawText =
+          typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
+        if (!rawText && Array.isArray(interaction.steps)) {
+          for (const step of interaction.steps) {
+            if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+              for (const part of step.content) {
+                if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+                  rawText = part.text.trim();
+                  break;
+                }
+              }
+            }
+            if (rawText) break;
+          }
+        }
+
+        if (!rawText) {
+          res.status(422).json({
+            ok: false,
+            message:
+              'Nada reconhecido na imagem enviada. Tente recortar só a tabela ou use "Colar texto da tabela".',
+          });
+          return;
+        }
+
+        const parsed = JSON.parse(rawText) as Record<string, unknown>;
+        const sanitizeLinha = (Array.isArray(parsed.jogadoresLinha) ? parsed.jogadoresLinha : [])
+          .map((row) => {
+            const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
+            const nome = typeof r.nome === 'string' ? r.nome.trim() : '';
+            if (!nome) return null;
+            return {
+              nome,
+              capas: Math.max(0, Number(r.capas) || 0),
+              gols: Math.max(0, Math.trunc(Number(r.gols) || 0)),
+              jogos: Math.max(0, Math.trunc(Number(r.jogos) || 0)),
+              observacao: typeof r.observacao === 'string' ? r.observacao.trim() : '',
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+        const sanitizeGoleiros = (Array.isArray(parsed.goleiros) ? parsed.goleiros : [])
+          .map((row) => {
+            const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
+            const nome = typeof r.nome === 'string' ? r.nome.trim() : '';
+            if (!nome) return null;
+            return {
+              nome,
+              capas: Math.max(0, Number(r.capas) || 0),
+              gols: Math.max(0, Math.trunc(Number(r.gols) || 0)),
+              jogos: Math.max(0, Math.trunc(Number(r.jogos) || 0)),
+              golsSofridos: Math.max(0, Math.trunc(Number(r.golsSofridos) || 0)),
+              observacao: typeof r.observacao === 'string' ? r.observacao.trim() : '',
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+        if (sanitizeLinha.length === 0 && sanitizeGoleiros.length === 0) {
+          res.status(422).json({
+            ok: false,
+            message:
+              'Nada reconhecido nas imagens (nenhum atleta ou número encontrado). Use "Colar texto da tabela" ou edite manualmente.',
+          });
+          return;
+        }
+
+        const parsedAno = Number(parsed.ano);
+        res.json({
+          ok: true,
+          modelUsed,
+          extracted: {
+            ano:
+              Number.isInteger(parsedAno) && parsedAno >= 2015 && parsedAno <= 2035
+                ? parsedAno
+                : anoSugerido,
+            edicaoTitulo:
+              typeof parsed.edicaoTitulo === 'string' && parsed.edicaoTitulo.trim()
+                ? parsed.edicaoTitulo.trim()
+                : `Planilha ${anoSugerido}`,
+            competenciaLabel:
+              typeof parsed.competenciaLabel === 'string' ? parsed.competenciaLabel.trim() : '',
+            jogadoresLinha: sanitizeLinha,
+            goleiros: sanitizeGoleiros,
+            observacoes: typeof parsed.observacoes === 'string' ? parsed.observacoes.trim() : '',
+          },
+        });
+      } catch (err) {
+        const rawErrObj =
+          typeof err === 'object' && err !== null ? (err as { status?: number; code?: string | number; message?: string }) : {};
+        const rawStatus = Number(rawErrObj.status || rawErrObj.code || 0);
+        const msg = err instanceof Error ? err.message : String(err || 'Erro ao analisar a imagem.');
+        const lower = msg.toLowerCase();
+
+        if (
+          rawStatus === 401 ||
+          rawStatus === 403 ||
+          lower.includes('api_key_invalid') ||
+          lower.includes('api key') ||
+          lower.includes('unauthenticated') ||
+          lower.includes('permission_denied') ||
+          lower.includes('gemini_api_key')
+        ) {
+          res.status(401).json({
+            ok: false,
+            message:
+              'Chave de IA ausente ou inválida no servidor. Verifique a configuração da GEMINI_API_KEY ou use "Colar texto da tabela".',
+          });
+          return;
+        }
+
+        if (rawStatus === 429 || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit') || lower.includes('429')) {
+          res.status(429).json({
+            ok: false,
+            message:
+              'Cota da IA excedida no momento (429). Aguarde um pouco ou use o botão "Colar texto da tabela".',
+          });
+          return;
+        }
+
+        if (rawStatus === 504 || lower.includes('deadline_exceeded') || lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborterror')) {
+          res.status(504).json({
+            ok: false,
+            message:
+              'Tempo esgotado no servidor ao ler a imagem (504). Envie menos fotos por vez, recorte a tabela ou use "Colar texto da tabela".',
+          });
+          return;
+        }
+
+        if (rawStatus === 413 || lower.includes('entity.too.large') || lower.includes('too large')) {
+          res.status(413).json({
+            ok: false,
+            message: 'Imagem grande demais para o servidor (limite de 25 MB). Reduza ou envie menos fotos.',
+          });
+          return;
+        }
+
+        res.status(500).json({
+          ok: false,
+          message: `Erro interno ao ler a imagem: ${msg}. Use "Colar texto da tabela" ou preencha manualmente.`,
+        });
       }
-      next(err);
     }
   );
+
+  app.use(express.json({ limit: '120mb' }));
 
   // ROTA MÉTODO A: Buscar link público do Copa Fácil no servidor
   app.post('/api/copafacil/fetch-url', async (req, res) => {
@@ -500,8 +897,7 @@ async function startServer() {
     }
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await generateContentWithFallback(ai, {
         contents: {
           parts: [
             { inlineData: { mimeType: 'application/pdf', data: dataBase64 } },
@@ -529,216 +925,7 @@ async function startServer() {
     }
   });
 
-  // Extração estruturada por imagem (Upload / Ctrl+V) para Capas do Ano & Artilheiros do Ano
-  app.post('/api/capas/extract-image', async (req, res) => {
-    const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
-    const rawMime =
-      typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'image/jpeg';
-    const modoRaw =
-      typeof req.body?.modo === 'string' ? req.body.modo.trim().toLowerCase() : 'ambos';
-    const anoSugerido =
-      typeof req.body?.anoSugerido === 'number' && Number.isInteger(req.body.anoSugerido)
-        ? req.body.anoSugerido
-        : new Date().getFullYear();
-
-    const cleanBase64 = rawBase64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
-    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
-    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-
-    if (!cleanBase64 || !allowedMimes.has(mimeType)) {
-      res.status(400).json({
-        ok: false,
-        message: 'Envie ou cole uma imagem válida (PNG, JPG ou WebP).',
-      });
-      return;
-    }
-
-    if (cleanBase64.length > 16 * 1024 * 1024) {
-      res.status(413).json({
-        ok: false,
-        message: 'Imagem muito grande. Recorte ou envie uma imagem menor.',
-      });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(400).json({
-        ok: false,
-        message:
-          'Chave GEMINI_API_KEY não configurada no servidor. Você ainda pode preencher ou editar os dados manualmente na planilha abaixo.',
-      });
-      return;
-    }
-
-    const focoTexto =
-      modoRaw === 'capas'
-        ? 'Foco principal: Ranking / Capa do Ano (pontos ou capas por jogador e por goleiro).'
-        : modoRaw === 'artilharia'
-        ? 'Foco principal: Artilheiros do Ano (gols e jogos por jogador e quadro separado de goleiros).'
-        : 'Extraia todos os dados disponíveis de Capa do Ano (capas/pontos) e Artilheiros do Ano (gols), mantendo Goleiros separados.';
-
-    const systemInstruction = `Você é um extrator de tabelas e planilhas esportivas do clube amador Baba da Chácara.
-Analise a imagem fornecida (print de planilha, arte, tabela do WhatsApp ou placar de Capas do Ano / Artilheiros do Ano) e retorne APENAS JSON válido seguindo o schema solicitado.
-
-REGRAS OBRIGATÓRIAS:
-1. NUNCA invente nomes ou números que não estejam legíveis na imagem. Se algum número estiver vazio ou "-", retorne 0.
-2. Separe explicitamente:
-   - "jogadoresLinha": atletas de linha.
-   - "goleiros": goleiros (sempre que houver coluna/seção/rótulo "Goleiro", "Goleiros", "GOL", "(G)", quadro separado de goleiros ou estatísticas de gols sofridos).
-3. Para cada linha extraída, preserve o nome/apelido exatamente como aparece na imagem em "nome" (sem inventar sobrenome).
-4. Extraia "capas" (pontos de Capa do Ano / estrelas / pontuação), "gols", "jogos" (partidas) e, para goleiros, "golsSofridos" se constar na tabela.
-5. Se detectar o ano da temporada (ex.: 2025, 2026) ou título da edição/capa na imagem, preencha "ano" e "edicaoTitulo". Caso não apareça ano, use ${anoSugerido}.`;
-
-    try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction: systemInstruction,
-        input: [
-          {
-            type: 'image',
-            mime_type: mimeType as 'image/png' | 'image/jpeg' | 'image/webp',
-            data: cleanBase64,
-          },
-          {
-            type: 'text',
-            text: `${focoTexto}\nExtraia os dados organizados em JSON para revisão manual antes de salvar.`,
-          },
-        ],
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              ano: { type: 'integer' },
-              edicaoTitulo: { type: 'string' },
-              competenciaLabel: { type: 'string' },
-              jogadoresLinha: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    nome: { type: 'string' },
-                    capas: { type: 'number' },
-                    gols: { type: 'integer' },
-                    jogos: { type: 'integer' },
-                    observacao: { type: 'string' },
-                  },
-                  required: ['nome', 'capas', 'gols', 'jogos'],
-                },
-              },
-              goleiros: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    nome: { type: 'string' },
-                    capas: { type: 'number' },
-                    gols: { type: 'integer' },
-                    jogos: { type: 'integer' },
-                    golsSofridos: { type: 'integer' },
-                    observacao: { type: 'string' },
-                  },
-                  required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
-                },
-              },
-              observacoes: { type: 'string' },
-            },
-            required: [
-              'ano',
-              'edicaoTitulo',
-              'competenciaLabel',
-              'jogadoresLinha',
-              'goleiros',
-              'observacoes',
-            ],
-          },
-        },
-      });
-
-      let rawText =
-        typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-      if (!rawText && Array.isArray(interaction.steps)) {
-        for (const step of interaction.steps) {
-          if (step && step.type === 'model_output' && Array.isArray(step.content)) {
-            for (const part of step.content) {
-              if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
-                rawText = part.text.trim();
-                break;
-              }
-            }
-          }
-          if (rawText) break;
-        }
-      }
-
-      if (!rawText) {
-        res.status(502).json({
-          ok: false,
-          message:
-            'A leitura da imagem não retornou dados estruturados. Tente uma imagem mais nítida ou edite manualmente.',
-        });
-        return;
-      }
-
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
-      const sanitizeLinha = (Array.isArray(parsed.jogadoresLinha) ? parsed.jogadoresLinha : [])
-        .map((row) => {
-          const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
-          const nome = typeof r.nome === 'string' ? r.nome.trim() : '';
-          if (!nome) return null;
-          return {
-            nome,
-            capas: Math.max(0, Number(r.capas) || 0),
-            gols: Math.max(0, Math.trunc(Number(r.gols) || 0)),
-            jogos: Math.max(0, Math.trunc(Number(r.jogos) || 0)),
-            observacao: typeof r.observacao === 'string' ? r.observacao.trim() : '',
-          };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x));
-
-      const sanitizeGoleiros = (Array.isArray(parsed.goleiros) ? parsed.goleiros : [])
-        .map((row) => {
-          const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
-          const nome = typeof r.nome === 'string' ? r.nome.trim() : '';
-          if (!nome) return null;
-          return {
-            nome,
-            capas: Math.max(0, Number(r.capas) || 0),
-            gols: Math.max(0, Math.trunc(Number(r.gols) || 0)),
-            jogos: Math.max(0, Math.trunc(Number(r.jogos) || 0)),
-            golsSofridos: Math.max(0, Math.trunc(Number(r.golsSofridos) || 0)),
-            observacao: typeof r.observacao === 'string' ? r.observacao.trim() : '',
-          };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x));
-
-      const parsedAno = Number(parsed.ano);
-      res.json({
-        ok: true,
-        extracted: {
-          ano: Number.isInteger(parsedAno) && parsedAno >= 2015 && parsedAno <= 2035 ? parsedAno : anoSugerido,
-          edicaoTitulo:
-            typeof parsed.edicaoTitulo === 'string' && parsed.edicaoTitulo.trim()
-              ? parsed.edicaoTitulo.trim()
-              : `Planilha ${anoSugerido}`,
-          competenciaLabel:
-            typeof parsed.competenciaLabel === 'string' ? parsed.competenciaLabel.trim() : '',
-          jogadoresLinha: sanitizeLinha,
-          goleiros: sanitizeGoleiros,
-          observacoes: typeof parsed.observacoes === 'string' ? parsed.observacoes.trim() : '',
-        },
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro ao analisar a imagem.';
-      res.status(500).json({
-        ok: false,
-        message: `Falha ao ler a imagem: ${msg}. Você pode editar os itens manualmente abaixo.`,
-      });
-    }
-  });
+  // (/api/capas/extract-image definido acima com parser dedicado de 25 MB)
 
   // Consulta automática ao Regulamento Anual da Comissão Disciplinar via Gemini Interactions API
   app.post('/api/disciplina/analisar-regulamento', async (req, res) => {
@@ -846,8 +1033,7 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
 - Parecer da Comissão: ${decisaoComissao || 'não informado'}`;
 
     try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
+      const { interaction } = await createInteractionWithFallback(ai, {
         system_instruction: systemInstruction,
         input: promptInput,
         store: false,
@@ -1093,6 +1279,59 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
     savePendentesRelay(pendentesAssociadosRelay);
     res.json({ ok: true });
   });
+
+  // Garante que qualquer rota /api/* inexistente retorne JSON (nunca HTML do SPA)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({
+      ok: false,
+      message: 'Rota de API não encontrada neste servidor.',
+    });
+  });
+
+  // Tratador global de erros do Express: garante resposta JSON { ok: false, message } para body > limite, JSON inválido ou exceções
+  app.use(
+    (
+      err: { type?: string; status?: number; statusCode?: number; message?: string } | null,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (err && (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413)) {
+        res.status(413).json({
+          ok: false,
+          message: req.path.startsWith('/api/capas')
+            ? 'Foto ou lote grande demais para o servidor (limite de 25 MB). Reduza o tamanho ou envie menos imagens.'
+            : 'Os arquivos anexados ultrapassaram o limite de envio. Remova algum arquivo ou envie prints menores.',
+        });
+        return;
+      }
+      if (err && (err.type === 'entity.parse.failed' || (err.status === 400 && err instanceof SyntaxError))) {
+        res.status(400).json({
+          ok: false,
+          message: 'Dados enviados em formato inválido (JSON corrompido). Tente novamente.',
+        });
+        return;
+      }
+      if (err) {
+        const statusCode =
+          typeof err.status === 'number' && err.status >= 400 && err.status < 600
+            ? err.status
+            : typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+            ? err.statusCode
+            : 500;
+        res.status(statusCode).json({
+          ok: false,
+          message: err.message || 'Erro interno ao processar a requisição no servidor.',
+        });
+        return;
+      }
+      next();
+    }
+  );
 
   const httpServer = http.createServer(app);
 

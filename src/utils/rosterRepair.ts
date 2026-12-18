@@ -31,11 +31,12 @@ export const APP_BUILD_TIME_ISO: string =
 export function formatAppBuildVersion(iso: string = APP_BUILD_TIME_ISO): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  const yyyy = String(d.getFullYear());
   const dd = String(d.getDate()).padStart(2, '0');
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
   const min = String(d.getMinutes()).padStart(2, '0');
-  return `${dd}/${mm} ${hh}:${min}`;
+  return `v${yyyy}.${mm}.${dd} · ${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
 
 export const APP_BUILD_VERSION_LABEL = formatAppBuildVersion(APP_BUILD_TIME_ISO);
@@ -219,6 +220,7 @@ export function diagnosticarElencos(
   const afterByTeam = new Map(countByTeam);
 
   for (const a of associados) {
+    if (a.substituidoPorLesao) continue;
     const hasValidTime = Boolean(a.timeId && validTeamIds.has(a.timeId));
     if (hasValidTime) continue;
 
@@ -403,6 +405,9 @@ export function repararElencosState(state: ClubStoreState): RosterRepairResult {
 
   // Preserve ALL personal fields (telefone, email, senhaHash, fotoDataUrl, observacoes, statusClinico, etc.)
   const nextAssociados = state.associados.map((assoc) => {
+    if (assoc.substituidoPorLesao) {
+      return assoc;
+    }
     const hasValidTime = Boolean(assoc.timeId && validTeamIds.has(assoc.timeId));
     if (hasValidTime) {
       // Fill only missing numeroCamisa / ehGoleiro / ehCapitao if absent
@@ -518,7 +523,7 @@ export function repararElencosState(state: ClubStoreState): RosterRepairResult {
   );
   const nextElencoJogadores = [...(state.elencoJogadores || [])];
   nextAssociados.forEach((a) => {
-    if (!a.timeId || !validTeamIds.has(a.timeId)) return;
+    if (a.substituidoPorLesao || !a.timeId || !validTeamIds.has(a.timeId)) return;
     const key = `${a.timeId}::${a.id}`;
     if (!existingElencoPairs.has(key)) {
       existingElencoPairs.add(key);
@@ -2222,3 +2227,73 @@ export function aplicarCalendarioOficialState(
   return previewAplicarCalendarioOficialState(state, confirmedConflictKeys);
 }
 
+export function atualizarConfrontoFinalSeGruposEncerrados(
+  state: ClubStoreState
+): ClubStoreState {
+  const jogos = Array.isArray(state.jogos) ? state.jogos : [];
+  const finalJogo = jogos.find((j) => j.id === 'jogo-21' || j.fase === 'final');
+  if (!finalJogo) return state;
+  if (
+    finalJogo.finalDefinidaManualmente ||
+    finalJogo.status === 'finalizado' ||
+    finalJogo.status === 'em_andamento'
+  ) {
+    return state;
+  }
+
+  const groupGames = jogos.filter((j) => j.fase !== 'final');
+  const allGroupFinished =
+    groupGames.length >= 20 && groupGames.every((j) => j.status === 'finalizado');
+
+  if (!allGroupFinished) {
+    if (!finalJogo.timeMandanteId && !finalJogo.timeVisitanteId) {
+      return state;
+    }
+    // Se algum jogo classificatório foi reaberto e a final ainda não foi definida manualmente nem iniciada, volta para placeholder
+    return {
+      ...state,
+      jogos: jogos.map((j) =>
+        j.id === finalJogo.id
+          ? {
+              ...j,
+              timeMandanteId: '',
+              timeVisitanteId: '',
+              rotuloConfronto: '1º Colocado × 2º Colocado',
+            }
+          : j
+      ),
+    };
+  }
+
+  const standings = calcularClassificacaoCompleta(
+    state.times || [],
+    groupGames,
+    state.eventos || [],
+    state.sumulas || []
+  ).linhas;
+
+  if (standings.length < 2) return state;
+  const firstId = standings[0].time.id;
+  const secondId = standings[1].time.id;
+  if (
+    finalJogo.timeMandanteId === firstId &&
+    finalJogo.timeVisitanteId === secondId &&
+    !finalJogo.rotuloConfronto
+  ) {
+    return state;
+  }
+
+  return {
+    ...state,
+    jogos: jogos.map((j) =>
+      j.id === finalJogo.id
+        ? {
+            ...j,
+            timeMandanteId: firstId,
+            timeVisitanteId: secondId,
+            rotuloConfronto: '',
+          }
+        : j
+    ),
+  };
+}

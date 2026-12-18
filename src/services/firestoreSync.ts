@@ -86,8 +86,14 @@ import {
   limparJogosDuplicadosState,
   ordenarJogos,
 } from '../utils/tournamentEngine';
-import { sanitizeStoredEscudoUrl } from '../utils/teamEscudos';
+import {
+  isEscudoRefString,
+  MAX_ESCUDO_DOC_BYTES,
+  sanitizeStoredEscudoUrl,
+  toEscudoDocId,
+} from '../utils/teamEscudos';
 
+export const MAX_PUBLIC_DOC_KB = 900;
 const PUBLIC_DOC_PATH = 'clube_publico/main';
 const PRIVATE_DOC_PATH = 'clube_privado/finance';
 const QUEUE_STORAGE_KEY = 'baba_offline_queue_v1';
@@ -226,6 +232,28 @@ export function estimateJsonSizeKb(value: unknown): number {
   } catch {
     return 0;
   }
+}
+
+export function getPayloadFieldBreakdownKb(
+  payload: Record<string, unknown>,
+  topN = 5
+): Array<{ key: string; kb: number }> {
+  const rows: Array<{ key: string; kb: number }> = [];
+  for (const [key, val] of Object.entries(payload || {})) {
+    if (val === undefined) continue;
+    rows.push({ key, kb: estimateJsonSizeKb(val) });
+  }
+  rows.sort((a, b) => b.kb - a.kb);
+  return rows.slice(0, topN);
+}
+
+export function formatTopFieldsBreakdown(
+  payload: Record<string, unknown>,
+  topN = 5
+): string {
+  const top = getPayloadFieldBreakdownKb(payload, topN);
+  if (top.length === 0) return '';
+  return top.map((r) => `${r.key}: ${r.kb} KB`).join(', ');
 }
 
 export function buildPublicPayload(state: ClubStoreState): Record<string, unknown> {
@@ -380,6 +408,10 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
   const publicEscudosEquipes: Record<string, string> = {};
   if (state.escudosEquipes && typeof state.escudosEquipes === 'object') {
     for (const [k, v] of Object.entries(state.escudosEquipes)) {
+      if (isEscudoRefString(v)) {
+        publicEscudosEquipes[k] = v.trim();
+        continue;
+      }
       const clean = sanitizeStoredEscudoUrl(v);
       if (clean && (clean.length <= MAX_INLINE_BASE64_CHARS || /^https?:\/\//i.test(clean))) {
         publicEscudosEquipes[k] = clean;
@@ -942,7 +974,17 @@ function mergePublicPayloads(
     'jogo-06',
     'jogo-07',
   ]);
-  const r2ManagedIds = new Set(['jogo-08', 'jogo-09', 'jogo-16', 'jogo-18']);
+  const r2ManagedIds = new Set([
+    'jogo-08',
+    'jogo-09',
+    'jogo-10',
+    'jogo-11',
+    'jogo-12',
+    'jogo-13',
+    'jogo-14',
+    'jogo-16',
+    'jogo-18',
+  ]);
   const isRodada1Jogo = (j?: Partial<Jogo>) =>
     Boolean(j && (Number(j.rodada) === 1 || (j.id && r1Ids.has(j.id))));
 
@@ -1075,12 +1117,21 @@ function mergePublicPayloads(
             local: lj.local || existing.local,
             fase: lj.fase || existing.fase,
             rodada: lj.rodada ?? existing.rodada,
+            rodadaGlobal: lj.rodadaGlobal ?? existing.rodadaGlobal,
             ordem: lj.ordem ?? existing.ordem,
             numeroJogo: lj.numeroJogo ?? existing.numeroJogo,
           }
         : {
+            rodadaGlobal: existing.rodadaGlobal ?? lj.rodadaGlobal,
             ordem: existing.ordem ?? lj.ordem,
           }),
+      ...((existing.historicoAjusteCalendario?.length || lj.historicoAjusteCalendario?.length)
+        ? {
+            historicoAjusteCalendario: (localIsNewer
+              ? lj.historicoAjusteCalendario || existing.historicoAjusteCalendario
+              : existing.historicoAjusteCalendario || lj.historicoAjusteCalendario),
+          }
+        : {}),
       manualExtra: Boolean(existing.manualExtra || lj.manualExtra),
       placarMandante: preferLocalScore ? lPm : existing.placarMandante,
       placarVisitante: preferLocalScore ? lPv : existing.placarVisitante,
@@ -1255,6 +1306,7 @@ function mergePublicPayloads(
         timeId: base.timeId || other.timeId,
         numeroCamisa: base.numeroCamisa ?? other.numeroCamisa,
         ehGoleiro: base.ehGoleiro ?? other.ehGoleiro,
+        jogaLinhaEGol: base.jogaLinhaEGol ?? other.jogaLinhaEGol,
         ehCapitao: base.ehCapitao ?? other.ehCapitao,
       });
     } else if (sa || la) {
@@ -1292,11 +1344,26 @@ function mergePublicPayloads(
     const resolvedEscudo = newerHasEscudosSchema
       ? sanitizeStoredEscudoUrl(newerTeam?.escudoUrl)
       : sanitizeStoredEscudoUrl(newerTeam?.escudoUrl || olderTeam?.escudoUrl);
-    if (resolvedEscudo) {
-      return { ...t, escudoUrl: resolvedEscudo };
-    }
+    const resolvedEscudoRef = newerHasEscudosSchema
+      ? isEscudoRefString(newerTeam?.escudoRef)
+        ? newerTeam?.escudoRef
+        : undefined
+      : isEscudoRefString(newerTeam?.escudoRef)
+      ? newerTeam?.escudoRef
+      : isEscudoRefString(olderTeam?.escudoRef)
+      ? olderTeam?.escudoRef
+      : undefined;
     const copy = { ...t };
-    delete copy.escudoUrl;
+    if (resolvedEscudo) {
+      copy.escudoUrl = resolvedEscudo;
+    } else {
+      delete copy.escudoUrl;
+    }
+    if (resolvedEscudoRef) {
+      copy.escudoRef = resolvedEscudoRef;
+    } else {
+      delete copy.escudoRef;
+    }
     return copy;
   });
 
@@ -1399,9 +1466,11 @@ export async function pushPublicStateConfirmedToFirestore(
   const user = auth.currentUser;
   const updatedByUid = user?.uid || 'diretoria_pin';
 
+  const isCamp12 = state.campeonatoAtual?.id === 'camp-12-libertadores-2026';
   const shouldNormalizeAndReconcile =
     options?.runHeavyRepairs === true ||
-    (!options?.skipNormalization &&
+    (!isCamp12 &&
+      !options?.skipNormalization &&
       Boolean(options?.prevState) &&
       (didTimesStructureChange(options?.prevState?.times, state.times) ||
         options?.prevState?.jogos !== state.jogos));
@@ -1441,19 +1510,35 @@ export async function pushPublicStateConfirmedToFirestore(
   };
 
   const fullDocSizeKb = estimateJsonSizeKb(body);
-  if (fullDocSizeKb > 980) {
+  if (fullDocSizeKb > MAX_PUBLIC_DOC_KB) {
+    const breakdown = formatTopFieldsBreakdown(payload, 5);
+    const totalMs = Math.max(0, Math.round(performance.now() - totalStartMs));
+    recordPublishDiagnosticEntry({
+      id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestampIso: updatedAt,
+      prepararMs: totalMs,
+      enviarMs: 0,
+      confirmarMs: 0,
+      totalMs,
+      sizeKb: fullDocSizeKb,
+      fullDocSizeKb,
+      changedKeys: Object.keys(payload),
+      mode: 'error',
+      ok: false,
+      error: `Limite de ${MAX_PUBLIC_DOC_KB} KB excedido (${fullDocSizeKb} KB). Maiores campos: ${breakdown}`,
+    });
     return {
       ok: false,
       sizeExceeded: true,
       sizeKb: fullDocSizeKb,
-      message: `Os dados públicos do campeonato atingiram ${Math.round(
+      message: `O documento clube_publico/main atingiu ${Math.round(
         fullDocSizeKb
-      )} KB (limite 980 KB do Firestore). Remova imagens ou arquivos grandes antes de publicar.`,
+      )} KB (limite seguro: ${MAX_PUBLIC_DOC_KB} KB). Maiores campos: ${breakdown}.`,
     };
   }
   if (fullDocSizeKb > 700) {
     console.warn(
-      `[Firestore] clube_publico/main aproximando do limite de 1 MB (${fullDocSizeKb} KB).`
+      `[Firestore] clube_publico/main aproximando do limite de ${MAX_PUBLIC_DOC_KB} KB (${fullDocSizeKb} KB).`
     );
   }
 
@@ -1477,7 +1562,7 @@ export async function pushPublicStateConfirmedToFirestore(
 
   const prepararMs = Math.max(0, Math.round(performance.now() - prepStartMs));
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     enqueueOfflineMutation({
       kind: 'public_state',
       docId: 'main',
@@ -1563,8 +1648,9 @@ export async function pushPublicStateConfirmedToFirestore(
         };
 
         const finalSizeKb = estimateJsonSizeKb(finalBody);
-        if (finalSizeKb > 980) {
-          throw new Error(`SIZE_EXCEEDED::${finalSizeKb}`);
+        if (finalSizeKb > MAX_PUBLIC_DOC_KB) {
+          const breakdown = formatTopFieldsBreakdown(finalPayload, 5);
+          throw new Error(`SIZE_EXCEEDED::${finalSizeKb}::${breakdown}`);
         }
 
         tx.set(publicRef, finalBody);
@@ -1701,7 +1787,9 @@ export async function pushPublicStateConfirmedToFirestore(
     const rawMsg = err instanceof Error ? err.message : String(err);
     const totalMs = Math.max(0, Math.round(performance.now() - totalStartMs));
     if (rawMsg.startsWith('SIZE_EXCEEDED::')) {
-      const exceededKb = Number(rawMsg.split('::')[1] || 980);
+      const parts = rawMsg.split('::');
+      const exceededKb = Number(parts[1] || MAX_PUBLIC_DOC_KB);
+      const breakdown = parts.slice(2).join('::') || formatTopFieldsBreakdown(payload, 5);
       recordPublishDiagnosticEntry({
         id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         timestampIso: updatedAt,
@@ -1714,7 +1802,9 @@ export async function pushPublicStateConfirmedToFirestore(
         changedKeys,
         mode: 'error',
         ok: false,
-        error: `Limite de 980 KB excedido (${Math.round(exceededKb)} KB)`,
+        error: `Limite de ${MAX_PUBLIC_DOC_KB} KB excedido (${Math.round(exceededKb)} KB)${
+          breakdown ? ` · ${breakdown}` : ''
+        }`,
       });
       return {
         ok: false,
@@ -1725,7 +1815,9 @@ export async function pushPublicStateConfirmedToFirestore(
         changedKeys,
         message: `Após mesclar com o servidor, o documento atingiu ${Math.round(
           exceededKb
-        )} KB (limite 980 KB do Firestore). Remova arquivos grandes antes de publicar.`,
+        )} KB (limite seguro: ${MAX_PUBLIC_DOC_KB} KB).${
+          breakdown ? ` Maiores campos: ${breakdown}.` : ''
+        }`,
       };
     }
 
@@ -1762,7 +1854,7 @@ export async function pushPublicStateConfirmedToFirestore(
         totalMs,
         changedKeys,
         message:
-          'Permissão negada no Firestore ao gravar clube_publico/main. Verifique o PIN da Diretoria e as regras do Firestore.',
+          'Permissão negada ou PIN da Diretoria expirado. Reative o Acesso Diretoria com o PIN e tente de novo.',
       };
     }
 
@@ -1785,7 +1877,7 @@ export async function pushPublicStateConfirmedToFirestore(
         totalMs,
         changedKeys,
         message:
-          'Conexão instável com o Firestore. Alteração colocada na fila local para reenvio automático.',
+          'Sem conexão ou servidor indisponível. Alteração salva na fila local para reenvio automático.',
       };
     }
 
@@ -1794,7 +1886,7 @@ export async function pushPublicStateConfirmedToFirestore(
       prepararMs,
       totalMs,
       changedKeys,
-      message: `Falha ao salvar Classificação Oficial no Firestore (${code || rawMsg}).`,
+      message: `Falha ao salvar no Firestore (${code || rawMsg}).`,
     };
   }
 }
@@ -2287,8 +2379,11 @@ export async function flushOfflineQueue(
             updatedByUid: auth.currentUser?.uid || 'diretoria_pin',
             payload: nextPayload,
           };
-          if (estimateJsonSizeKb(body) > 980) {
-            throw new Error('Documento excede 980 KB ao sincronizar fila offline.');
+          const offlineSizeKb = estimateJsonSizeKb(body);
+          if (offlineSizeKb > MAX_PUBLIC_DOC_KB) {
+            throw new Error(
+              `Documento excede ${MAX_PUBLIC_DOC_KB} KB ao sincronizar fila offline (${offlineSizeKb} KB).`
+            );
           }
           tx.set(publicRef, body);
         });
@@ -3950,6 +4045,7 @@ export interface RealtimeSubscriptionsCallbacks {
   onEleicaoCapitaesVotos?: (votos: VotoEleicaoCapitao[]) => void;
   onInscricoes2027?: (inscs: InscricaoCampeonatoRegistro[]) => void;
   onCredenciaisAcesso?: (credenciais: Record<string, CredencialAcessoRegistro>) => void;
+  onEscudosCollection?: (escudos: Record<string, string>) => void;
   onPublicSettled?: () => void;
   onError?: (err: unknown) => void;
 }
@@ -4295,6 +4391,44 @@ export function subscribeRealtimeClubData(
         callbacks.onCredenciaisAcesso?.(map);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'credenciais_acesso')
+    )
+  );
+
+  // Escudos individuais em /escudos/{timeId}
+  if (typeof navigator === 'undefined' || navigator.onLine) {
+    void getDocsFromServer(collection(db, 'escudos'))
+      .then((snap) => {
+        if (!active) return;
+        const map: Record<string, string> = {};
+        for (const d of snap.docs) {
+          const raw = d.data() as { dataUrl?: unknown };
+          const clean = sanitizeStoredEscudoUrl(
+            typeof raw?.dataUrl === 'string' ? raw.dataUrl : undefined
+          );
+          if (clean) map[d.id] = clean;
+        }
+        callbacks.onEscudosCollection?.(map);
+      })
+      .catch(() => {
+        // onSnapshot abaixo assume
+      });
+  }
+
+  unsubs.push(
+    onSnapshot(
+      collection(db, 'escudos'),
+      (snap) => {
+        const map: Record<string, string> = {};
+        for (const d of snap.docs) {
+          const raw = d.data() as { dataUrl?: unknown };
+          const clean = sanitizeStoredEscudoUrl(
+            typeof raw?.dataUrl === 'string' ? raw.dataUrl : undefined
+          );
+          if (clean) map[d.id] = clean;
+        }
+        callbacks.onEscudosCollection?.(map);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'escudos')
     )
   );
 
@@ -4908,5 +5042,251 @@ export async function saveOrSyncNotaResumoParaAno(params: {
           : `Erro ao publicar notas_resumo (${code || msg}).`,
     };
   }
+}
+
+export interface EscudoBatchSaveResult {
+  ok: boolean;
+  timeRefs: Record<string, string | undefined>;
+  histRefs: Record<string, string>;
+  writtenCollectionEntries: Record<string, string>;
+  deletedDocIds: string[];
+  writtenCount: number;
+  deletedCount: number;
+  permissionDenied?: boolean;
+  error?: string;
+}
+
+export async function saveEscudosBatchToFirestore(params: {
+  timesEscudos: Record<string, string | undefined>;
+  escudosEquipes: Record<string, string>;
+  existingCollection?: Record<string, string>;
+  currentTimes?: TimeCampeonato[];
+  currentEscudosEquipes?: Record<string, string>;
+}): Promise<EscudoBatchSaveResult> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      timeRefs: {},
+      histRefs: {},
+      writtenCollectionEntries: {},
+      deletedDocIds: [],
+      writtenCount: 0,
+      deletedCount: 0,
+      error: 'Sem conexão com a internet para salvar escudos no Firestore.',
+    };
+  }
+
+  const encoder = new TextEncoder();
+  const updatedAt = new Date().toISOString();
+  const updatedByUid = auth.currentUser?.uid || 'diretoria_pin';
+  const timeRefs: Record<string, string | undefined> = {};
+  const histRefs: Record<string, string> = {};
+  const writes: Array<{ docId: string; dataUrl: string }> = [];
+  const deletes = new Set<string>();
+  const protectedTeamDocIds = new Set<string>();
+
+  for (const [timeId, rawVal] of Object.entries(params.timesEscudos || {})) {
+    const docId = toEscudoDocId(timeId);
+    if (!docId) continue;
+    protectedTeamDocIds.add(docId);
+
+    const clean = sanitizeStoredEscudoUrl(rawVal);
+    if (clean) {
+      if (encoder.encode(clean).length > MAX_ESCUDO_DOC_BYTES) {
+        return {
+          ok: false,
+          timeRefs: {},
+          histRefs: {},
+          writtenCollectionEntries: {},
+          deletedDocIds: [],
+          writtenCount: 0,
+          deletedCount: 0,
+          error: 'Um dos escudos excede o limite de 30 KB no Firestore. Use uma imagem mais simples.',
+        };
+      }
+      const existingVal = sanitizeStoredEscudoUrl(params.existingCollection?.[docId]);
+      if (existingVal !== clean) {
+        writes.push({ docId, dataUrl: clean });
+      }
+      timeRefs[timeId] = `escudos/${docId}`;
+    } else {
+      const prevTeam = params.currentTimes?.find((t) => t.id === timeId);
+      if (params.existingCollection?.[docId] || prevTeam?.escudoRef) {
+        deletes.add(docId);
+      }
+      timeRefs[timeId] = undefined;
+    }
+  }
+
+  for (const [key, rawVal] of Object.entries(params.escudosEquipes || {})) {
+    const docId = toEscudoDocId(key);
+    if (!docId) continue;
+    if (isEscudoRefString(rawVal)) {
+      histRefs[key] = rawVal.trim();
+      continue;
+    }
+    const clean = sanitizeStoredEscudoUrl(rawVal);
+    if (!clean) continue;
+    if (encoder.encode(clean).length > MAX_ESCUDO_DOC_BYTES) {
+      return {
+        ok: false,
+        timeRefs: {},
+        histRefs: {},
+        writtenCollectionEntries: {},
+        deletedDocIds: [],
+        writtenCount: 0,
+        deletedCount: 0,
+        error: `O escudo de "${key}" excede o limite de 30 KB no Firestore. Use uma imagem mais simples.`,
+      };
+    }
+    const existingVal = sanitizeStoredEscudoUrl(params.existingCollection?.[docId]);
+    if (existingVal !== clean && !writes.some((w) => w.docId === docId)) {
+      writes.push({ docId, dataUrl: clean });
+    }
+    histRefs[key] = `escudos/${docId}`;
+  }
+
+  for (const oldKey of Object.keys(params.currentEscudosEquipes || {})) {
+    if (Object.prototype.hasOwnProperty.call(params.escudosEquipes || {}, oldKey)) continue;
+    const oldDocId = toEscudoDocId(oldKey);
+    if (oldDocId && !protectedTeamDocIds.has(oldDocId) && params.existingCollection?.[oldDocId]) {
+      deletes.add(oldDocId);
+    }
+  }
+
+  const writtenCollectionEntries: Record<string, string> = {};
+  const deletedDocIds: string[] = [];
+
+  try {
+    for (const item of writes) {
+      await setDoc(doc(db, 'escudos', item.docId), {
+        timeId: item.docId,
+        dataUrl: item.dataUrl,
+        updatedAt,
+        updatedByUid,
+      });
+      writtenCollectionEntries[item.docId] = item.dataUrl;
+    }
+    for (const docId of deletes) {
+      await deleteDoc(doc(db, 'escudos', docId));
+      deletedDocIds.push(docId);
+    }
+    return {
+      ok: true,
+      timeRefs,
+      histRefs,
+      writtenCollectionEntries,
+      deletedDocIds,
+      writtenCount: writes.length,
+      deletedCount: deletes.size,
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const permissionDenied =
+      code === 'permission-denied' ||
+      rawMsg.includes('PERMISSION_DENIED') ||
+      rawMsg.toLowerCase().includes('permission');
+    handleFirestoreError(err, OperationType.WRITE, 'escudos');
+    return {
+      ok: false,
+      timeRefs: {},
+      histRefs: {},
+      writtenCollectionEntries,
+      deletedDocIds,
+      writtenCount: Object.keys(writtenCollectionEntries).length,
+      deletedCount: deletedDocIds.length,
+      permissionDenied,
+      error: permissionDenied
+        ? 'Permissão negada ou PIN da Diretoria expirado. Reative o Acesso Diretoria com o PIN e tente de novo.'
+        : `Falha ao salvar escudo na coleção escudos (${code || rawMsg}).`,
+    };
+  }
+}
+
+export async function migrateLegacyInlineEscudosToCollection(
+  state: ClubStoreState,
+  existingCollection: Record<string, string> = {}
+): Promise<{
+  migratedCount: number;
+  writtenEntries: Record<string, string>;
+  nextTimes?: TimeCampeonato[];
+  nextEscudosEquipes?: Record<string, string>;
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { migratedCount: 0, writtenEntries: {} };
+  }
+
+  const encoder = new TextEncoder();
+  const updatedAt = new Date().toISOString();
+  const updatedByUid = auth.currentUser?.uid || 'diretoria_pin';
+  const writtenEntries: Record<string, string> = {};
+  let migratedCount = 0;
+
+  let timesChanged = false;
+  const nextTimes = [...state.times];
+  for (let i = 0; i < nextTimes.length; i++) {
+    const t = nextTimes[i];
+    const inlineVal = sanitizeStoredEscudoUrl(t.escudoUrl);
+    if (!inlineVal) continue;
+    const docId = toEscudoDocId(t.id);
+    if (!docId || encoder.encode(inlineVal).length > MAX_ESCUDO_DOC_BYTES) continue;
+
+    try {
+      if (sanitizeStoredEscudoUrl(existingCollection[docId]) !== inlineVal) {
+        await setDoc(doc(db, 'escudos', docId), {
+          timeId: docId,
+          dataUrl: inlineVal,
+          updatedAt,
+          updatedByUid,
+        });
+        writtenEntries[docId] = inlineVal;
+      }
+      const nextTeam = { ...t, escudoRef: `escudos/${docId}` };
+      delete nextTeam.escudoUrl;
+      nextTimes[i] = nextTeam;
+      timesChanged = true;
+      migratedCount++;
+    } catch {
+      // Se falhar gravar este escudo na coleção, mantém o escudo inline intacto
+    }
+  }
+
+  let histChanged = false;
+  const nextEscudosEquipes: Record<string, string> = { ...(state.escudosEquipes || {}) };
+  for (const [k, rawVal] of Object.entries(state.escudosEquipes || {})) {
+    if (isEscudoRefString(rawVal)) continue;
+    const inlineVal = sanitizeStoredEscudoUrl(rawVal);
+    if (!inlineVal) continue;
+    const docId = toEscudoDocId(k);
+    if (!docId || encoder.encode(inlineVal).length > MAX_ESCUDO_DOC_BYTES) continue;
+
+    try {
+      if (sanitizeStoredEscudoUrl(existingCollection[docId]) !== inlineVal) {
+        await setDoc(doc(db, 'escudos', docId), {
+          timeId: docId,
+          dataUrl: inlineVal,
+          updatedAt,
+          updatedByUid,
+        });
+        writtenEntries[docId] = inlineVal;
+      }
+      nextEscudosEquipes[k] = `escudos/${docId}`;
+      histChanged = true;
+      migratedCount++;
+    } catch {
+      // Preserva inline se falhar
+    }
+  }
+
+  return {
+    migratedCount,
+    writtenEntries,
+    ...(timesChanged ? { nextTimes } : {}),
+    ...(histChanged ? { nextEscudosEquipes } : {}),
+  };
 }
 

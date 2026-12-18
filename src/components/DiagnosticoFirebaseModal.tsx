@@ -327,8 +327,8 @@ export function DiagnosticoFirebaseModal({
                       >
                         Tamanho clube_publico/main: {overview.publicDocSizeKb} KB
                         {overview.publicDocSizeWarning
-                          ? ' ⚠️ Próximo do limite de 1 MB!'
-                          : ' / 980 KB'}
+                          ? ' ⚠️ Próximo do limite de 900 KB!'
+                          : ' / 900 KB'}
                       </p>
                     )}
                     {!overview.clubePublicoSemTokensOk && publicStoreForRepair && (

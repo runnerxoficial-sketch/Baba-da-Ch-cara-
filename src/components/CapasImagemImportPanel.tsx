@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   ClipboardPaste,
+  Crop,
   ImagePlus,
   Loader2,
+  MessageCircle,
   Plus,
+  RotateCcw,
   Save,
   Shield,
   Sparkles,
@@ -14,6 +17,7 @@ import {
   Trash2,
   Upload,
   UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
@@ -21,14 +25,23 @@ import {
   PlanilhaAnualAtletaRegistro,
 } from '../types/club';
 import {
+  atuaComoGoleiro,
+  atuaComoLinha,
   auditarNomeExtraidoContraAssociados,
+  classifyCapasExtractError,
+  estimateDataUrlBytes,
+  formatBytesCompact,
   isAtletaGoleiro,
+  parseCapasTabelaTextoDeterministico,
 } from '../utils/capasArtilharia';
 import {
   buildFirstNameTokenCounts,
   getAssociadoApelidosList,
+  isMarcacaoGoleiro,
   normalizePersonToken,
+  stripMarcacaoGoleiro,
 } from '../utils/tournamentEngine';
+import { compartilharTextoWhatsApp, copiarTextoSeguro } from '../utils/whatsappShare';
 
 interface CapasImagemImportPanelProps {
   selectedYear: number;
@@ -38,6 +51,11 @@ interface CapasImagemImportPanelProps {
   planilhaRegistros: PlanilhaAnualAtletaRegistro[];
   onSavePlanilhaRegistros: (next: PlanilhaAnualAtletaRegistro[]) => void;
   onAssignApelidoAssociado?: (associadoId: string, novoApelido: string) => void;
+  onCreateAssociadoWithInvite?: (params: {
+    nome: string;
+    ehGoleiro?: boolean;
+    apelido?: string;
+  }) => Promise<{ associado: Associado; inviteUrl: string }>;
 }
 
 interface DraftPlanilhaRow {
@@ -52,21 +70,33 @@ interface DraftPlanilhaRow {
   observacao: string;
 }
 
+interface AttachedCapasImage {
+  id: string;
+  label: string;
+  originalDataUrl: string;
+  previewDataUrl: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  sizeBytes: number;
+  width: number;
+  height: number;
+}
+
+const MAX_CAPAS_IMAGES = 4;
+const MAX_CAPAS_TOTAL_BYTES = 6 * 1024 * 1024;
+const MAX_CAPAS_DIMENSION_PX = 1600;
+const CAPAS_JPEG_QUALITY = 0.8;
+
 function makeLocalId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-async function fileToOptimizedImageDataUrl(
-  file: Blob
-): Promise<{ dataUrl: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }> {
-  const rawMime = (file.type || 'image/jpeg').toLowerCase();
-  const normalizedMime: 'image/jpeg' | 'image/png' | 'image/webp' =
-    rawMime === 'image/png'
-      ? 'image/png'
-      : rawMime === 'image/webp'
-      ? 'image/webp'
-      : 'image/jpeg';
-
+async function fileToOptimizedImageDataUrl(file: Blob): Promise<{
+  dataUrl: string;
+  mimeType: 'image/jpeg';
+  sizeBytes: number;
+  width: number;
+  height: number;
+}> {
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
@@ -78,37 +108,131 @@ async function fileToOptimizedImageDataUrl(
     throw new Error('Imagem vazia.');
   }
 
-  // Redimensiona via canvas para manter upload ágil e leitura nítida
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Falha ao carregar imagem para prévia.'));
-      el.src = rawDataUrl;
-    });
+  // Redimensiona via canvas para máx. 1600 px no lado maior e JPEG qualidade 0,8
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Falha ao carregar imagem para prévia.'));
+    el.src = rawDataUrl;
+  });
 
-    const maxDim = 1600;
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
-    if (w <= maxDim && h <= maxDim && rawDataUrl.length < 1_800_000) {
-      return { dataUrl: rawDataUrl, mimeType: normalizedMime };
-    }
-
-    const scale = Math.min(1, maxDim / Math.max(1, w, h));
-    const targetW = Math.max(1, Math.round(w * scale));
-    const targetH = Math.max(1, Math.round(h * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return { dataUrl: rawDataUrl, mimeType: normalizedMime };
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-    const outMime = normalizedMime === 'image/png' ? 'image/png' : 'image/jpeg';
-    const resized = canvas.toDataURL(outMime, 0.9);
-    return { dataUrl: resized, mimeType: outMime };
-  } catch {
-    return { dataUrl: rawDataUrl, mimeType: normalizedMime };
+  const w = Math.max(1, img.naturalWidth || img.width);
+  const h = Math.max(1, img.naturalHeight || img.height);
+  const scale = Math.min(1, MAX_CAPAS_DIMENSION_PX / Math.max(w, h));
+  const targetW = Math.max(1, Math.round(w * scale));
+  const targetH = Math.max(1, Math.round(h * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      dataUrl: rawDataUrl,
+      mimeType: 'image/jpeg',
+      sizeBytes: estimateDataUrlBytes(rawDataUrl),
+      width: targetW,
+      height: targetH,
+    };
   }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+  const resized = canvas.toDataURL('image/jpeg', CAPAS_JPEG_QUALITY);
+  return {
+    dataUrl: resized,
+    mimeType: 'image/jpeg',
+    sizeBytes: estimateDataUrlBytes(resized),
+    width: targetW,
+    height: targetH,
+  };
+}
+
+async function cropImageDataUrl(
+  sourceDataUrl: string,
+  rectPct: { top: number; right: number; bottom: number; left: number }
+): Promise<{ dataUrl: string; sizeBytes: number; width: number; height: number }> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Não foi possível carregar imagem para recorte.'));
+    el.src = sourceDataUrl;
+  });
+  const natW = Math.max(1, img.naturalWidth || img.width);
+  const natH = Math.max(1, img.naturalHeight || img.height);
+  const sx = Math.round((Math.max(0, Math.min(90, rectPct.left)) / 100) * natW);
+  const sy = Math.round((Math.max(0, Math.min(90, rectPct.top)) / 100) * natH);
+  const ex = Math.round(((100 - Math.max(0, Math.min(90, rectPct.right))) / 100) * natW);
+  const ey = Math.round(((100 - Math.max(0, Math.min(90, rectPct.bottom))) / 100) * natH);
+  const sw = Math.max(32, ex - sx);
+  const sh = Math.max(32, ey - sy);
+  const scale = Math.min(1, MAX_CAPAS_DIMENSION_PX / Math.max(sw, sh));
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = dw;
+  canvas.height = dh;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      dataUrl: sourceDataUrl,
+      sizeBytes: estimateDataUrlBytes(sourceDataUrl),
+      width: dw,
+      height: dh,
+    };
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, dw, dh);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, dw, dh);
+  const croppedUrl = canvas.toDataURL('image/jpeg', CAPAS_JPEG_QUALITY);
+  return {
+    dataUrl: croppedUrl,
+    sizeBytes: estimateDataUrlBytes(croppedUrl),
+    width: dw,
+    height: dh,
+  };
+}
+
+async function computeImageBatchModeHash(dataUrls: string[], modo: string): Promise<string> {
+  const input = `${modo}::${dataUrls.length}::${dataUrls.join('||')}`;
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const bytes = new TextEncoder().encode(input);
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // fallback determinístico
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `fnv-${(hash >>> 0).toString(16)}-${input.length}`;
+}
+
+interface ExtractedCapasResponsePayload {
+  ano?: number;
+  edicaoTitulo?: string;
+  competenciaLabel?: string;
+  jogadoresLinha?: Array<{
+    nome: string;
+    capas: number;
+    gols: number;
+    jogos: number;
+    observacao?: string;
+  }>;
+  goleiros?: Array<{
+    nome: string;
+    capas: number;
+    gols: number;
+    jogos: number;
+    golsSofridos: number;
+    observacao?: string;
+  }>;
+  observacoes?: string;
 }
 
 export function CapasImagemImportPanel({
@@ -119,19 +243,50 @@ export function CapasImagemImportPanel({
   planilhaRegistros,
   onSavePlanilhaRegistros,
   onAssignApelidoAssociado,
+  onCreateAssociadoWithInvite,
 }: CapasImagemImportPanelProps) {
-  const [imagePreviewUrl, setImagePreviewUrl] = useState<string>('');
-  const [imageMimeType, setImageMimeType] = useState<'image/jpeg' | 'image/png' | 'image/webp'>('image/jpeg');
-  const [imageLabel, setImageLabel] = useState<string>('');
+  const [attachedImages, setAttachedImages] = useState<AttachedCapasImage[]>([]);
+  const [activeImageId, setActiveImageId] = useState<string>('');
+  const [cropActive, setCropActive] = useState(false);
+  const [cropRect, setCropRect] = useState({ top: 5, right: 5, bottom: 5, left: 5 });
   const [modoExtracao, setModoExtracao] = useState<'ambos' | 'capas' | 'artilharia'>('ambos');
   const [edicaoTitulo, setEdicaoTitulo] = useState<string>(`Planilha Anual ${selectedYear}`);
   const [extracting, setExtracting] = useState(false);
-  const [feedbackMsg, setFeedbackMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [feedbackMsg, setFeedbackMsg] = useState<{
+    ok: boolean;
+    text: string;
+    httpCode?: number;
+    showPlanBPrompt?: boolean;
+  } | null>(null);
+  const [planBPasteOpen, setPlanBPasteOpen] = useState(false);
+  const [planBRawText, setPlanBRawText] = useState('');
   const [saveMode, setSaveMode] = useState<'substituir' | 'mesclar'>('substituir');
   const [assignedFeedbackIds, setAssignedFeedbackIds] = useState<Record<string, string>>({});
+  const [creatingProfileRowId, setCreatingProfileRowId] = useState<string | null>(null);
+  const [createdInviteByRow, setCreatedInviteByRow] = useState<
+    Record<string, { url: string; nome: string }>
+  >({});
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const cancelledByUserRef = useRef(false);
+  const extractionCacheRef = useRef<Map<string, ExtractedCapasResponsePayload>>(new Map());
 
   const [draftLinha, setDraftLinha] = useState<DraftPlanilhaRow[]>([]);
   const [draftGoleiros, setDraftGoleiros] = useState<DraftPlanilhaRow[]>([]);
+
+  const activeImage = useMemo(
+    () => attachedImages.find((img) => img.id === activeImageId) || attachedImages[0] || null,
+    [attachedImages, activeImageId]
+  );
+
+  const totalImagesBytes = useMemo(
+    () => attachedImages.reduce((acc, img) => acc + img.sizeBytes, 0),
+    [attachedImages]
+  );
+
+  const isOverImageCountLimit = attachedImages.length > MAX_CAPAS_IMAGES;
+  const isOverTotalSizeLimit = totalImagesBytes > MAX_CAPAS_TOTAL_BYTES;
 
   useEffect(() => {
     setEdicaoTitulo((prev) =>
@@ -167,193 +322,493 @@ export function CapasImagemImportPanel({
     [savedForYear]
   );
 
-  const handleLoadImageBlob = useCallback(async (blob: Blob, sourceLabel: string) => {
-    setFeedbackMsg(null);
-    try {
-      const optimized = await fileToOptimizedImageDataUrl(blob);
-      setImagePreviewUrl(optimized.dataUrl);
-      setImageMimeType(optimized.mimeType);
-      setImageLabel(sourceLabel);
-    } catch (err) {
-      setFeedbackMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Erro ao carregar a imagem.',
-      });
-    }
-  }, []);
+  const handleLoadImageBlobs = useCallback(
+    async (items: Array<{ blob: Blob; label: string }>) => {
+      if (items.length === 0) return;
+      setFeedbackMsg(null);
+      const remainingSlots = Math.max(0, MAX_CAPAS_IMAGES - attachedImages.length);
+      if (remainingSlots === 0) {
+        setFeedbackMsg({
+          ok: false,
+          text: `Limite máximo de ${MAX_CAPAS_IMAGES} imagens por vez atingido. Remova alguma foto para adicionar outra.`,
+        });
+        return;
+      }
+
+      const toProcess = items.slice(0, remainingSlots);
+      const ignoredByCount = items.length > remainingSlots;
+      const newEntries: AttachedCapasImage[] = [];
+
+      try {
+        for (const item of toProcess) {
+          const optimized = await fileToOptimizedImageDataUrl(item.blob);
+          newEntries.push({
+            id: makeLocalId('img'),
+            label: item.label,
+            originalDataUrl: optimized.dataUrl,
+            previewDataUrl: optimized.dataUrl,
+            mimeType: optimized.mimeType,
+            sizeBytes: optimized.sizeBytes,
+            width: optimized.width,
+            height: optimized.height,
+          });
+        }
+        if (newEntries.length > 0) {
+          setAttachedImages((prev) => [...prev, ...newEntries]);
+          setActiveImageId(newEntries[0].id);
+          setCropActive(false);
+          setCropRect({ top: 5, right: 5, bottom: 5, left: 5 });
+        }
+        if (ignoredByCount) {
+          setFeedbackMsg({
+            ok: false,
+            text: `Máximo de ${MAX_CAPAS_IMAGES} imagens por envio: apenas as primeiras ${newEntries.length} foram adicionadas.`,
+          });
+        }
+      } catch (err) {
+        setFeedbackMsg({
+          ok: false,
+          text: err instanceof Error ? err.message : 'Erro ao carregar a imagem.',
+        });
+      }
+    },
+    [attachedImages.length]
+  );
 
   useEffect(() => {
     const onPaste = (ev: ClipboardEvent) => {
+      // Não intercepta Ctrl+V quando o usuário está colando texto na caixa do Plano B
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') &&
+        target.dataset?.capasPlanB === 'true'
+      ) {
+        return;
+      }
       const items = ev.clipboardData?.items;
       if (!items) return;
+      const imageBlobs: Array<{ blob: Blob; label: string }> = [];
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         if (item.type.startsWith('image/')) {
           const blob = item.getAsFile();
           if (blob) {
-            ev.preventDefault();
-            void handleLoadImageBlob(blob, 'Imagem colada (Ctrl+V)');
-            return;
+            imageBlobs.push({
+              blob,
+              label: `Imagem colada (Ctrl+V #${attachedImages.length + imageBlobs.length + 1})`,
+            });
           }
         }
+      }
+      if (imageBlobs.length > 0) {
+        ev.preventDefault();
+        void handleLoadImageBlobs(imageBlobs);
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [handleLoadImageBlob]);
+  }, [handleLoadImageBlobs, attachedImages.length]);
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    void handleLoadImageBlob(file, file.name);
+    const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith('image/'));
+    if (files.length === 0) return;
+    void handleLoadImageBlobs(files.map((f) => ({ blob: f, label: f.name })));
     e.target.value = '';
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('image/')) {
-      void handleLoadImageBlob(file, file.name);
+    const files = Array.from(e.dataTransfer.files || []).filter((f) => f.type.startsWith('image/'));
+    if (files.length > 0) {
+      void handleLoadImageBlobs(files.map((f) => ({ blob: f, label: f.name })));
     }
   };
 
-  const handleExtractImage = async () => {
-    if (!imagePreviewUrl) {
-      setFeedbackMsg({
-        ok: false,
-        text: 'Envie ou cole (Ctrl+V) uma imagem antes de extrair os dados.',
-      });
-      return;
+  const handleRemoveAttachedImage = (imgId: string) => {
+    setAttachedImages((prev) => {
+      const next = prev.filter((item) => item.id !== imgId);
+      if (activeImageId === imgId) {
+        setActiveImageId(next[0]?.id || '');
+        setCropActive(false);
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!extracting) return;
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [extracting]);
+
+  const applyExtractedPayload = (
+    ext: ExtractedCapasResponsePayload,
+    durationSecText: string,
+    fromCache: boolean
+  ) => {
+    if (typeof ext.ano === 'number' && Number.isInteger(ext.ano) && ext.ano >= 2020) {
+      onChangeYear(ext.ano);
     }
-    setExtracting(true);
-    setFeedbackMsg(null);
+    if (ext.edicaoTitulo) {
+      setEdicaoTitulo(ext.edicaoTitulo);
+    }
 
-    try {
-      const res = await fetch('/api/capas/extract-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: imagePreviewUrl,
-          mimeType: imageMimeType,
-          modo: modoExtracao,
-          anoSugerido: selectedYear,
-        }),
+    const nextLinha: DraftPlanilhaRow[] = [];
+    const nextGoleiros: DraftPlanilhaRow[] = [];
+
+    for (const row of ext.jogadoresLinha || []) {
+      const hasGkMarker = isMarcacaoGoleiro(row.nome, { observacao: row.observacao });
+      const cleanNome = stripMarcacaoGoleiro(row.nome) || row.nome;
+      const audit = auditarNomeExtraidoContraAssociados({
+        rawNome: cleanNome,
+        associados,
+        preferGoleiro: hasGkMarker,
+        firstTokenCounts,
       });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        message?: string;
-        extracted?: {
-          ano?: number;
-          edicaoTitulo?: string;
-          competenciaLabel?: string;
-          jogadoresLinha?: Array<{
-            nome: string;
-            capas: number;
-            gols: number;
-            jogos: number;
-            observacao?: string;
-          }>;
-          goleiros?: Array<{
-            nome: string;
-            capas: number;
-            gols: number;
-            jogos: number;
-            golsSofridos: number;
-            observacao?: string;
-          }>;
-          observacoes?: string;
-        };
-      };
-
-      if (!res.ok || !json.ok || !json.extracted) {
-        setFeedbackMsg({
-          ok: false,
-          text:
-            json.message ||
-            'Não foi possível ler automaticamente esta imagem. Você pode preencher manualmente nas tabelas abaixo.',
-        });
-        return;
-      }
-
-      const ext = json.extracted;
-      if (typeof ext.ano === 'number' && Number.isInteger(ext.ano) && ext.ano >= 2020) {
-        onChangeYear(ext.ano);
-      }
-      if (ext.edicaoTitulo) {
-        setEdicaoTitulo(ext.edicaoTitulo);
-      }
-
-      const nextLinha: DraftPlanilhaRow[] = [];
-      const nextGoleiros: DraftPlanilhaRow[] = [];
-
-      for (const row of ext.jogadoresLinha || []) {
-        const audit = auditarNomeExtraidoContraAssociados({
-          rawNome: row.nome,
-          associados,
-          preferGoleiro: false,
-          firstTokenCounts,
-        });
-        // Se o atleta vinculado é goleiro no cadastro, encaminha automaticamente para o quadro de Goleiros
-        if (audit.associado && isAtletaGoleiro(audit.associado)) {
-          nextGoleiros.push({
-            localId: makeLocalId('gk'),
-            nomeExtraido: row.nome,
-            associadoId: audit.associado.id,
-            ehGoleiro: true,
-            capas: Math.max(0, Number(row.capas) || 0),
-            gols: Math.max(0, Math.trunc(Number(row.gols) || 0)),
-            jogos: Math.max(0, Math.trunc(Number(row.jogos) || 0)),
-            golsSofridos: 0,
-            observacao: row.observacao || '',
-          });
-        } else {
-          nextLinha.push({
-            localId: makeLocalId('lin'),
-            nomeExtraido: row.nome,
-            associadoId: audit.associado?.id,
-            ehGoleiro: false,
-            capas: Math.max(0, Number(row.capas) || 0),
-            gols: Math.max(0, Math.trunc(Number(row.gols) || 0)),
-            jogos: Math.max(0, Math.trunc(Number(row.jogos) || 0)),
-            golsSofridos: 0,
-            observacao: row.observacao || '',
-          });
-        }
-      }
-
-      for (const row of ext.goleiros || []) {
-        const audit = auditarNomeExtraidoContraAssociados({
-          rawNome: row.nome,
-          associados,
-          preferGoleiro: true,
-          firstTokenCounts,
-        });
+      // Marcação explícita (G)/(Goleiro) OU atleta cadastrado exclusivamente como goleiro -> quadro de Goleiros
+      if (hasGkMarker || (audit.associado && !atuaComoLinha(audit.associado))) {
         nextGoleiros.push({
           localId: makeLocalId('gk'),
-          nomeExtraido: row.nome,
+          nomeExtraido: cleanNome,
           associadoId: audit.associado?.id,
           ehGoleiro: true,
           capas: Math.max(0, Number(row.capas) || 0),
           gols: Math.max(0, Math.trunc(Number(row.gols) || 0)),
           jogos: Math.max(0, Math.trunc(Number(row.jogos) || 0)),
-          golsSofridos: Math.max(0, Math.trunc(Number(row.golsSofridos) || 0)),
+          golsSofridos: 0,
+          observacao: row.observacao || '',
+        });
+      } else {
+        nextLinha.push({
+          localId: makeLocalId('lin'),
+          nomeExtraido: cleanNome,
+          associadoId: audit.associado?.id,
+          ehGoleiro: false,
+          capas: Math.max(0, Number(row.capas) || 0),
+          gols: Math.max(0, Math.trunc(Number(row.gols) || 0)),
+          jogos: Math.max(0, Math.trunc(Number(row.jogos) || 0)),
+          golsSofridos: 0,
           observacao: row.observacao || '',
         });
       }
+    }
 
-      setDraftLinha(nextLinha);
-      setDraftGoleiros(nextGoleiros);
-      setFeedbackMsg({
-        ok: true,
-        text: `Extração concluída: ${nextLinha.length} jogador(es) de linha e ${nextGoleiros.length} goleiro(s) prontos para revisão e vínculo.`,
+    for (const row of ext.goleiros || []) {
+      const cleanNome = stripMarcacaoGoleiro(row.nome) || row.nome;
+      const audit = auditarNomeExtraidoContraAssociados({
+        rawNome: cleanNome,
+        associados,
+        preferGoleiro: true,
+        firstTokenCounts,
       });
+      nextGoleiros.push({
+        localId: makeLocalId('gk'),
+        nomeExtraido: cleanNome,
+        associadoId: audit.associado?.id,
+        ehGoleiro: true,
+        capas: Math.max(0, Number(row.capas) || 0),
+        gols: Math.max(0, Math.trunc(Number(row.gols) || 0)),
+        jogos: Math.max(0, Math.trunc(Number(row.jogos) || 0)),
+        golsSofridos: Math.max(0, Math.trunc(Number(row.golsSofridos) || 0)),
+        observacao: row.observacao || '',
+      });
+    }
+
+    setDraftLinha(nextLinha);
+    setDraftGoleiros(nextGoleiros);
+    setFeedbackMsg({
+      ok: true,
+      text: `Leitura concluída em ${durationSecText} s${fromCache ? ' (cache local)' : ''}: ${nextLinha.length} jogador(es) de linha e ${nextGoleiros.length} goleiro(s) prontos para revisão.`,
+    });
+  };
+
+  const handleCancelExtract = () => {
+    cancelledByUserRef.current = true;
+    abortControllerRef.current?.abort();
+  };
+
+  const handleApplyCrop = async () => {
+    if (!activeImage) return;
+    try {
+      const cropped = await cropImageDataUrl(activeImage.originalDataUrl, cropRect);
+      setAttachedImages((prev) =>
+        prev.map((img) =>
+          img.id === activeImage.id
+            ? {
+                ...img,
+                previewDataUrl: cropped.dataUrl,
+                mimeType: 'image/jpeg',
+                sizeBytes: cropped.sizeBytes,
+                width: cropped.width,
+                height: cropped.height,
+              }
+            : img
+        )
+      );
+      setCropActive(false);
     } catch {
+      setFeedbackMsg({ ok: false, text: 'Não foi possível aplicar o recorte da imagem.' });
+    }
+  };
+
+  const handleExtractPlanBText = () => {
+    const parsed = parseCapasTabelaTextoDeterministico(planBRawText, modoExtracao);
+    if (parsed.jogadoresLinha.length === 0 && parsed.goleiros.length === 0) {
       setFeedbackMsg({
         ok: false,
-        text: 'Erro de comunicação ao extrair a imagem. Você pode adicionar ou editar as linhas manualmente.',
+        text: 'Nenhuma linha reconhecida no texto colado. Confira se cada linha tem o nome e pelo menos um número (ex.: Yuri 10 capas 8 gols).',
+        showPlanBPrompt: true,
       });
+      return;
+    }
+    const payload: ExtractedCapasResponsePayload = {
+      ano: parsed.ano,
+      jogadoresLinha: parsed.jogadoresLinha.map((r) => ({
+        nome: r.nome,
+        capas: r.capas,
+        gols: r.gols,
+        jogos: r.jogos,
+        observacao: r.observacao,
+      })),
+      goleiros: parsed.goleiros.map((r) => ({
+        nome: r.nome,
+        capas: r.capas,
+        gols: r.gols,
+        jogos: r.jogos,
+        golsSofridos: r.golsSofridos,
+        observacao: r.observacao,
+      })),
+    };
+    applyExtractedPayload(payload, '0,1', false);
+    setPlanBPasteOpen(false);
+  };
+
+  const handleExtractImage = async () => {
+    if (attachedImages.length === 0) {
+      setFeedbackMsg({
+        ok: false,
+        text: 'Envie ou cole (Ctrl+V) pelo menos 1 imagem antes de extrair os dados.',
+        showPlanBPrompt: true,
+      });
+      return;
+    }
+    if (isOverImageCountLimit) {
+      setFeedbackMsg({
+        ok: false,
+        text: `Limite máximo de ${MAX_CAPAS_IMAGES} imagens por envio. Remova ${attachedImages.length - MAX_CAPAS_IMAGES} foto(s).`,
+      });
+      return;
+    }
+    if (isOverTotalSizeLimit) {
+      setFeedbackMsg({
+        ok: false,
+        text: `O total das imagens (${formatBytesCompact(totalImagesBytes)}) ultrapassa o limite de 6 MB. Recorte ou remova alguma imagem.`,
+      });
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const offlineErr = classifyCapasExtractError({ online: false });
+      setFeedbackMsg({
+        ok: false,
+        text: offlineErr.message,
+        showPlanBPrompt: true,
+      });
+      return;
+    }
+
+    const startMs = performance.now();
+    setExtracting(true);
+    cancelledByUserRef.current = false;
+    setFeedbackMsg(null);
+
+    try {
+      let currentBatch = attachedImages;
+      if (cropActive && activeImage) {
+        const cropped = await cropImageDataUrl(activeImage.originalDataUrl, cropRect);
+        currentBatch = attachedImages.map((img) =>
+          img.id === activeImage.id
+            ? {
+                ...img,
+                previewDataUrl: cropped.dataUrl,
+                mimeType: 'image/jpeg',
+                sizeBytes: cropped.sizeBytes,
+                width: cropped.width,
+                height: cropped.height,
+              }
+            : img
+        );
+        setAttachedImages(currentBatch);
+        setCropActive(false);
+      }
+
+      const dataUrlsToSend = currentBatch.map((img) => img.previewDataUrl);
+      const batchTotalBytes = currentBatch.reduce((acc, img) => acc + img.sizeBytes, 0);
+      if (batchTotalBytes > MAX_CAPAS_TOTAL_BYTES) {
+        setFeedbackMsg({
+          ok: false,
+          text: `O total das imagens (${formatBytesCompact(batchTotalBytes)}) passa do limite de 6 MB.`,
+        });
+        return;
+      }
+
+      const cacheKey = await computeImageBatchModeHash(dataUrlsToSend, modoExtracao);
+      const cached = extractionCacheRef.current.get(cacheKey);
+      if (cached) {
+        const dur = ((performance.now() - startMs) / 1000).toFixed(1).replace('.', ',');
+        applyExtractedPayload(cached, dur, true);
+        return;
+      }
+
+      const callApiOnce = async (useFallbackModel: boolean) => {
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        let timedOut = false;
+        const timeoutId = window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, 60_000);
+
+        try {
+          const res = await fetch('/api/capas/extract-image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              imageBase64: currentBatch[0]?.previewDataUrl,
+              mimeType: 'image/jpeg',
+              images: currentBatch.map((img) => ({
+                imageBase64: img.previewDataUrl,
+                mimeType: img.mimeType,
+              })),
+              modo: modoExtracao,
+              anoSugerido: selectedYear,
+              useFallbackModel,
+            }),
+          });
+          const contentType = res.headers.get('content-type') || '';
+          const rawText = await res.text();
+          let json: {
+            ok?: boolean;
+            message?: string;
+            extracted?: ExtractedCapasResponsePayload;
+          } | null = null;
+          try {
+            json = JSON.parse(rawText) as {
+              ok?: boolean;
+              message?: string;
+              extracted?: ExtractedCapasResponsePayload;
+            };
+          } catch {
+            json = null;
+          }
+
+          if (!json || !res.ok || !json.ok || !json.extracted) {
+            const classified = classifyCapasExtractError({
+              online: typeof navigator === 'undefined' ? true : navigator.onLine,
+              httpStatus: res.status,
+              contentType,
+              rawBody: rawText,
+              serverMessage: json?.message,
+              isTimeout: timedOut,
+            });
+            return {
+              ok: false as const,
+              retryable: classified.retryable,
+              message: classified.message,
+              httpCode: classified.httpCode ?? res.status,
+            };
+          }
+
+          const hasRows =
+            (json.extracted.jogadoresLinha?.length || 0) > 0 ||
+            (json.extracted.goleiros?.length || 0) > 0;
+          if (!hasRows) {
+            const emptyClassified = classifyCapasExtractError({
+              online: true,
+              httpStatus: 422,
+              serverMessage: 'Nada reconhecido na imagem. Tente recortar só a tabela ou use "Colar texto da tabela".',
+            });
+            return {
+              ok: false as const,
+              retryable: false,
+              message: emptyClassified.message,
+              httpCode: emptyClassified.httpCode,
+            };
+          }
+
+          return { ok: true as const, retryable: false, extracted: json.extracted };
+        } catch (err) {
+          if (cancelledByUserRef.current) {
+            throw err;
+          }
+          const classified = classifyCapasExtractError({
+            online: typeof navigator === 'undefined' ? true : navigator.onLine,
+            isTimeout: timedOut || (err instanceof DOMException && err.name === 'AbortError'),
+            errorMessage: err instanceof Error ? err.message : String(err || ''),
+          });
+          return {
+            ok: false as const,
+            retryable: classified.retryable,
+            message: classified.message,
+            httpCode: classified.httpCode,
+          };
+        } finally {
+          window.clearTimeout(timeoutId);
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+          }
+        }
+      };
+
+      let result = await callApiOnce(false);
+      if (!result.ok && result.retryable && !cancelledByUserRef.current) {
+        result = await callApiOnce(true);
+      }
+
+      if (cancelledByUserRef.current) {
+        setFeedbackMsg({
+          ok: false,
+          text: 'Leitura cancelada pelo usuário.',
+        });
+        return;
+      }
+
+      if (!result.ok || !result.extracted) {
+        setFeedbackMsg({
+          ok: false,
+          text: result.message,
+          httpCode: result.httpCode,
+          showPlanBPrompt: true,
+        });
+        return;
+      }
+
+      extractionCacheRef.current.set(cacheKey, result.extracted);
+      const dur = ((performance.now() - startMs) / 1000).toFixed(1).replace('.', ',');
+      applyExtractedPayload(result.extracted, dur, false);
+    } catch (err) {
+      if (cancelledByUserRef.current) {
+        setFeedbackMsg({ ok: false, text: 'Leitura cancelada pelo usuário.' });
+      } else {
+        const classified = classifyCapasExtractError({
+          online: typeof navigator === 'undefined' ? true : navigator.onLine,
+          errorMessage: err instanceof Error ? err.message : String(err || ''),
+        });
+        setFeedbackMsg({
+          ok: false,
+          text: classified.message,
+          httpCode: classified.httpCode,
+          showPlanBPrompt: true,
+        });
+      }
     } finally {
       setExtracting(false);
+      abortControllerRef.current = null;
     }
   };
 
@@ -415,6 +870,38 @@ export function CapasImagemImportPanel({
     }));
   };
 
+  const handleCreateProfileForRow = async (row: DraftPlanilhaRow, isGk: boolean) => {
+    const cleanNome = stripMarcacaoGoleiro(row.nomeExtraido) || row.nomeExtraido.trim();
+    if (!cleanNome || !onCreateAssociadoWithInvite) return;
+    setCreatingProfileRowId(row.localId);
+    try {
+      const { associado, inviteUrl } = await onCreateAssociadoWithInvite({
+        nome: cleanNome,
+        apelido: cleanNome,
+        ehGoleiro: isGk || isMarcacaoGoleiro(row.nomeExtraido, { observacao: row.observacao }),
+      });
+      const updater = (prev: DraftPlanilhaRow[]) =>
+        prev.map((item) =>
+          item.localId === row.localId
+            ? { ...item, nomeExtraido: cleanNome, associadoId: associado.id }
+            : item
+        );
+      if (isGk) setDraftGoleiros(updater);
+      else setDraftLinha(updater);
+      void copiarTextoSeguro(inviteUrl);
+      setCreatedInviteByRow((prev) => ({
+        ...prev,
+        [row.localId]: { url: inviteUrl, nome: associado.apelido || associado.nome },
+      }));
+      setAssignedFeedbackIds((prev) => ({
+        ...prev,
+        [row.localId]: `Perfil "${associado.apelido || associado.nome}" criado e link copiado!`,
+      }));
+    } finally {
+      setCreatingProfileRowId(null);
+    }
+  };
+
   const handleAddEmptyRow = (isGk: boolean) => {
     const newRow: DraftPlanilhaRow = {
       localId: makeLocalId(isGk ? 'gk' : 'lin'),
@@ -455,12 +942,14 @@ export function CapasImagemImportPanel({
       row: DraftPlanilhaRow,
       ehGoleiro: boolean
     ): PlanilhaAnualAtletaRegistro | null => {
-      const cleanName = row.nomeExtraido.trim();
+      const isGkFinal =
+        ehGoleiro || isMarcacaoGoleiro(row.nomeExtraido, { observacao: row.observacao });
+      const cleanName = stripMarcacaoGoleiro(row.nomeExtraido) || row.nomeExtraido.trim();
       const audit = auditarNomeExtraidoContraAssociados({
         rawNome: cleanName,
         associados,
         explicitAssociadoId: row.associadoId,
-        preferGoleiro: ehGoleiro,
+        preferGoleiro: isGkFinal,
         firstTokenCounts,
       });
       const resolvedId = row.associadoId || audit.associado?.id;
@@ -468,18 +957,18 @@ export function CapasImagemImportPanel({
       if (!nomeFinal && !resolvedId) return null;
 
       return {
-        id: row.localId.startsWith('plan-') ? row.localId : `plan-${selectedYear}-${makeLocalId(ehGoleiro ? 'gk' : 'lin')}`,
+        id: row.localId.startsWith('plan-') ? row.localId : `plan-${selectedYear}-${makeLocalId(isGkFinal ? 'gk' : 'lin')}`,
         ano: selectedYear,
         nomeExtraido: nomeFinal,
         ...(resolvedId ? { associadoId: resolvedId } : {}),
-        ehGoleiro,
+        ehGoleiro: isGkFinal,
         capas: Math.max(0, Number(row.capas) || 0),
         gols: Math.max(0, Math.trunc(Number(row.gols) || 0)),
         jogos: Math.max(0, Math.trunc(Number(row.jogos) || 0)),
-        ...(ehGoleiro
+        ...(isGkFinal
           ? { golsSofridos: Math.max(0, Math.trunc(Number(row.golsSofridos) || 0)) }
           : {}),
-        origemImagem: Boolean(imagePreviewUrl),
+        origemImagem: attachedImages.length > 0,
         ...(row.observacao.trim() || obsPrefix
           ? { observacao: row.observacao.trim() || obsPrefix }
           : {}),
@@ -487,14 +976,10 @@ export function CapasImagemImportPanel({
       };
     };
 
-    const novosLinha = draftLinha
-      .map((r) => toRegistro(r, false))
-      .filter((x): x is PlanilhaAnualAtletaRegistro => Boolean(x));
-    const novosGoleiros = draftGoleiros
-      .map((r) => toRegistro(r, true))
-      .filter((x): x is PlanilhaAnualAtletaRegistro => Boolean(x));
-
-    const novosTodos = [...novosLinha, ...novosGoleiros];
+    const novosTodos = [
+      ...draftLinha.map((r) => toRegistro(r, false)),
+      ...draftGoleiros.map((r) => toRegistro(r, true)),
+    ].filter((x): x is PlanilhaAnualAtletaRegistro => Boolean(x));
     if (novosTodos.length === 0) {
       setFeedbackMsg({
         ok: false,
@@ -508,10 +993,12 @@ export function CapasImagemImportPanel({
         ? planilhaRegistros.filter((r) => Number(r.ano) !== selectedYear)
         : planilhaRegistros;
 
+    const novosLinhaCount = novosTodos.filter((r) => !r.ehGoleiro).length;
+    const novosGoleirosCount = novosTodos.filter((r) => r.ehGoleiro).length;
     onSavePlanilhaRegistros([...baseRestante, ...novosTodos]);
     setFeedbackMsg({
       ok: true,
-      text: `Salvo com sucesso em ${selectedYear}: ${novosLinha.length} jogador(es) de linha e ${novosGoleiros.length} goleiro(s) (quadros independentes).`,
+      text: `Salvo com sucesso em ${selectedYear}: ${novosLinhaCount} jogador(es) de linha e ${novosGoleirosCount} goleiro(s) (quadros independentes).`,
     });
   };
 
@@ -521,8 +1008,8 @@ export function CapasImagemImportPanel({
 
   const renderReviewTable = (rows: DraftPlanilhaRow[], isGk: boolean) => {
     const orderedOptions = [...associadosOrdenados].sort((a, b) => {
-      const aMatch = isAtletaGoleiro(a) === isGk ? 0 : 1;
-      const bMatch = isAtletaGoleiro(b) === isGk ? 0 : 1;
+      const aMatch = (isGk ? atuaComoGoleiro(a) : atuaComoLinha(a)) ? 0 : 1;
+      const bMatch = (isGk ? atuaComoGoleiro(b) : atuaComoLinha(b)) ? 0 : 1;
       if (aMatch !== bMatch) return aMatch - bMatch;
       return (a.apelido || a.nome).localeCompare(b.apelido || b.nome, 'pt-BR');
     });
@@ -639,7 +1126,7 @@ export function CapasImagemImportPanel({
                         {orderedOptions.map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.apelido || a.nome} ({a.nome})
-                            {isAtletaGoleiro(a) ? ' [Goleiro]' : ''}
+                            {a.jogaLinhaEGol ? ' [Linha + Gol]' : isAtletaGoleiro(a) ? ' [Goleiro]' : ''}
                           </option>
                         ))}
                       </select>
@@ -771,8 +1258,53 @@ export function CapasImagemImportPanel({
                           </span>
                         </button>
                       )}
+
+                      {!resolvedAssoc && row.nomeExtraido.trim() && onCreateAssociadoWithInvite && (
+                        <button
+                          type="button"
+                          disabled={creatingProfileRowId === row.localId}
+                          onClick={() => void handleCreateProfileForRow(row, isGk)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-[#A3E635] font-extrabold cursor-pointer inline-flex items-center gap-1 disabled:opacity-60"
+                        >
+                          {creatingProfileRowId === row.localId ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <UserPlus className="w-3 h-3" />
+                          )}
+                          <span>Criar novo perfil + convite</span>
+                        </button>
+                      )}
                     </div>
                   </div>
+                  {createdInviteByRow[row.localId] && (
+                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/35 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-emerald-700 dark:text-[#A3E635] truncate">
+                        Convite gerado para {createdInviteByRow[row.localId].nome}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void copiarTextoSeguro(createdInviteByRow[row.localId].url)}
+                          className="px-2 py-0.5 rounded bg-white dark:bg-[#071716] border border-emerald-500/30 font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          Copiar link
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            compartilharTextoWhatsApp(
+                              'Convite Baba da Chácara',
+                              `Olá ${createdInviteByRow[row.localId].nome}! Seu perfil no app do Baba da Chácara foi criado. Acesse e complete seu cadastro aqui:\n${createdInviteByRow[row.localId].url}`
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-[#25D366] text-[#071716] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>WhatsApp</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -829,56 +1361,262 @@ export function CapasImagemImportPanel({
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-1 rounded-lg bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635] text-[11px] font-extrabold inline-flex items-center gap-1.5">
                 <ClipboardPaste className="w-3.5 h-3.5" />
-                <span>Pressione Ctrl+V para colar um print</span>
+                <span>Ctrl+V ou até {MAX_CAPAS_IMAGES} fotos (máx. 6 MB)</span>
               </span>
-              {imageLabel && (
-                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                  {imageLabel}
+              {attachedImages.length > 0 && (
+                <span
+                  className={`text-[11px] font-mono font-bold ${
+                    isOverTotalSizeLimit || isOverImageCountLimit
+                      ? 'text-red-600 dark:text-red-300'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {attachedImages.length}/{MAX_CAPAS_IMAGES} foto(s) · {formatBytesCompact(totalImagesBytes)} / 6,00 MB
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Aceita print de planilha, WhatsApp, Excel ou imagem PNG/JPG/WebP. Arraste aqui ou
-              selecione do aparelho.
+              Cada imagem é reduzida no navegador (máx. 1600 px, JPEG 0,8). Aceita até {MAX_CAPAS_IMAGES} fotos por vez (total até 6 MB).
             </p>
           </div>
 
-          {imagePreviewUrl ? (
-            <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-emerald-900/60 bg-black/20">
-              <img
-                src={imagePreviewUrl}
-                alt="Prévia da imagem para leitura de Capas e Artilheiros"
-                className="w-full max-h-64 object-contain bg-[#071716]"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setImagePreviewUrl('');
-                  setImageLabel('');
-                }}
-                aria-label="Remover imagem selecionada"
-                className="absolute top-2 right-2 w-8 h-8 rounded-lg bg-black/70 text-white flex items-center justify-center cursor-pointer hover:bg-red-600"
-              >
-                <X className="w-4 h-4" />
-              </button>
+          {attachedImages.length > 0 ? (
+            <div className="space-y-2.5">
+              {/* Lista de miniaturas com tamanho final */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {attachedImages.map((img, idx) => {
+                  const isActive = activeImage?.id === img.id;
+                  return (
+                    <div
+                      key={img.id}
+                      onClick={() => {
+                        setActiveImageId(img.id);
+                        setCropActive(false);
+                      }}
+                      className={`relative rounded-xl border p-1.5 cursor-pointer transition-colors ${
+                        isActive
+                          ? 'border-[#A3E635] bg-[#A3E635]/10'
+                          : 'border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422]'
+                      }`}
+                    >
+                      <img
+                        src={img.previewDataUrl}
+                        alt={img.label}
+                        className="w-full h-16 object-cover rounded-lg bg-[#071716]"
+                      />
+                      <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
+                        <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-mono font-bold text-emerald-700 dark:text-[#A3E635] shrink-0">
+                          {formatBytesCompact(img.sizeBytes)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveAttachedImage(img.id);
+                        }}
+                        aria-label={`Remover ${img.label}`}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center shadow cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {(isOverImageCountLimit || isOverTotalSizeLimit) && (
+                <div className="rounded-xl bg-red-500/15 border border-red-500/45 px-3 py-2 text-[11px] font-bold text-red-700 dark:text-red-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isOverImageCountLimit
+                      ? `Você anexou ${attachedImages.length} fotos (limite de ${MAX_CAPAS_IMAGES} por envio). Remova o excedente.`
+                      : `Total de ${formatBytesCompact(totalImagesBytes)} ultrapassa o limite de 6 MB. Recorte a tabela ou remova uma foto.`}
+                  </span>
+                </div>
+              )}
+
+              {activeImage && (
+                <>
+                  <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-emerald-900/60 bg-[#071716] flex items-center justify-center">
+                    <div className="relative inline-block max-w-full">
+                      <img
+                        src={cropActive ? activeImage.originalDataUrl : activeImage.previewDataUrl}
+                        alt="Prévia da imagem para leitura de Capas e Artilheiros"
+                        className="max-h-56 w-auto object-contain block"
+                      />
+                      {cropActive && (
+                        <div
+                          className="absolute border-2 border-[#A3E635] shadow-[0_0_0_9999px_rgba(0,0,0,0.55)] pointer-events-none"
+                          style={{
+                            top: `${cropRect.top}%`,
+                            right: `${cropRect.right}%`,
+                            bottom: `${cropRect.bottom}%`,
+                            left: `${cropRect.left}%`,
+                          }}
+                        />
+                      )}
+                    </div>
+                    <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/75 text-[10px] font-mono text-[#A3E635]">
+                      {activeImage.width}×{activeImage.height}px · {formatBytesCompact(activeImage.sizeBytes)}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCropActive((prev) => !prev)}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                        cropActive
+                          ? 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
+                          : 'bg-white dark:bg-[#0C2422] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-emerald-900/60'
+                      }`}
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      <span>Recortar só a tabela</span>
+                    </button>
+
+                    {cropActive && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleApplyCrop()}
+                          className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Aplicar recorte
+                        </button>
+                        {activeImage.previewDataUrl !== activeImage.originalDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAttachedImages((prev) =>
+                                prev.map((img) =>
+                                  img.id === activeImage.id
+                                    ? {
+                                        ...img,
+                                        previewDataUrl: img.originalDataUrl,
+                                        sizeBytes: estimateDataUrlBytes(img.originalDataUrl),
+                                      }
+                                    : img
+                                )
+                              );
+                              setCropRect({ top: 5, right: 5, bottom: 5, left: 5 });
+                            }}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-[#112E2B] text-slate-800 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Restaurar</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {cropActive && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-[10px]">
+                      <label className="space-y-0.5">
+                        <span className="font-bold text-slate-500">Topo ({cropRect.top}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={80}
+                          value={cropRect.top}
+                          onChange={(e) =>
+                            setCropRect((p) => ({
+                              ...p,
+                              top: Math.min(Number(e.target.value), 90 - p.bottom),
+                            }))
+                          }
+                          className="w-full accent-[#A3E635]"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-bold text-slate-500">Baixo ({cropRect.bottom}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={80}
+                          value={cropRect.bottom}
+                          onChange={(e) =>
+                            setCropRect((p) => ({
+                              ...p,
+                              bottom: Math.min(Number(e.target.value), 90 - p.top),
+                            }))
+                          }
+                          className="w-full accent-[#A3E635]"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-bold text-slate-500">Esquerda ({cropRect.left}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={80}
+                          value={cropRect.left}
+                          onChange={(e) =>
+                            setCropRect((p) => ({
+                              ...p,
+                              left: Math.min(Number(e.target.value), 90 - p.right),
+                            }))
+                          }
+                          className="w-full accent-[#A3E635]"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="font-bold text-slate-500">Direita ({cropRect.right}%)</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={80}
+                          value={cropRect.right}
+                          onChange={(e) =>
+                            setCropRect((p) => ({
+                              ...p,
+                              right: Math.min(Number(e.target.value), 90 - p.left),
+                            }))
+                          }
+                          className="w-full accent-[#A3E635]"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           ) : (
             <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
-              Nenhuma imagem carregada ainda — cole com <strong>Ctrl+V</strong> ou envie abaixo.
+              Nenhuma imagem carregada ainda — cole com <strong>Ctrl+V</strong> ou escolha até 4 fotos abaixo.
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-2">
             <label className="min-h-[40px] px-4 py-2 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-xs font-extrabold text-slate-800 dark:text-white inline-flex items-center gap-1.5 cursor-pointer hover:border-[#A3E635]">
               <Upload className="w-3.5 h-3.5 text-[#65A30D] dark:text-[#A3E635]" />
-              <span>Escolher imagem</span>
+              <span>Escolher imagem(ns)</span>
               <input
                 type="file"
+                multiple
                 accept="image/png,image/jpeg,image/webp"
                 onChange={handleFileInputChange}
                 className="sr-only"
               />
             </label>
+
+            <button
+              type="button"
+              onClick={() => setPlanBPasteOpen((prev) => !prev)}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                planBPasteOpen
+                  ? 'bg-[#A3E635] text-[#071716] border-[#A3E635]'
+                  : 'bg-white dark:bg-[#0C2422] border-slate-200 dark:border-emerald-900/60 text-slate-800 dark:text-slate-100 hover:border-[#A3E635]'
+              }`}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>Colar texto da tabela</span>
+            </button>
 
             {savedForYear.length > 0 && (
               <button
@@ -947,49 +1685,136 @@ export function CapasImagemImportPanel({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={extracting || !imagePreviewUrl}
-            onClick={() => void handleExtractImage()}
-            className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
-          >
-            {extracting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={extracting || attachedImages.length === 0 || isOverImageCountLimit || isOverTotalSizeLimit}
+              onClick={() => void handleExtractImage()}
+              className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+            >
+              {extracting ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              <span>
+                {extracting
+                  ? `Lendo ${attachedImages.length} imagem(ns)… ${elapsedSec}s`
+                  : attachedImages.length > 1
+                  ? `Extrair dados das ${attachedImages.length} imagens`
+                  : 'Extrair dados da imagem para revisão'}
+              </span>
+            </button>
+            {extracting && (
+              <button
+                type="button"
+                onClick={handleCancelExtract}
+                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-600 dark:text-red-300 text-xs font-extrabold cursor-pointer"
+              >
+                Cancelar
+              </button>
             )}
-            <span>
-              {extracting
-                ? 'Lendo imagem e conferindo Auditoria de Títulos...'
-                : 'Extrair dados da imagem para revisão'}
-            </span>
-          </button>
+          </div>
         </div>
       </div>
 
       {feedbackMsg && (
         <div
-          className={`rounded-xl px-3.5 py-2.5 border text-xs font-semibold flex items-center justify-between gap-2 ${
+          className={`rounded-xl px-3.5 py-3 border text-xs font-semibold space-y-2 ${
             feedbackMsg.ok
               ? 'bg-[#A3E635]/15 border-[#A3E635]/50 text-emerald-900 dark:text-[#A3E635]'
-              : 'bg-amber-500/15 border-amber-500/45 text-amber-800 dark:text-amber-200'
+              : 'bg-amber-500/15 border-amber-500/45 text-amber-900 dark:text-amber-200'
           }`}
         >
-          <span className="inline-flex items-center gap-2">
-            {feedbackMsg.ok ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            )}
-            <span>{feedbackMsg.text}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setFeedbackMsg(null)}
-            className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2">
+              {feedbackMsg.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <div className="space-y-0.5">
+                <p>{feedbackMsg.text}</p>
+                {typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0 && (
+                  <p className="text-[10px] font-mono opacity-80">
+                    Código recebido: HTTP {feedbackMsg.httpCode}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFeedbackMsg(null)}
+              className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {!feedbackMsg.ok && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPlanBPasteOpen(true)}
+                className="min-h-[34px] px-3 py-1.5 rounded-lg bg-[#A3E635] hover:bg-[#84CC16] text-[#071716] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>Colar texto da tabela</span>
+              </button>
+              <span className="text-[11px] opacity-85">
+                ou adicione/edite as linhas manualmente nas tabelas abaixo.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PLANO B VISÍVEL: Colar texto da tabela (extração instantânea sem IA) */}
+      {planBPasteOpen && (
+        <div className="rounded-2xl border border-[#A3E635]/60 bg-[#A3E635]/10 dark:bg-[#071716]/90 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-display text-sm font-extrabold text-slate-900 dark:text-[#A3E635] flex items-center gap-1.5">
+                <ClipboardPaste className="w-4 h-4" />
+                <span>Plano B · Colar texto da tabela (sem IA)</span>
+              </h4>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Cole o texto copiado do WhatsApp, Excel ou planilha (ex.: &quot;1. Yuri 10 capas 8 gols 12 jogos&quot; ou colunas separadas por espaço/Tab). Para goleiros, use uma linha &quot;Goleiros&quot; ou &quot;(G)&quot;.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPlanBPasteOpen(false)}
+              className="p-1 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-[#112E2B] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <textarea
+            rows={6}
+            data-capas-plan-b="true"
+            value={planBRawText}
+            onChange={(e) => setPlanBRawText(e.target.value)}
+            placeholder={`Exemplo:\n1. Yuri   12   9   15\n2. Ronyelton - 10 capas - 11 gols - 14 jogos\n\nGoleiros\nDinho (G)   8   0   14   18`}
+            className="w-full p-3 rounded-xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] font-mono text-xs text-slate-900 dark:text-white"
+          />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPlanBPasteOpen(false)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#112E2B] text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              Fechar
+            </button>
+            <button
+              type="button"
+              disabled={!planBRawText.trim()}
+              onClick={handleExtractPlanBText}
+              className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#A3E635] hover:bg-[#84CC16] disabled:opacity-50 text-[#071716] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Extrair instantaneamente para revisão</span>
+            </button>
+          </div>
         </div>
       )}
 
