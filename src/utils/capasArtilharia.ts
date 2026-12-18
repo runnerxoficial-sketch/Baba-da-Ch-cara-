@@ -1140,6 +1140,7 @@ export type CapasExtractErrorCategory =
   | 'route_missing'
   | 'payload_too_large'
   | 'api_key'
+  | 'config'
   | 'quota'
   | 'timeout'
   | 'unrecognized'
@@ -1177,6 +1178,7 @@ export function classifyCapasExtractError(params: {
   contentType?: string;
   rawBody?: string;
   serverMessage?: string;
+  serverCode?: string;
   isTimeout?: boolean;
   errorMessage?: string;
 }): CapasExtractClassifiedError {
@@ -1204,12 +1206,36 @@ export function classifyCapasExtractError(params: {
     rawLower.startsWith('<html') ||
     (rawLower.includes('<html') && rawLower.includes('<body'));
 
-  if (status === 404 || looksLikeHtml) {
+  const serverCode = (params.serverCode || '').trim().toUpperCase();
+  if (serverCode === 'CONFIG_IA_INVALIDA' || serverCode === 'CHAVE_IA_AUSENTE') {
+    return {
+      category: serverCode === 'CHAVE_IA_AUSENTE' ? 'api_key' : 'config',
+      message:
+        serverMsg ||
+        'A configuração/modelo de leitura de imagens está indisponível no servidor. Use "Colar texto da tabela".',
+      httpCode: status ?? 502,
+      retryable: false,
+    };
+  }
+
+  // HTML só significa rota ausente quando a resposta é 404 ou a SPA (200).
+  // HTML com 502/504 é página de erro temporário do servidor/proxy.
+  if (status === 404 || (looksLikeHtml && (status === 200 || status === undefined))) {
     return {
       category: 'route_missing',
       message: 'O servidor deste site não tem a leitura de imagens. Publique a versão mais recente.',
       httpCode: status ?? 404,
       retryable: false,
+    };
+  }
+
+  if (looksLikeHtml && status !== undefined && status >= 500 && status !== 504) {
+    return {
+      category: 'server',
+      message:
+        'O servidor de leitura de imagens falhou temporariamente. Tente novamente em instantes ou use "Colar texto da tabela".',
+      httpCode: status,
+      retryable: true,
     };
   }
 
@@ -1272,7 +1298,7 @@ export function classifyCapasExtractError(params: {
         serverMsg ||
         'Tempo esgotado na leitura da imagem. Tente enviar menos imagens por vez ou use "Colar texto da tabela".',
       httpCode: status ?? 504,
-      retryable: true,
+      retryable: false,
     };
   }
 

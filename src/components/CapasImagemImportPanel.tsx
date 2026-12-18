@@ -42,6 +42,11 @@ import {
   stripMarcacaoGoleiro,
 } from '../utils/tournamentEngine';
 import { compartilharTextoWhatsApp, copiarTextoSeguro } from '../utils/whatsappShare';
+import {
+  buildCapasExtractRequestBody,
+  CapasImageMimeType,
+  resolveDataUrlMimeType,
+} from '../utils/capasExtractShared';
 
 interface CapasImagemImportPanelProps {
   selectedYear: number;
@@ -92,7 +97,7 @@ function makeLocalId(prefix: string): string {
 
 async function fileToOptimizedImageDataUrl(file: Blob): Promise<{
   dataUrl: string;
-  mimeType: 'image/jpeg';
+  mimeType: CapasImageMimeType;
   sizeBytes: number;
   width: number;
   height: number;
@@ -126,9 +131,10 @@ async function fileToOptimizedImageDataUrl(file: Blob): Promise<{
   canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
+    // Sem canvas, a foto vai como veio: declarar o mime real dela.
     return {
       dataUrl: rawDataUrl,
-      mimeType: 'image/jpeg',
+      mimeType: resolveDataUrlMimeType(rawDataUrl, file.type),
       sizeBytes: estimateDataUrlBytes(rawDataUrl),
       width: targetW,
       height: targetH,
@@ -150,7 +156,7 @@ async function fileToOptimizedImageDataUrl(file: Blob): Promise<{
 async function cropImageDataUrl(
   sourceDataUrl: string,
   rectPct: { top: number; right: number; bottom: number; left: number }
-): Promise<{ dataUrl: string; sizeBytes: number; width: number; height: number }> {
+): Promise<{ dataUrl: string; mimeType: CapasImageMimeType; sizeBytes: number; width: number; height: number }> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.onload = () => resolve(el);
@@ -175,6 +181,7 @@ async function cropImageDataUrl(
   if (!ctx) {
     return {
       dataUrl: sourceDataUrl,
+      mimeType: resolveDataUrlMimeType(sourceDataUrl),
       sizeBytes: estimateDataUrlBytes(sourceDataUrl),
       width: dw,
       height: dh,
@@ -186,6 +193,7 @@ async function cropImageDataUrl(
   const croppedUrl = canvas.toDataURL('image/jpeg', CAPAS_JPEG_QUALITY);
   return {
     dataUrl: croppedUrl,
+    mimeType: 'image/jpeg',
     sizeBytes: estimateDataUrlBytes(croppedUrl),
     width: dw,
     height: dh,
@@ -257,6 +265,7 @@ export function CapasImagemImportPanel({
     ok: boolean;
     text: string;
     httpCode?: number;
+    errorCode?: string;
     showPlanBPrompt?: boolean;
   } | null>(null);
   const [planBPasteOpen, setPlanBPasteOpen] = useState(false);
@@ -541,7 +550,7 @@ export function CapasImagemImportPanel({
             ? {
                 ...img,
                 previewDataUrl: cropped.dataUrl,
-                mimeType: 'image/jpeg',
+                mimeType: cropped.mimeType,
                 sizeBytes: cropped.sizeBytes,
                 width: cropped.width,
                 height: cropped.height,
@@ -678,28 +687,27 @@ export function CapasImagemImportPanel({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: controller.signal,
-            body: JSON.stringify({
-              imageBase64: currentBatch[0]?.previewDataUrl,
-              mimeType: 'image/jpeg',
-              images: currentBatch.map((img) => ({
-                imageBase64: img.previewDataUrl,
-                mimeType: img.mimeType,
-              })),
-              modo: modoExtracao,
-              anoSugerido: selectedYear,
-              useFallbackModel,
-            }),
+            body: JSON.stringify(
+              buildCapasExtractRequestBody({
+                images: currentBatch,
+                modo: modoExtracao,
+                anoSugerido: selectedYear,
+                useFallbackModel,
+              })
+            ),
           });
           const contentType = res.headers.get('content-type') || '';
           const rawText = await res.text();
           let json: {
             ok?: boolean;
+            code?: string;
             message?: string;
             extracted?: ExtractedCapasResponsePayload;
           } | null = null;
           try {
             json = JSON.parse(rawText) as {
               ok?: boolean;
+              code?: string;
               message?: string;
               extracted?: ExtractedCapasResponsePayload;
             };
@@ -714,6 +722,7 @@ export function CapasImagemImportPanel({
               contentType,
               rawBody: rawText,
               serverMessage: json?.message,
+              serverCode: json?.code,
               isTimeout: timedOut,
             });
             return {
@@ -721,6 +730,7 @@ export function CapasImagemImportPanel({
               retryable: classified.retryable,
               message: classified.message,
               httpCode: classified.httpCode ?? res.status,
+              errorCode: json?.code,
             };
           }
 
@@ -738,6 +748,7 @@ export function CapasImagemImportPanel({
               retryable: false,
               message: emptyClassified.message,
               httpCode: emptyClassified.httpCode,
+              errorCode: 'NADA_RECONHECIDO',
             };
           }
 
@@ -756,6 +767,7 @@ export function CapasImagemImportPanel({
             retryable: classified.retryable,
             message: classified.message,
             httpCode: classified.httpCode,
+            errorCode: undefined as string | undefined,
           };
         } finally {
           window.clearTimeout(timeoutId);
@@ -783,6 +795,7 @@ export function CapasImagemImportPanel({
           ok: false,
           text: result.message,
           httpCode: result.httpCode,
+          errorCode: result.errorCode,
           showPlanBPrompt: true,
         });
         return;
@@ -1735,9 +1748,13 @@ export function CapasImagemImportPanel({
               )}
               <div className="space-y-0.5">
                 <p>{feedbackMsg.text}</p>
-                {typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0 && (
+                {(feedbackMsg.errorCode ||
+                  (typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0)) && (
                   <p className="text-[10px] font-mono opacity-80">
-                    Código recebido: HTTP {feedbackMsg.httpCode}
+                    Código do erro: {feedbackMsg.errorCode || 'SEM_CODIGO'}
+                    {typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0
+                      ? ` · HTTP ${feedbackMsg.httpCode}`
+                      : ''}
                   </p>
                 )}
               </div>
