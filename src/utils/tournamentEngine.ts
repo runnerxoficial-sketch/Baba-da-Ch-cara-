@@ -1048,6 +1048,31 @@ export function calcularSelecaoRodada(
   return result;
 }
 
+/**
+ * A tabela manual/importada antiga nunca pode ficar por cima do cálculo dos
+ * jogos: havendo qualquer jogo classificatório finalizado com placar, a
+ * classificação é sempre calculada automaticamente dos jogos encerrados
+ * (excluindo a Grande Final) e a importada é ignorada.
+ */
+export function classificacaoImportadaDeveSerIgnorada(jogos: Jogo[] = []): boolean {
+  return jogos.some(
+    (j) =>
+      j.fase !== 'final' &&
+      j.status === 'finalizado' &&
+      j.placarMandante !== null &&
+      j.placarVisitante !== null
+  );
+}
+
+export function resolverClassificacaoImportadaEfetiva(
+  jogos: Jogo[] = [],
+  classificacaoImportada?: ClassificacaoImportadaItem[] | null
+): ClassificacaoImportadaItem[] | null {
+  if (!classificacaoImportada || classificacaoImportada.length === 0) return null;
+  if (classificacaoImportadaDeveSerIgnorada(jogos)) return null;
+  return classificacaoImportada;
+}
+
 export function calcularClassificacaoComImportada(
   times: TimeCampeonato[],
   jogos: Jogo[],
@@ -1055,12 +1080,16 @@ export function calcularClassificacaoComImportada(
   sumulas: SumulaJogo[] = [],
   classificacaoImportada?: ClassificacaoImportadaItem[] | null
 ): ClassificacaoResultado {
-  if (!classificacaoImportada || classificacaoImportada.length === 0) {
+  const importadaEfetiva = resolverClassificacaoImportadaEfetiva(
+    jogos,
+    classificacaoImportada
+  );
+  if (!importadaEfetiva) {
     return calcularClassificacaoCompleta(times, jogos, eventos, sumulas);
   }
   const autoRes = calcularClassificacaoCompleta(times, jogos, eventos, sumulas);
   const autoMap = new Map(autoRes.linhas.map((l) => [l.time.id, l]));
-  const importMap = new Map(classificacaoImportada.map((c) => [c.timeId, c]));
+  const importMap = new Map(importadaEfetiva.map((c) => [c.timeId, c]));
   const linhas: ClassificacaoLinha[] = times
     .map((time) => {
       const imp = importMap.get(time.id);
@@ -1199,6 +1228,40 @@ export function isValidIsoDateYmd(raw?: string | null): boolean {
   );
 }
 
+/**
+ * Resgata a data de um `rotuloData` gravado (ex.: "12/12 (Sáb) · 15:50",
+ * "12/12/2026", "2026-12-12") quando o `dataIso` está faltando/inválido.
+ * Proteção extra de exibição/agrupamento; a correção definitiva dos dados é
+ * a normalização pelo numeroJogo (normalizacao12Edicao.ts).
+ */
+export function extrairDataIsoDeRotulo(
+  rotulo?: string | null,
+  anoPadrao = 2026
+): string | null {
+  if (!rotulo) return null;
+  const isoMatch = rotulo.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (isoMatch && isValidIsoDateYmd(isoMatch[0])) return isoMatch[0];
+  const brFull = rotulo.match(/\b(\d{2})\/(\d{2})\/(\d{4})\b/);
+  if (brFull) {
+    const candidate = `${brFull[3]}-${brFull[2]}-${brFull[1]}`;
+    return isValidIsoDateYmd(candidate) ? candidate : null;
+  }
+  const brShort = rotulo.match(/\b(\d{2})\/(\d{2})\b/);
+  if (brShort) {
+    const candidate = `${anoPadrao}-${brShort[2]}-${brShort[1]}`;
+    return isValidIsoDateYmd(candidate) ? candidate : null;
+  }
+  return null;
+}
+
+export function dataIsoEfetivaJogo(
+  jogo: Pick<Jogo, 'dataIso' | 'rotuloData'>,
+  anoPadrao = 2026
+): string | null {
+  if (isValidIsoDateYmd(jogo.dataIso)) return jogo.dataIso!.trim().slice(0, 10);
+  return extrairDataIsoDeRotulo(jogo.rotuloData, anoPadrao);
+}
+
 export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
   const validGames = jogos.filter((j) => {
     const r = Number(j.rodada) || 0;
@@ -1243,8 +1306,9 @@ export function getDiasDeVotacao(jogos: Jogo[] = []): DiaDeVotacaoInfo[] {
   const undatedGames: Jogo[] = [];
 
   for (const j of cleanGames) {
-    if (isValidIsoDateYmd(j.dataIso)) {
-      const iso = j.dataIso!.trim().slice(0, 10);
+    // dataIso válido manda; se faltar, resgata a data do rotuloData gravado.
+    const iso = dataIsoEfetivaJogo(j);
+    if (iso) {
       const arr = gamesByDateIso.get(iso) || [];
       arr.push(j);
       gamesByDateIso.set(iso, arr);

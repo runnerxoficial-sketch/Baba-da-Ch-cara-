@@ -1,11 +1,17 @@
 import 'dotenv/config';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {
+  classifyGeminiCapasError,
+  getGeminiErrorStatus,
+  isTransientGeminiError,
+  parseGeminiJsonObject,
+} from './src/utils/capasExtractShared.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,19 +61,43 @@ function getGeminiClient(): GoogleGenAI | null {
 async function generateContentWithFallback(
   ai: GoogleGenAI,
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
-  options?: { preferFallback?: boolean }
+  options?: {
+    preferFallback?: boolean;
+    logLabel?: string;
+    logContext?: Record<string, string | number | boolean>;
+  }
 ) {
   const models = resolveGeminiModels(Boolean(options?.preferFallback));
   let lastError: unknown;
-  for (const model of models) {
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const startedAt = Date.now();
     try {
       const response = await ai.models.generateContent({
         ...params,
         model,
       });
+      if (options?.logLabel) {
+        console.info(
+          `[${options.logLabel}] ok model=${model} durationMs=${Date.now() - startedAt}`,
+          options.logContext || {}
+        );
+      }
       return { response, modelUsed: model };
     } catch (err) {
       lastError = err;
+      const status = getGeminiErrorStatus(err);
+      const transient = isTransientGeminiError(err);
+      if (options?.logLabel) {
+        // Log sem imagem, sem chave e sem corpo da resposta.
+        console.error(
+          `[${options.logLabel}] erro model=${model} status=${status || 'sem_status'} transient=${transient} durationMs=${Date.now() - startedAt}`,
+          options.logContext || {}
+        );
+      }
+      // Modelo reserva só em erro transitório; configuração/chave/modelo
+      // inexistente repetiria o mesmo erro e só gastaria tempo/cota.
+      if (!transient || i === models.length - 1) break;
     }
   }
   throw lastError instanceof Error ? lastError : new Error('Falha ao chamar o modelo Gemini.');
@@ -237,6 +267,47 @@ const EXTRACTION_SCHEMA = {
   },
 };
 
+
+const CAPAS_EXTRACTION_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    ano: { type: Type.INTEGER },
+    edicaoTitulo: { type: Type.STRING },
+    competenciaLabel: { type: Type.STRING },
+    jogadoresLinha: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          nome: { type: Type.STRING },
+          capas: { type: Type.NUMBER },
+          gols: { type: Type.INTEGER },
+          jogos: { type: Type.INTEGER },
+          observacao: { type: Type.STRING },
+        },
+        required: ['nome', 'capas', 'gols', 'jogos'],
+      },
+    },
+    goleiros: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          nome: { type: Type.STRING },
+          capas: { type: Type.NUMBER },
+          gols: { type: Type.INTEGER },
+          jogos: { type: Type.INTEGER },
+          golsSofridos: { type: Type.INTEGER },
+          observacao: { type: Type.STRING },
+        },
+        required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
+      },
+    },
+    observacoes: { type: Type.STRING },
+  },
+  required: ['ano', 'edicaoTitulo', 'competenciaLabel', 'jogadoresLinha', 'goleiros', 'observacoes'],
+};
+
 const EXTRACTION_SYSTEM_INSTRUCTION = `Você é um extrator estruturado de dados esportivos do site Copa Fácil para o campeonato amador Baba da Chácara.
 Analise o texto e/ou prints/PDFs fornecidos e retorne APENAS JSON válido seguindo exatamente o schema solicitado.
 Regras:
@@ -292,7 +363,7 @@ async function extractWithGemini(params: {
   });
 
   const rawJson = (response.text ?? '{}').trim();
-  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  const parsed = parseGeminiJsonObject(rawJson);
 
   return {
     torneio:
@@ -325,6 +396,7 @@ async function startServer() {
         if (rawImagesInput.length === 0) {
           res.status(400).json({
             ok: false,
+            code: 'SEM_IMAGEM',
             message: 'Envie ou cole pelo menos uma imagem válida (PNG, JPG ou WebP).',
           });
           return;
@@ -333,6 +405,7 @@ async function startServer() {
         if (rawImagesInput.length > 4) {
           res.status(400).json({
             ok: false,
+            code: 'MUITAS_IMAGENS',
             message: 'Envie no máximo 4 imagens por vez para leitura.',
           });
           return;
@@ -365,6 +438,7 @@ async function startServer() {
           if (!cleanBase64 || !allowedMimes.has(normalizedMime)) {
             res.status(400).json({
               ok: false,
+              code: 'FORMATO_INVALIDO',
               message: 'Formato de imagem inválido. Envie apenas PNG, JPG ou WebP.',
             });
             return;
@@ -380,6 +454,7 @@ async function startServer() {
         if (totalApproxBytes > 25 * 1024 * 1024) {
           res.status(413).json({
             ok: false,
+            code: 'IMAGEM_MUITO_GRANDE',
             message: 'As imagens enviadas ultrapassaram o limite de 25 MB do servidor. Reduza ou envie menos fotos.',
           });
           return;
@@ -389,6 +464,7 @@ async function startServer() {
         if (!ai) {
           res.status(401).json({
             ok: false,
+            code: 'CHAVE_IA_AUSENTE',
             message:
               'Chave de IA (GEMINI_API_KEY) ausente no servidor. Use o botão "Colar texto da tabela" ou edite as linhas manualmente.',
           });
@@ -415,120 +491,81 @@ REGRAS OBRIGATÓRIAS:
 5. Se detectar o ano da temporada (ex.: 2025, 2026) ou título da edição/capa na imagem, preencha "ano" e "edicaoTitulo". Caso não apareça ano, use ${anoSugerido}.`;
 
         const useFallbackModel = Boolean(req.body?.useFallbackModel);
+        const routeStartedAt = Date.now();
 
-        const interactionPromise = createInteractionWithFallback(
-          ai,
-          {
-            system_instruction: systemInstruction,
-            input: [
-              ...parsedImages.map((img) => ({
-                type: 'image' as const,
-                mime_type: img.mimeType,
-                data: img.data,
-              })),
-              {
-                type: 'text',
-                text: `${focoTexto}\nConsolide os dados de todas as ${parsedImages.length} imagem(ns) enviada(s) em JSON para revisão manual antes de salvar.`,
-              },
-            ],
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  ano: { type: 'integer' },
-                  edicaoTitulo: { type: 'string' },
-                  competenciaLabel: { type: 'string' },
-                  jogadoresLinha: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        nome: { type: 'string' },
-                        capas: { type: 'number' },
-                        gols: { type: 'integer' },
-                        jogos: { type: 'integer' },
-                        observacao: { type: 'string' },
-                      },
-                      required: ['nome', 'capas', 'gols', 'jogos'],
-                    },
+        // Mesmo caminho que ja funciona na importacao do Copa Facil:
+        // generateContent + inlineData + JSON com schema tipado.
+        const abortController = new AbortController();
+        let timedOut = false;
+        const timeoutHandle = setTimeout(() => {
+          timedOut = true;
+          abortController.abort();
+        }, 55_000);
+
+        let responseText = '';
+        let modelUsed = '';
+        try {
+          const result = await generateContentWithFallback(
+            ai,
+            {
+              contents: {
+                parts: [
+                  ...parsedImages.map((img) => ({
+                    inlineData: { mimeType: img.mimeType, data: img.data },
+                  })),
+                  {
+                    text: `${focoTexto}\nConsolide os dados de todas as ${parsedImages.length} imagem(ns) enviada(s) em JSON para revisão manual antes de salvar.`,
                   },
-                  goleiros: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        nome: { type: 'string' },
-                        capas: { type: 'number' },
-                        gols: { type: 'integer' },
-                        jogos: { type: 'integer' },
-                        golsSofridos: { type: 'integer' },
-                        observacao: { type: 'string' },
-                      },
-                      required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
-                    },
-                  },
-                  observacoes: { type: 'string' },
-                },
-                required: [
-                  'ano',
-                  'edicaoTitulo',
-                  'competenciaLabel',
-                  'jogadoresLinha',
-                  'goleiros',
-                  'observacoes',
                 ],
               },
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: CAPAS_EXTRACTION_SCHEMA,
+                thinkingConfig: {
+                  thinkingLevel:
+                    mapThinkingLevelForModel(resolveGeminiModels(useFallbackModel)[0], 'minimal') ===
+                    'low'
+                      ? ThinkingLevel.LOW
+                      : ThinkingLevel.MINIMAL,
+                },
+                abortSignal: abortController.signal,
+              },
             },
-          },
-          {
-            preferFallback: useFallbackModel,
-            thinkingLevel: 'minimal',
-          }
-        );
-
-        let timeoutHandle: NodeJS.Timeout | null = null;
-        const { interaction, modelUsed } = await Promise.race([
-          interactionPromise,
-          new Promise<never>((_, reject) => {
-            timeoutHandle = setTimeout(() => {
-              const timeoutErr = new Error('DEADLINE_EXCEEDED: Tempo esgotado ao aguardar a IA (504).');
-              (timeoutErr as Error & { status?: number }).status = 504;
-              reject(timeoutErr);
-            }, 55_000);
-          }),
-        ]).finally(() => {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
-        });
-
-        let rawText =
-          typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-        if (!rawText && Array.isArray(interaction.steps)) {
-          for (const step of interaction.steps) {
-            if (step && step.type === 'model_output' && Array.isArray(step.content)) {
-              for (const part of step.content) {
-                if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
-                  rawText = part.text.trim();
-                  break;
-                }
-              }
+            {
+              preferFallback: useFallbackModel,
+              logLabel: 'capas-extract-image',
+              logContext: { modo: modoRaw, imagens: parsedImages.length },
             }
-            if (rawText) break;
+          );
+          responseText = (result.response.text ?? '').trim();
+          modelUsed = result.modelUsed;
+        } catch (err) {
+          if (timedOut) {
+            const timeoutErr = new Error('DEADLINE_EXCEEDED: Tempo esgotado ao aguardar a IA (504).');
+            (timeoutErr as Error & { status?: number }).status = 504;
+            throw timeoutErr;
           }
+          throw err;
+        } finally {
+          clearTimeout(timeoutHandle);
         }
 
-        if (!rawText) {
+        console.info(
+          `[capas-extract-image] concluido model=${modelUsed} modo=${modoRaw} imagens=${parsedImages.length} durationMs=${Date.now() - routeStartedAt}`
+        );
+
+        if (!responseText) {
           res.status(422).json({
             ok: false,
+            code: 'RESPOSTA_VAZIA_IA',
             message:
               'Nada reconhecido na imagem enviada. Tente recortar só a tabela ou use "Colar texto da tabela".',
           });
           return;
         }
 
-        const parsed = JSON.parse(rawText) as Record<string, unknown>;
+        const parsed = parseGeminiJsonObject(responseText);
         const sanitizeLinha = (Array.isArray(parsed.jogadoresLinha) ? parsed.jogadoresLinha : [])
           .map((row) => {
             const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
@@ -563,6 +600,7 @@ REGRAS OBRIGATÓRIAS:
         if (sanitizeLinha.length === 0 && sanitizeGoleiros.length === 0) {
           res.status(422).json({
             ok: false,
+            code: 'NADA_RECONHECIDO',
             message:
               'Nada reconhecido nas imagens (nenhum atleta ou número encontrado). Use "Colar texto da tabela" ou edite manualmente.',
           });
@@ -590,58 +628,14 @@ REGRAS OBRIGATÓRIAS:
           },
         });
       } catch (err) {
-        const rawErrObj =
-          typeof err === 'object' && err !== null ? (err as { status?: number; code?: string | number; message?: string }) : {};
-        const rawStatus = Number(rawErrObj.status || rawErrObj.code || 0);
-        const msg = err instanceof Error ? err.message : String(err || 'Erro ao analisar a imagem.');
-        const lower = msg.toLowerCase();
-
-        if (
-          rawStatus === 401 ||
-          rawStatus === 403 ||
-          lower.includes('api_key_invalid') ||
-          lower.includes('api key') ||
-          lower.includes('unauthenticated') ||
-          lower.includes('permission_denied') ||
-          lower.includes('gemini_api_key')
-        ) {
-          res.status(401).json({
-            ok: false,
-            message:
-              'Chave de IA ausente ou inválida no servidor. Verifique a configuração da GEMINI_API_KEY ou use "Colar texto da tabela".',
-          });
-          return;
-        }
-
-        if (rawStatus === 429 || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit') || lower.includes('429')) {
-          res.status(429).json({
-            ok: false,
-            message:
-              'Cota da IA excedida no momento (429). Aguarde um pouco ou use o botão "Colar texto da tabela".',
-          });
-          return;
-        }
-
-        if (rawStatus === 504 || lower.includes('deadline_exceeded') || lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborterror')) {
-          res.status(504).json({
-            ok: false,
-            message:
-              'Tempo esgotado no servidor ao ler a imagem (504). Envie menos fotos por vez, recorte a tabela ou use "Colar texto da tabela".',
-          });
-          return;
-        }
-
-        if (rawStatus === 413 || lower.includes('entity.too.large') || lower.includes('too large')) {
-          res.status(413).json({
-            ok: false,
-            message: 'Imagem grande demais para o servidor (limite de 25 MB). Reduza ou envie menos fotos.',
-          });
-          return;
-        }
-
-        res.status(500).json({
+        const classified = classifyGeminiCapasError(err);
+        console.error(
+          `[capas-extract-image] falha code=${classified.code} httpStatus=${classified.httpStatus} geminiStatus=${getGeminiErrorStatus(err) || 'sem_status'}`
+        );
+        res.status(classified.httpStatus).json({
           ok: false,
-          message: `Erro interno ao ler a imagem: ${msg}. Use "Colar texto da tabela" ou preencha manualmente.`,
+          code: classified.code,
+          message: classified.message,
         });
       }
     }
