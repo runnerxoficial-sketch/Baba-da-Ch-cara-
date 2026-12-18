@@ -80,8 +80,10 @@ import {
   getDiasDeVotacao,
   getRosterPlayersForTeam,
   limparJogosDuplicadosState,
+  dataIsoEfetivaJogo,
   isValidIsoDateYmd,
   obterPlacarEfetivoJogo,
+  resolverClassificacaoImportadaEfetiva,
   ordenarJogos,
   RODADA_SELECAO_CAMPEONATO,
   VAGAS_CLASSIFICACAO,
@@ -433,7 +435,7 @@ export function CampeonatoAtual({
       ? 'classificacao'
       : subTab;
 
-  const [rodadaFiltro, setRodadaFiltro] = useState<'todas' | string | number>('todas');
+  const [rodadaFiltro, setRodadaFiltro] = useState<'todas' | string | number>('');
   const [rodadaSelecao, setRodadaSelecao] = useState<number>(1);
   const [selectedTimeElenco, setSelectedTimeElenco] = useState<string>('todos');
   const [presencaDiaOpen, setPresencaDiaOpen] = useState<string | null>(null);
@@ -869,22 +871,16 @@ export function CampeonatoAtual({
   const jogosFiltrados = useMemo(
     () =>
       jogosOrdenados.filter((j) => {
-        if (rodadaFiltro === 'todas') return true;
+        if (rodadaFiltro === 'todas' || rodadaFiltro === '') return true;
         if (typeof rodadaFiltro === 'string') {
-          if (rodadaFiltro === 'final') {
-            return j.fase === 'final';
-          }
           if (rodadaFiltro.startsWith('date:')) {
             const targetIso = rodadaFiltro.slice(5);
-            return (
-              j.fase !== 'final' &&
-              isValidIsoDateYmd(j.dataIso) &&
-              j.dataIso!.trim().slice(0, 10) === targetIso
-            );
+            // A Grande Final pertence ao filtro do seu dia (Sáb 19/12, 7 jogos).
+            return dataIsoEfetivaJogo(j) === targetIso;
           }
           if (rodadaFiltro.startsWith('rodada:')) {
             const targetR = Number(rodadaFiltro.slice(7));
-            return j.fase !== 'final' && !isValidIsoDateYmd(j.dataIso) && j.rodada === targetR;
+            return !dataIsoEfetivaJogo(j) && j.rodada === targetR;
           }
         }
         return j.rodada === rodadaFiltro;
@@ -1688,7 +1684,7 @@ export function CampeonatoAtual({
                 <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                      {classificacaoImportada && classificacaoImportada.length > 0
+                      {resolverClassificacaoImportadaEfetiva(jogos, classificacaoImportada)
                         ? 'Classificação Oficial (Edição Diretoria)'
                         : 'Classificação Oficial (100% via Súmulas)'}
                     </h2>
@@ -1742,8 +1738,7 @@ export function CampeonatoAtual({
                     )}
                     {nivelAcesso === 'direcao' &&
                       onSaveTabelaOficial &&
-                      classificacaoImportada &&
-                      classificacaoImportada.length > 0 &&
+                      resolverClassificacaoImportadaEfetiva(jogos, classificacaoImportada) &&
                       !editingTabelaOficial && (
                         <button
                           type="button"
@@ -2120,7 +2115,7 @@ export function CampeonatoAtual({
         </div>
       )}
 
-      {/* SUB-ABA 2: TABELA DE JOGOS (4 abas: Sáb 05/12, Sáb 12/12, Sáb 19/12 e Final) */}
+      {/* SUB-ABA 2: TABELA DE JOGOS (filtros: Todos, Sáb 05/12, Sáb 12/12, Sáb 19/12 — 7 jogos por dia, final no dia 19) */}
       {effectiveSubTab === 'tabela' && (
         <div className="space-y-5">
           {restoreOficialBanner && (
@@ -2141,14 +2136,28 @@ export function CampeonatoAtual({
 
           {(() => {
             const roundGroups = agruparJogosPorData(jogosOrdenados, campeonato.localPadrao);
-            const activeTabelaKey = roundGroups.some((g) => g.key === rodadaFiltro)
-              ? String(rodadaFiltro)
-              : getDefaultTabelaGroupKey(roundGroups);
+            const activeTabelaKey =
+              rodadaFiltro === 'todas'
+                ? 'todas'
+                : roundGroups.some((g) => g.key === rodadaFiltro)
+                  ? String(rodadaFiltro)
+                  : getDefaultTabelaGroupKey(roundGroups);
 
             return (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRodadaFiltro('todas')}
+                      className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                        activeTabelaKey === 'todas'
+                          ? 'bg-[#A3E635] text-[#071716] shadow-sm'
+                          : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Todos ({jogosOrdenados.length})
+                    </button>
                     {roundGroups.map((f) => (
                       <button
                         key={f.key}
@@ -2160,7 +2169,7 @@ export function CampeonatoAtual({
                             : 'bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 text-slate-600 dark:text-slate-300'
                         }`}
                       >
-                        {f.label}
+                        {f.label} ({f.jogos.length})
                       </button>
                     ))}
                   </div>
@@ -2265,7 +2274,7 @@ export function CampeonatoAtual({
                 </div>
 
                 {roundGroups
-                  .filter((g) => g.key === activeTabelaKey)
+                  .filter((g) => activeTabelaKey === 'todas' || g.key === activeTabelaKey)
                   .map((grupo) => {
                     const lista = grupo.jogos;
                     if (lista.length === 0) return null;
@@ -2529,9 +2538,19 @@ export function CampeonatoAtual({
                               >
                                 <div className="flex items-center justify-between gap-2 text-[11px]">
                                   <span className="font-mono font-semibold text-slate-500 dark:text-slate-400">
-                                    {jogo.fase === 'final'
-                                      ? 'JOGO 21 · GRANDE FINAL'
-                                      : `JOGO ${String(jogo.numeroJogo ?? '').padStart(2, '0')}`}
+                                    {(() => {
+                                      const iso = dataIsoEfetivaJogo(jogo);
+                                      const dataCurta = iso
+                                        ? `Sáb ${iso.slice(8, 10)}/${iso.slice(5, 7)}`
+                                        : jogo.rotuloData;
+                                      const numero =
+                                        jogo.numeroJogo && jogo.numeroJogo > 0
+                                          ? jogo.numeroJogo
+                                          : idxInRound + 1;
+                                      return jogo.fase === 'final'
+                                        ? `JOGO ${numero} · GRANDE FINAL · ${dataCurta} · ${jogo.horario || ''}`
+                                        : `JOGO ${numero} · ${dataCurta} · ${jogo.horario || ''}`;
+                                    })()}
                                   </span>
                                   {jogo.status === 'cancelado' ? (
                                     <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-400 font-bold">
@@ -2556,11 +2575,11 @@ export function CampeonatoAtual({
                                     </span>
                                   ) : jogo.status === 'finalizado' ? (
                                     <span className="px-2 py-0.5 rounded-full bg-[#A3E635]/20 text-[#65A30D] dark:text-[#A3E635] font-bold">
-                                      Finalizada
+                                      Encerrado
                                     </span>
                                   ) : (
-                                    <span className="font-mono text-slate-500 dark:text-slate-400">
-                                      {jogo.horario || jogo.rotuloData}
+                                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-[#112E2B] text-slate-500 dark:text-slate-300 font-bold">
+                                      Agendado
                                     </span>
                                   )}
                                 </div>
@@ -2809,21 +2828,6 @@ export function CampeonatoAtual({
                               )}
                               {jogosFinal.length > 0 && (
                                 <div className="rounded-2xl border-2 border-[#A3E635]/55 bg-gradient-to-br from-[#A3E635]/10 via-white to-emerald-50/40 dark:from-[#A3E635]/10 dark:via-[#0C2422] dark:to-[#071716] p-4 space-y-3">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2">
-                                      <div className="w-8 h-8 rounded-xl bg-[#A3E635]/25 border border-[#A3E635]/60 flex items-center justify-center shrink-0">
-                                        <Trophy className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
-                                      </div>
-                                      <div>
-                                        <h4 className="font-display text-sm font-extrabold text-slate-900 dark:text-[#A3E635]">
-                                          Grande Final · Jogo 21 (1º × 2º colocado)
-                                        </h4>
-                                        <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                                          Preenche 1º × 2º automaticamente ao encerrar os 20 jogos ou permite escolha manual pela Direção. Empate vai para os pênaltis.
-                                        </p>
-                                      </div>
-                                    </div>
-                                  </div>
                                   <div className="grid grid-cols-1 gap-3">
                                     {jogosFinal.map((jogo) => renderJogoCard(jogo))}
                                   </div>

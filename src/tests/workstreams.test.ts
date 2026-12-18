@@ -726,7 +726,7 @@ test('Workstream 7: perfis dinâmicos de Direção, apelidos sem duplicar e RECO
   assert.equal(itemRanking.conquistas.some((c) => c.tipo === 'recopa'), true);
 });
 
-test('Workstream 8: erros claros na leitura de imagem, Plano B sem IA, 3 sábados + Final e versão completa', () => {
+test('Workstream 8: erros claros na leitura de imagem, Plano B sem IA, 3 sábados com 7 jogos (final no dia 19) e versão completa', () => {
   // 1) Classificação de erros HTTP/rede
   const errOffline = classifyCapasExtractError({ online: false });
   assert.equal(errOffline.category, 'offline');
@@ -783,27 +783,30 @@ test('Workstream 8: erros claros na leitura de imagem, Plano B sem IA, 3 sábado
   assert.equal(parsed.goleiros[0].capas, 7);
   assert.equal(parsed.goleiros[0].golsSofridos, 12);
 
-  // 3) Tabela oficial do 12º Campeonato agrupa estritamente em 4 abas (3 Sábados + Final)
+  // 3) Tabela oficial do 12º Campeonato: 3 dias com 7 jogos cada; a Grande
+  // Final é o jogo 21 dentro do Sáb 19/12 (sem aba/grupo separado, sem SEM DATA)
   const base = cloneBaseStore();
   const grupos = agruparJogosPorData(base.jogos, base.campeonatoAtual.localPadrao);
-  assert.equal(grupos.length, 4);
+  assert.equal(grupos.length, 3);
   assert.equal(grupos[0].label, 'Sáb 05/12');
   assert.equal(grupos[0].jogos.length, 7);
   assert.equal(grupos[1].label, 'Sáb 12/12');
   assert.equal(grupos[1].jogos.length, 7);
   assert.equal(grupos[2].label, 'Sáb 19/12');
-  assert.equal(grupos[2].jogos.length, 6);
-  assert.equal(grupos[3].label, 'Final');
-  assert.equal(grupos[3].jogos.length, 1);
-  assert.equal(grupos[3].jogos[0].id, 'jogo-21');
-  assert.equal(grupos[3].jogos[0].fase, 'final');
+  assert.equal(grupos[2].jogos.length, 7);
+  assert.equal(grupos[2].jogos[6].id, 'jogo-21');
+  assert.equal(grupos[2].jogos[6].fase, 'final');
+  assert.deepEqual(
+    grupos.flatMap((g) => g.jogos.map((j) => j.numeroJogo)),
+    Array.from({ length: 21 }, (_, i) => i + 1)
+  );
 
   // 4) Versão do app no rodapé inclui ano completo e hora
   const formattedVersion = formatAppBuildVersion('2026-12-18T14:30:00.000Z');
   assert.match(formattedVersion, /^v\d{4}\.\d{2}\.\d{2} · \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/);
 });
 
-test('Workstream 10 — Restaurar calendário oficial 12ª edição, 4 abas, lances e minutagem 15m histórica', () => {
+test('Workstream 10 — Restaurar calendário oficial 12ª edição, 3 dias com 7 jogos, lances e minutagem 15m histórica', () => {
   const base = cloneBaseStore();
   const corrupted: ClubStoreState = {
     ...base,
@@ -860,9 +863,10 @@ test('Workstream 10 — Restaurar calendário oficial 12ª edição, 4 abas, lan
     true
   );
 
-  // 4 abas e aba padrão por data
+  // 3 dias com 7 jogos cada (final dentro do dia 19) e aba padrão por data
   const grupos = agruparJogosPorData(restored.jogos, restored.campeonatoAtual.localPadrao);
-  assert.equal(grupos.length, 4);
+  assert.equal(grupos.length, 3);
+  assert.deepEqual(grupos.map((g) => g.jogos.length), [7, 7, 7]);
   assert.equal(getDefaultTabelaGroupKey(grupos, '2026-12-18'), 'date:2026-12-12');
   assert.equal(getDefaultTabelaGroupKey(grupos, '2026-12-19'), 'date:2026-12-19');
 

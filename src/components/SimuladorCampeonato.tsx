@@ -26,6 +26,7 @@ import {
 } from '../types/club';
 import {
   formatDataBrShort,
+  resolverClassificacaoImportadaEfetiva,
   VAGAS_CLASSIFICACAO,
 } from '../utils/tournamentEngine';
 import {
@@ -86,9 +87,11 @@ export function SimuladorCampeonato({
   const [mostrarComparativo, setMostrarComparativo] = useState(false);
   const [mostrarMetodologia, setMostrarMetodologia] = useState(false);
 
+  // Tabela manual/importada antiga é ignorada quando já há jogo
+  // classificatório finalizado com placar (vale o cálculo dos jogos).
   const effectiveClassificacaoImportada = ignorarBaseImportada
     ? null
-    : classificacaoImportada;
+    : resolverClassificacaoImportadaEfetiva(jogos, classificacaoImportada);
 
   const jogosPendentesOficiais = useMemo(
     () =>
@@ -96,19 +99,19 @@ export function SimuladorCampeonato({
         times,
         votosCraque,
         golsLegacy,
-        classificacaoImportada,
+        classificacaoImportada: effectiveClassificacaoImportada,
       }),
-    [jogos, eventos, sumulas, times, votosCraque, golsLegacy, classificacaoImportada]
+    [jogos, eventos, sumulas, times, votosCraque, golsLegacy, effectiveClassificacaoImportada]
   );
 
   const validacaoImportada = useMemo(
     () =>
       validarClassificacaoImportadaSimulacao({
         times,
-        classificacaoImportada,
+        classificacaoImportada: effectiveClassificacaoImportada,
         jogosPendentes: jogosPendentesOficiais,
       }),
-    [times, classificacaoImportada, jogosPendentesOficiais]
+    [times, effectiveClassificacaoImportada, jogosPendentesOficiais]
   );
 
   const snapshot = useMemo(
@@ -387,7 +390,7 @@ export function SimuladorCampeonato({
         </button>
       </div>
 
-      {classificacaoImportada && classificacaoImportada.length > 0 && !validacaoImportada.valida && (
+      {effectiveClassificacaoImportada && effectiveClassificacaoImportada.length > 0 && !validacaoImportada.valida && (
         <div className="rounded-xl px-4 py-3 bg-amber-500/15 border border-amber-500/50 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-start gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500 mt-0.5" />

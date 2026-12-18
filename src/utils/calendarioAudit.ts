@@ -4,7 +4,7 @@ import {
   Jogo,
   TimeCampeonato,
 } from '../types/club';
-import { isValidIsoDateYmd } from './tournamentEngine';
+import { dataIsoEfetivaJogo, isValidIsoDateYmd } from './tournamentEngine';
 
 export type CalendarioAuditTipo =
   | 'rotulo_divergente'
@@ -461,15 +461,14 @@ export function agruparJogosPorData(
 ): GrupoDiaTabela[] {
   const byDateIso = new Map<string, Jogo[]>();
   const undatedByRodada = new Map<number, Jogo[]>();
-  const finalJogos: Jogo[] = [];
 
   for (const j of jogosOrdenados) {
-    if (j.fase === 'final') {
-      finalJogos.push(j);
-      continue;
-    }
-    if (isValidIsoDateYmd(j.dataIso)) {
-      const iso = j.dataIso!.trim().slice(0, 10);
+    // A Grande Final pertence ao grupo do seu dia (19/12 com 7 jogos, sendo
+    // ela o jogo 21). dataIso válido manda; se faltar, resgata a data do
+    // rotuloData gravado (proteção extra — a correção definitiva dos dados é
+    // a normalização pelo numeroJogo).
+    const iso = dataIsoEfetivaJogo(j);
+    if (iso) {
       const arr = byDateIso.get(iso) || [];
       arr.push(j);
       byDateIso.set(iso, arr);
@@ -501,8 +500,20 @@ export function agruparJogosPorData(
     'dezembro',
   ];
 
+  // Dentro de cada dia, a sequência é cronológica: numeroJogo, depois horário.
+  const ordenarGrupo = (list: Jogo[]): Jogo[] =>
+    [...list].sort((a, b) => {
+      const nA = a.numeroJogo ?? 999;
+      const nB = b.numeroJogo ?? 999;
+      if (nA !== nB) return nA - nB;
+      const hA = a.horario || '';
+      const hB = b.horario || '';
+      if (hA !== hB) return hA.localeCompare(hB);
+      return (a.ordem ?? 999) - (b.ordem ?? 999);
+    });
+
   sortedDates.forEach((iso, idx) => {
-    const list = byDateIso.get(iso) || [];
+    const list = ordenarGrupo(byDateIso.get(iso) || []);
     if (list.length === 0) return;
     const [yy, mm, dd] = iso.split('-').map(Number);
     const dow = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay();
@@ -513,18 +524,21 @@ export function agruparJogosPorData(
     const mesNome = MESES_PT[Math.max(0, Math.min(11, (mm || 1) - 1))];
     const dataExtenso = `${dd} de ${mesNome}`;
     const localStr = list.find((g) => g.local)?.local || localPadrao;
+    const faseSuffix = list.some((g) => g.fase === 'final')
+      ? ' · Inclui Grande Final'
+      : '';
 
     grupos.push({
       key: `date:${iso}`,
       dataIso: iso,
       label: `${shortDiaSemana} ${ddStr}/${mmStr}`,
-      titulo: `${idx + 1}º ${diaSemanaLabel} — ${dataExtenso} de ${yy} · ${localStr}`,
+      titulo: `${idx + 1}º ${diaSemanaLabel} — ${dataExtenso} de ${yy}${faseSuffix} · ${localStr}`,
       jogos: list,
     });
   });
 
   sortedUndated.forEach((r) => {
-    const list = undatedByRodada.get(r) || [];
+    const list = ordenarGrupo(undatedByRodada.get(r) || []);
     if (list.length === 0) return;
     const localStr = list.find((g) => g.local)?.local || localPadrao;
     grupos.push({
@@ -536,27 +550,6 @@ export function agruparJogosPorData(
       jogos: list,
     });
   });
-
-  if (finalJogos.length > 0) {
-    const firstFinal = finalJogos[0];
-    const finalDateIso = isValidIsoDateYmd(firstFinal.dataIso)
-      ? firstFinal.dataIso!.trim().slice(0, 10)
-      : '';
-    const localStr = finalJogos.find((g) => g.local)?.local || localPadrao;
-    let tituloFinal = `Grande Final · ${localStr}`;
-    if (finalDateIso) {
-      const [yy, mm, dd] = finalDateIso.split('-').map(Number);
-      const mesNome = MESES_PT[Math.max(0, Math.min(11, (mm || 1) - 1))];
-      tituloFinal = `Grande Final — ${dd} de ${mesNome} de ${yy} · ${localStr}`;
-    }
-    grupos.push({
-      key: 'final',
-      dataIso: finalDateIso,
-      label: 'Final',
-      titulo: tituloFinal,
-      jogos: finalJogos,
-    });
-  }
 
   return grupos;
 }

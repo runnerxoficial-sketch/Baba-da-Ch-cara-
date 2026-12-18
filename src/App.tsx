@@ -146,6 +146,10 @@ import {
   reconciliarRodada3EFinal,
 } from './utils/rosterRepair';
 import { buildNotasResumoMediasMap } from './utils/notasJogadores';
+import {
+  normalizarCalendario12Edicao,
+  precisaNormalizacao12Edicao,
+} from './utils/normalizacao12Edicao';
 import { atribuirApelidoSemDuplicar } from './utils/capasArtilharia';
 import { copiarTextoSeguro } from './utils/whatsappShare';
 import {
@@ -646,9 +650,13 @@ function hydrateStore(
       ).nextState;
 
   const withJacare = applyJacareLesaoMigrationIfNeeded(normalizedLoaded);
+  // Normalização definitiva da 12ª edição pelo numeroJogo: corrige os dados
+  // já salvos (local/Firestore) sem apagar IDs, súmulas, eventos ou votos.
+  // Idempotente — sobre o estado já corrigido não altera nada.
+  const normalizado = normalizarCalendario12Edicao(withJacare);
   return {
-    ...withJacare,
-    jogos: ordenarJogos(withJacare.jogos),
+    ...normalizado.state,
+    jogos: ordenarJogos(normalizado.state.jogos),
   };
 }
 
@@ -659,9 +667,9 @@ function loadInitialStore(): ClubStoreState {
     if (rawV2) return hydrateStore(JSON.parse(rawV2));
     const rawV1 = localStorage.getItem(STORAGE_KEY_V1);
     if (rawV1) return hydrateStore(JSON.parse(rawV1));
-    return INITIAL_STATE;
+    return normalizarCalendario12Edicao(INITIAL_STATE).state;
   } catch {
-    return INITIAL_STATE;
+    return normalizarCalendario12Edicao(INITIAL_STATE).state;
   }
 }
 
@@ -1285,7 +1293,10 @@ export default function App() {
       if (
         ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION ||
           (payload.rodada2SyncVersion ?? 0) < RODADA_2_SYNC_VERSION ||
-          (payload.rodada3FinalSyncVersion ?? 0) < RODADA_3_FINAL_SYNC_VERSION) &&
+          (payload.rodada3FinalSyncVersion ?? 0) < RODADA_3_FINAL_SYNC_VERSION ||
+          // Estado remoto ainda sem a normalização pelo numeroJogo: a Direção
+          // republica o estado já corrigido para o erro não voltar ao recarregar.
+          precisaNormalizacao12Edicao(payload)) &&
         !meta?.fromCache
       ) {
         setNeedsRemoteRodada1Publish(true);
