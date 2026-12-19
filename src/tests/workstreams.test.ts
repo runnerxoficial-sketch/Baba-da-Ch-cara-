@@ -234,41 +234,57 @@ test('Workstream 1: auditoria de calendário protege finalizados e registra hist
 });
 
 test('Workstream 1: regra de confrontos já realizados da 12ª Edição é restrita ao camp-12-libertadores-2026', () => {
-  const jogoUltimoSabado: Jogo = {
+  const jogoFinalizado: Jogo = {
     id: 'jogo-custom-river-cruzeiro',
     campeonatoId: CAMP_ID_12_EDICAO,
     fase: 'turno',
     rodada: 2,
     timeMandanteId: 'time-river',
     timeVisitanteId: 'time-cruzeiro',
-    placarMandante: null,
-    placarVisitante: null,
+    placarMandante: 1,
+    placarVisitante: 1,
     dataIso: '2026-12-12',
     rotuloData: '12/12 (Sáb)',
-    status: 'agendado',
+    status: 'finalizado',
   };
   assert.equal(
-    isConfrontoJaRealizadoUltimoSabadoEdicao12(jogoUltimoSabado, TEST_TIMES, CAMP_ID_12_EDICAO),
+    isConfrontoJaRealizadoUltimoSabadoEdicao12(jogoFinalizado, TEST_TIMES, CAMP_ID_12_EDICAO),
     true
   );
 
-  // Returno de 19/12 não é considerado já realizado pela regra do último sábado
-  const jogoVolta19: Jogo = {
-    ...jogoUltimoSabado,
-    id: 'jogo-volta-19',
+  // Jogos agendados de 19/12 (inclusive Cruzeiro x Boca e Cruzeiro x River) retornam false
+  const jogoCruzeiroBoca19: Jogo = {
+    ...jogoFinalizado,
+    id: 'jogo-18',
     fase: 'returno',
     rodada: 3,
+    timeMandanteId: 'time-cruzeiro',
+    timeVisitanteId: 'time-boca',
+    placarMandante: null,
+    placarVisitante: null,
     dataIso: '2026-12-19',
     rotuloData: '19/12 (Sáb)',
+    status: 'agendado',
   };
   assert.equal(
-    isConfrontoJaRealizadoUltimoSabadoEdicao12(jogoVolta19, TEST_TIMES, CAMP_ID_12_EDICAO),
+    isConfrontoJaRealizadoUltimoSabadoEdicao12(jogoCruzeiroBoca19, TEST_TIMES, CAMP_ID_12_EDICAO),
     false
   );
 
-  // Em outra edição/campeonato retorna false
+  const jogoCruzeiroRiver19: Jogo = {
+    ...jogoCruzeiroBoca19,
+    id: 'jogo-20',
+    timeMandanteId: 'time-cruzeiro',
+    timeVisitanteId: 'time-river',
+  };
+  assert.equal(
+    isConfrontoJaRealizadoUltimoSabadoEdicao12(jogoCruzeiroRiver19, TEST_TIMES, CAMP_ID_12_EDICAO),
+    false
+  );
+
+  // Em outra edição/campeonato retorna false (mesmo finalizado com placar)
   const jogoOutraEdicao: Jogo = {
-    ...jogoUltimoSabado,
+    ...jogoFinalizado,
     campeonatoId: 'camp-13-copa-2027',
   };
   assert.equal(

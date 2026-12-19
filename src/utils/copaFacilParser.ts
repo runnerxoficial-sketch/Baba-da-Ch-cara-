@@ -1,4 +1,5 @@
 export interface ParsedCopaFacilJogo {
+  numeroJogo?: number;
   rodada?: number;
   rodadaGlobal?: number;
   fase?: 'turno' | 'returno' | 'final';
@@ -95,9 +96,13 @@ export function resolveTeamDisplayName(rawName: string): string {
 
 function cleanMatchTeamToken(raw: string): string {
   return raw
-    .replace(/^(?:jogo\s*)?\d{1,2}\s*[:\-|.)]\s*/i, '')
-    .replace(/^\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?\s*(?:\d{1,2}:\d{2})?\s*[:\-|]?\s*/i, '')
-    .replace(/^\d{1,2}:\d{2}\s*[:\-|]?\s*/i, '')
+    .replace(
+      /^\s*(?:(?:jogo\s*#?|j|#)\s*\d{1,2}\s*[,:\-|.)]\s*)(?:(?:\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?\s*)?(?:\d{1,2}:\d{2}\s*[,:\-|.)]?\s*))?/i,
+      ''
+    )
+    .replace(/^(?:jogo\s*)?\d{1,2}\s*[,:\-|.)]\s*/i, '')
+    .replace(/^\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?\s*(?:\d{1,2}:\d{2})?\s*[,:\-|]?\s*/i, '')
+    .replace(/^\d{1,2}:\d{2}\s*[,:\-|]?\s*/i, '')
     .replace(/^[•·\-–—]+\s*/, '')
     .replace(/\s*[•·\-–—]+$/, '')
     .trim();
@@ -105,11 +110,39 @@ function cleanMatchTeamToken(raw: string): string {
 
 function cleanRightTeamToken(raw: string): string {
   return raw
+    .replace(/\.\s*(?:gols?|amarelos?|vermelhos?)\b.*$/i, '')
     .replace(/\(\s*(?:finalizado|encerrado|adiado|ao vivo|agendado|\d{2}\/\d{2}.*)\s*\)\s*$/i, '')
     .replace(/\s+(?:finalizado|encerrado|adiado|ao vivo|agendado)$/i, '')
     .replace(/\s+\d{1,2}[\/-]\d{1,2}(?:[\/-]\d{2,4})?(?:\s+\d{1,2}:\d{2})?$/i, '')
     .replace(/\s+\d{1,2}:\d{2}$/i, '')
+    .replace(/\.+$/, '')
     .trim();
+}
+
+function extractNumeroJogoFromLine(line: string): number | undefined {
+  const m = line.match(
+    /^\s*(?:jogo\s*#?\s*(\d{1,2})|j\s*(\d{1,2})|#(\d{1,2}))(?=\s*[,:\-|.)]|\s|$)/i
+  );
+  if (!m) return undefined;
+  const raw = m[1] || m[2] || m[3];
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : undefined;
+}
+
+function inferFaseFromNumeroJogo(numeroJogo?: number): 'turno' | 'returno' | 'final' | undefined {
+  if (numeroJogo === undefined) return undefined;
+  if (numeroJogo >= 1 && numeroJogo <= 10) return 'turno';
+  if (numeroJogo >= 11 && numeroJogo <= 20) return 'returno';
+  if (numeroJogo === 21) return 'final';
+  return undefined;
+}
+
+function inferRodadaFromDate(dateInLine?: string): number | undefined {
+  if (!dateInLine) return undefined;
+  if (/^0?5\/12(?:\/|$)/.test(dateInLine)) return 1;
+  if (/^12\/12(?:\/|$)/.test(dateInLine)) return 2;
+  if (/^19\/12(?:\/|$)/.test(dateInLine)) return 3;
+  return undefined;
 }
 
 function toSafeInt(v: unknown, fallback = 0): number {
@@ -155,6 +188,8 @@ export function parseCopaFacilText(rawText: string): ParsedCopaFacilBundle {
   let currentSection: 'auto' | 'classificacao' | 'jogos' | 'artilharia' | 'cartoes' | 'penalidades' = 'auto';
   let currentRodada: number | undefined;
   let currentFase: 'turno' | 'returno' | 'final' = 'turno';
+  let hasExplicitFase = false;
+  let hasExplicitRodada = false;
   let maxTurnoRodada = 0;
   let lastReturnoRodada = 0;
   let returnoRestarted = false;
@@ -215,9 +250,11 @@ export function parseCopaFacilText(rawText: string): ParsedCopaFacilBundle {
     // Detecta cabeçalho explícito de fase mesmo sem número de rodada
     if (/^\s*(?:2[º°ª]?\s*turno|returno)\b/i.test(line) && !/\d+\s*[xX×]\s*\d+/.test(line)) {
       currentFase = 'returno';
+      hasExplicitFase = true;
       currentSection = 'jogos';
     } else if (/^\s*(?:1[º°ª]?\s*turno|turno)\b/i.test(line) && !/\d+\s*[xX×]\s*\d+/.test(line)) {
       currentFase = 'turno';
+      hasExplicitFase = true;
       currentSection = 'jogos';
     }
 
@@ -227,10 +264,13 @@ export function parseCopaFacilText(rawText: string): ParsedCopaFacilBundle {
       const nextRodada = Number(rodadaMatch[1]);
       if (/\breturno\b|2[º°ª]?\s*turno/i.test(line)) {
         currentFase = 'returno';
+        hasExplicitFase = true;
       } else if (/\bfinal\b/i.test(line)) {
         currentFase = 'final';
+        hasExplicitFase = true;
       } else if (/\bturno\b/i.test(line)) {
         currentFase = 'turno';
+        hasExplicitFase = true;
       } else if (currentFase === 'final') {
         currentFase = 'turno';
       }
@@ -245,28 +285,33 @@ export function parseCopaFacilText(rawText: string): ParsedCopaFacilBundle {
         lastReturnoRodada = nextRodada;
       }
       currentRodada = nextRodada;
+      hasExplicitRodada = true;
       currentSection = 'jogos';
       continue;
     }
     if (/\b(?:grande\s+final|final[ií]ssima)\b/i.test(line) && !/\d+\s*[xX×]\s*\d+/.test(line)) {
       currentFase = 'final';
+      hasExplicitFase = true;
       currentRodada = currentRodada ?? 4;
       currentSection = 'jogos';
       continue;
     }
 
-    const computeRodadaGlobal = (): number | undefined => {
-      if (currentRodada === undefined) return undefined;
-      if (currentFase === 'returno' && returnoRestarted && maxTurnoRodada > 0) {
-        return maxTurnoRodada + currentRodada;
+    const computeRodadaGlobal = (
+      rodadaVal: number | undefined,
+      faseVal: 'turno' | 'returno' | 'final'
+    ): number | undefined => {
+      if (rodadaVal === undefined) return undefined;
+      if (faseVal === 'returno' && returnoRestarted && maxTurnoRodada > 0) {
+        return maxTurnoRodada + rodadaVal;
       }
-      if (currentFase === 'final' && maxTurnoRodada > 0) {
+      if (faseVal === 'final' && maxTurnoRodada > 0) {
         const baseReturno = returnoRestarted
           ? maxTurnoRodada + lastReturnoRodada
           : Math.max(maxTurnoRodada, lastReturnoRodada);
-        return Math.max(currentRodada, baseReturno + 1);
+        return Math.max(rodadaVal, baseReturno + 1);
       }
-      return currentRodada;
+      return rodadaVal;
     };
 
     // Ignora linhas de cabeçalho de tabela
@@ -289,11 +334,19 @@ export function parseCopaFacilText(rawText: string): ParsedCopaFacilBundle {
       if (leftRaw.length >= 2 && rightRaw.length >= 2 && !/^\d+$/.test(leftRaw)) {
         const dateInLine = line.match(/\b(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b/)?.[1];
         const timeInLine = line.match(/\b(\d{1,2}:\d{2})\b/)?.[1];
-        const rGlobal = computeRodadaGlobal();
+        const numeroJogo = extractNumeroJogoFromLine(line);
+        const faseJogo: 'turno' | 'returno' | 'final' = hasExplicitFase
+          ? currentFase
+          : inferFaseFromNumeroJogo(numeroJogo) ?? currentFase;
+        const rodadaJogo = hasExplicitRodada
+          ? currentRodada
+          : inferRodadaFromDate(dateInLine) ?? currentRodada;
+        const rGlobal = computeRodadaGlobal(rodadaJogo, faseJogo);
         result.jogos.push({
-          rodada: currentRodada,
-          ...(rGlobal !== undefined && rGlobal !== currentRodada ? { rodadaGlobal: rGlobal } : {}),
-          fase: currentFase,
+          ...(numeroJogo !== undefined ? { numeroJogo } : {}),
+          rodada: rodadaJogo,
+          ...(rGlobal !== undefined && rGlobal !== rodadaJogo ? { rodadaGlobal: rGlobal } : {}),
+          fase: faseJogo,
           timeMandante: resolveTeamDisplayName(leftRaw),
           timeVisitante: resolveTeamDisplayName(rightRaw),
           placarMandante: gm,
@@ -308,17 +361,32 @@ export function parseCopaFacilText(rawText: string): ParsedCopaFacilBundle {
 
     // 2. Jogo ainda sem placar: "Time A x Time B" ou "Time A vs Time B"
     const vsMatch = line.match(/(.+?)\s+(?:[xX×]|vs\.?)\s+(.+)/);
-    if (vsMatch && (currentSection === 'jogos' || /jogo\s*\d+/i.test(line) || /\d{1,2}:\d{2}/.test(line))) {
+    const numeroJogoVs = extractNumeroJogoFromLine(line);
+    if (
+      vsMatch &&
+      (currentSection === 'jogos' ||
+        /jogo\s*\d+/i.test(line) ||
+        numeroJogoVs !== undefined ||
+        /\d{1,2}:\d{2}/.test(line))
+    ) {
       const leftRaw = cleanMatchTeamToken(vsMatch[1]);
       const rightRaw = cleanRightTeamToken(vsMatch[2]);
       if (leftRaw.length >= 2 && rightRaw.length >= 2 && !/^\d+$/.test(leftRaw) && !/^\d+$/.test(rightRaw)) {
         const dateInLine = line.match(/\b(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\b/)?.[1];
         const timeInLine = line.match(/\b(\d{1,2}:\d{2})\b/)?.[1];
-        const rGlobal = computeRodadaGlobal();
+        const numeroJogo = numeroJogoVs;
+        const faseJogo: 'turno' | 'returno' | 'final' = hasExplicitFase
+          ? currentFase
+          : inferFaseFromNumeroJogo(numeroJogo) ?? currentFase;
+        const rodadaJogo = hasExplicitRodada
+          ? currentRodada
+          : inferRodadaFromDate(dateInLine) ?? currentRodada;
+        const rGlobal = computeRodadaGlobal(rodadaJogo, faseJogo);
         result.jogos.push({
-          rodada: currentRodada,
-          ...(rGlobal !== undefined && rGlobal !== currentRodada ? { rodadaGlobal: rGlobal } : {}),
-          fase: currentFase,
+          ...(numeroJogo !== undefined ? { numeroJogo } : {}),
+          rodada: rodadaJogo,
+          ...(rGlobal !== undefined && rGlobal !== rodadaJogo ? { rodadaGlobal: rGlobal } : {}),
+          fase: faseJogo,
           timeMandante: resolveTeamDisplayName(leftRaw),
           timeVisitante: resolveTeamDisplayName(rightRaw),
           placarMandante: null,

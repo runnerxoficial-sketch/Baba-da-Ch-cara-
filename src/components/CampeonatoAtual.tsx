@@ -550,6 +550,7 @@ export function CampeonatoAtual({
   const [reviseHistMinutagemDias, setReviseHistMinutagemDias] = useState<Record<string, boolean>>(
     {}
   );
+  const [copied15MinDia, setCopied15MinDia] = useState<string | null>(null);
   const [finalMandanteDraft, setFinalMandanteDraft] = useState('');
   const [finalVisitanteDraft, setFinalVisitanteDraft] = useState('');
 
@@ -3088,6 +3089,292 @@ export function CampeonatoAtual({
                           </div>
                           )
                         )}
+
+                        {/* Painel sempre visível: Regra dos 15 minutos (por time) + Copiar resumo */}
+                        {(() => {
+                          const dataTituloBR = isValidIsoDateYmd(diaChaveGrupo)
+                            ? formatDataBR(diaChaveGrupo)
+                            : grupo.titulo || diaChaveGrupo;
+                          const emModoHistoricoSemTimer =
+                            Boolean(alertaDia.isHistoricoEncerrado) && !ignorarHistoricoGrupo;
+
+                          const timesDoPainel = teamIdsDoDia
+                            .map((tid) => teamMap.get(tid))
+                            .filter((t): t is TimeCampeonato => Boolean(t))
+                            .sort((a, b) => a.nomeTime.localeCompare(b.nomeTime, 'pt-BR'));
+
+                          const porTime = timesDoPainel.map((time) => {
+                            const cumpriramTime = alertaDia.cumpriram
+                              .filter((item) => item.time.id === time.id)
+                              .sort((a, b) =>
+                                (a.associado.apelido || a.associado.nome).localeCompare(
+                                  b.associado.apelido || b.associado.nome,
+                                  'pt-BR'
+                                )
+                              );
+                            const abaixoTime = alertaDia.abaixoDe15
+                              .filter((item) => item.time.id === time.id)
+                              .sort((a, b) =>
+                                (a.associado.apelido || a.associado.nome).localeCompare(
+                                  b.associado.apelido || b.associado.nome,
+                                  'pt-BR'
+                                )
+                              );
+                            const ausentesTime = alertaDia.ausentesNoDia
+                              .filter((item) => item.time.id === time.id)
+                              .sort((a, b) =>
+                                (a.associado.apelido || a.associado.nome).localeCompare(
+                                  b.associado.apelido || b.associado.nome,
+                                  'pt-BR'
+                                )
+                              );
+                            return { time, cumpriramTime, abaixoTime, ausentesTime };
+                          });
+
+                          const handleCopiarResumo15Min = async () => {
+                            const linhas: string[] = [
+                              `⏱️ *Regra dos 15 minutos — Sábado ${dataTituloBR}*`,
+                            ];
+                            if (emModoHistoricoSemTimer) {
+                              linhas.push(
+                                'Dispensados por falta de registro de cronômetro (sábado passado).'
+                              );
+                              for (const { time, ausentesTime } of porTime) {
+                                if (ausentesTime.length === 0) continue;
+                                linhas.push('');
+                                linhas.push(`*${time.nomeTime}*`);
+                                linhas.push(
+                                  `Ausentes (dispensados): ${ausentesTime
+                                    .map((a) => a.associado.apelido || a.associado.nome)
+                                    .join(', ')}`
+                                );
+                              }
+                            } else {
+                              linhas.push(
+                                `${alertaDia.cumpriram.length} de ${alertaDia.presentesTotal} presentes já cumpriram 15 min${
+                                  !alertaDia.todosJogosEncerrados
+                                    ? ' (parcial — jogos em andamento)'
+                                    : ''
+                                }`
+                              );
+                              for (const { time, cumpriramTime, abaixoTime, ausentesTime } of porTime) {
+                                if (
+                                  cumpriramTime.length === 0 &&
+                                  abaixoTime.length === 0 &&
+                                  ausentesTime.length === 0
+                                ) {
+                                  continue;
+                                }
+                                linhas.push('');
+                                linhas.push(`*${time.nomeTime}*`);
+                                linhas.push('Cumpriram:');
+                                if (cumpriramTime.length > 0) {
+                                  for (const item of cumpriramTime) {
+                                    linhas.push(
+                                      `✅ ${item.associado.apelido || item.associado.nome} — ${formatDurationMMSS(item.segundosTotal)}`
+                                    );
+                                  }
+                                } else {
+                                  linhas.push('— Nenhum até o momento');
+                                }
+                                linhas.push('NÃO cumpriram:');
+                                if (abaixoTime.length > 0) {
+                                  for (const item of abaixoTime) {
+                                    linhas.push(
+                                      `⚠️ ${item.associado.apelido || item.associado.nome} — ${formatDurationMMSS(item.segundosTotal)} (faltam ${formatDurationMMSS(item.faltaSegundosPara15)})`
+                                    );
+                                  }
+                                } else {
+                                  linhas.push('— Nenhum');
+                                }
+                                if (ausentesTime.length > 0) {
+                                  linhas.push(
+                                    `Ausentes (dispensados): ${ausentesTime
+                                      .map((a) => a.associado.apelido || a.associado.nome)
+                                      .join(', ')}`
+                                  );
+                                }
+                              }
+                            }
+                            const ok = await copiarTextoSeguro(linhas.join('\n'));
+                            if (ok) {
+                              setCopied15MinDia(diaChaveGrupo);
+                              setTimeout(() => {
+                                setCopied15MinDia((prev) =>
+                                  prev === diaChaveGrupo ? null : prev
+                                );
+                              }, 2500);
+                            }
+                          };
+
+                          return (
+                            <div className="rounded-2xl border border-slate-200 dark:border-emerald-900/60 bg-white dark:bg-[#0C2422] p-3.5 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h4 className="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                                    Regra dos 15 minutos
+                                  </h4>
+                                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                                    {emModoHistoricoSemTimer
+                                      ? 'Dispensados por falta de registro de cronômetro (sábado passado)'
+                                      : `${alertaDia.cumpriram.length} de ${alertaDia.presentesTotal} presentes já cumpriram 15 min${
+                                          !alertaDia.todosJogosEncerrados
+                                            ? ' (parcial — jogos em andamento)'
+                                            : ''
+                                        }`}
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {emModoHistoricoSemTimer &&
+                                    (nivelAcesso === 'direcao' || isYuri) && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setReviseHistMinutagemDias((prev) => ({
+                                            ...prev,
+                                            [diaChaveGrupo]: true,
+                                          }))
+                                        }
+                                        className="min-h-[32px] px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-[#071716] border border-emerald-700/40 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-[#112E2B] cursor-pointer"
+                                      >
+                                        Revisar minutagem manual
+                                      </button>
+                                    )}
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopiarResumo15Min()}
+                                    className="min-h-[32px] px-2.5 py-1 rounded-xl bg-[#A3E635]/15 hover:bg-[#A3E635]/25 border border-[#A3E635]/45 text-[11px] font-bold text-[#4D7C0F] dark:text-[#A3E635] inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    {copied15MinDia === diaChaveGrupo ? (
+                                      <>
+                                        <Check className="w-3.5 h-3.5" />
+                                        <span>Resumo copiado</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="w-3.5 h-3.5" />
+                                        <span>Copiar resumo dos 15 min</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {!emModoHistoricoSemTimer && porTime.length > 0 && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  {porTime.map(({ time, cumpriramTime, abaixoTime, ausentesTime }) => (
+                                    <div
+                                      key={time.id}
+                                      className="rounded-xl border border-slate-200 dark:border-emerald-900/50 bg-slate-50/70 dark:bg-[#071716]/75 p-2.5 space-y-2"
+                                    >
+                                      <div className="flex items-center gap-2 border-b border-slate-200/80 dark:border-emerald-900/40 pb-1.5">
+                                        <TeamEscudo team={time} size="2xs" />
+                                        <span className="font-display text-xs font-bold text-slate-900 dark:text-white truncate">
+                                          {time.nomeTime}
+                                        </span>
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <p className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-[#A3E635]">
+                                          Cumpriram ({cumpriramTime.length})
+                                        </p>
+                                        {cumpriramTime.length > 0 ? (
+                                          <ul className="space-y-1">
+                                            {cumpriramTime.map((item) => (
+                                              <li
+                                                key={`${time.id}-ok-${item.associado.id}`}
+                                                className="flex items-center justify-between gap-2 text-[11px]"
+                                              >
+                                                <button
+                                                  type="button"
+                                                  onClick={() => onSelectAssociado(item.associado)}
+                                                  className="inline-flex items-center gap-1.5 min-w-0 text-left text-slate-800 dark:text-slate-100 hover:text-[#65A30D] dark:hover:text-[#A3E635] cursor-pointer"
+                                                >
+                                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#A3E635] shrink-0" />
+                                                  <span className="truncate font-semibold">
+                                                    {item.associado.apelido || item.associado.nome}
+                                                  </span>
+                                                </button>
+                                                <span className="font-mono font-bold text-emerald-700 dark:text-[#A3E635] shrink-0 tabular-nums">
+                                                  {formatDurationMMSS(item.segundosTotal)}
+                                                </span>
+                                              </li>
+                                            ))}
+                                          </ul>
+                                        ) : (
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                            Nenhum até o momento
+                                          </p>
+                                        )}
+                                      </div>
+
+                                      <div className="space-y-1">
+                                        <p className="text-[10px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                                          Ainda não cumpriram ({abaixoTime.length})
+                                        </p>
+                                        {abaixoTime.length > 0 ? (
+                                          <ul className="space-y-1">
+                                            {abaixoTime.map((item) => (
+                                              <li
+                                                key={`${time.id}-pend-${item.associado.id}`}
+                                                className="flex items-center justify-between gap-2 text-[11px]"
+                                              >
+                                                <button
+                                                  type="button"
+                                                  onClick={() => onSelectAssociado(item.associado)}
+                                                  className="inline-flex items-center gap-1.5 min-w-0 text-left text-slate-800 dark:text-slate-100 hover:text-amber-600 dark:hover:text-amber-300 cursor-pointer"
+                                                >
+                                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
+                                                  <span className="truncate font-semibold">
+                                                    {item.associado.apelido || item.associado.nome}
+                                                  </span>
+                                                </button>
+                                                <span className="font-mono text-amber-700 dark:text-amber-300 shrink-0 tabular-nums">
+                                                  <span className="font-bold">
+                                                    {formatDurationMMSS(item.segundosTotal)}
+                                                  </span>{' '}
+                                                  <span className="text-[10px] text-amber-600 dark:text-amber-200/80">
+                                                    (faltam {formatDurationMMSS(item.faltaSegundosPara15)})
+                                                  </span>
+                                                </span>
+                                              </li>
+                                            ))}
+                                          </ul>
+                                        ) : (
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                            Nenhum
+                                          </p>
+                                        )}
+                                      </div>
+
+                                      {ausentesTime.length > 0 && (
+                                        <div className="space-y-1">
+                                          <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                            Ausentes (dispensados) ({ausentesTime.length})
+                                          </p>
+                                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                                            {ausentesTime
+                                              .map((a) => a.associado.apelido || a.associado.nome)
+                                              .join(', ')}
+                                          </p>
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {emModoHistoricoSemTimer && alertaDia.ausentesNoDia.length > 0 && (
+                                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                  <span className="font-bold">Ausentes (dispensados): </span>
+                                  {alertaDia.ausentesNoDia
+                                    .map((a) => a.associado.apelido || a.associado.nome)
+                                    .join(', ')}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     );
                   })}

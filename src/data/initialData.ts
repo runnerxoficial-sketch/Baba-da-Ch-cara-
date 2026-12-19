@@ -250,11 +250,11 @@ export const INITIAL_ELENCO_JOGADORES: ElencoJogador[] = INITIAL_ASSOCIADOS.filt
   }));
 
 export const RODADA_1_SEED_VERSION = 3;
-export const RODADA_2_SYNC_VERSION = 2;
+export const RODADA_2_SYNC_VERSION = 3;
 export const RODADA_3_FINAL_SYNC_VERSION = 1;
 export const SUMULA_GOLS_CARTOES_SYNC_VERSION = 1;
 export const OBS_CONFERENCIA_MINUTO_NAO_INFORMADO =
-  'importado da conferência oficial, minuto não informado';
+  'Minuto não registrado (dados do Copa Fácil)';
 
 const teamRosterIds = (teamId: string): string[] =>
   INITIAL_ASSOCIADOS.filter((a) => a.timeId === teamId && !a.substituidoPorLesao).map((a) => a.id);
@@ -414,6 +414,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 15:50',
     status: 'finalizado',
+    observacoes: 'Gols: Junior Gonçalves (River Plate); Tairan (Cruzeiro).',
   },
   {
     id: 'jogo-09',
@@ -431,6 +432,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 16:10',
     status: 'finalizado',
+    observacoes: 'Gols: Gabriel Alves, Roniere (3) (Peñarol); Boltinho (Independiente del Valle).',
   },
   {
     id: 'jogo-10',
@@ -448,6 +450,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 16:30',
     status: 'finalizado',
+    observacoes: 'Gols: Pedro, Júnior Prof (Boca Juniors); Jonnes, Tairan (Cruzeiro).',
   },
   {
     id: 'jogo-11',
@@ -465,6 +468,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 16:50',
     status: 'finalizado',
+    observacoes: 'Amarelo: Rafael Portugal (River Plate).',
   },
   {
     id: 'jogo-12',
@@ -482,6 +486,8 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 17:10',
     status: 'finalizado',
+    observacoes:
+      'Gols: Tiago Ribeiro, Pedro (Boca Juniors). Amarelos: Taiuri Reis (Independiente del Valle); Dinho (Boca Juniors).',
   },
   {
     id: 'jogo-13',
@@ -499,6 +505,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 17:30',
     status: 'finalizado',
+    observacoes: 'Gols: Jonnes, Yuri (Cruzeiro).',
   },
   {
     id: 'jogo-14',
@@ -516,6 +523,7 @@ export const JOGOS_OFICIAIS_12_EDICAO: Jogo[] = [
     local: 'Chácara Alegria',
     rotuloData: '12/12 (Sáb) · 17:50',
     status: 'finalizado',
+    observacoes: 'Gols: Tiago Ribeiro, Pedro, Feliphe (3) (Boca Juniors).',
   },
 
   // 3ª Rodada — 19/12/2026 (Sábado) — Chácara Alegria
@@ -1635,14 +1643,14 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-river'),
-    escalacaoVisitanteIds: teamRosterIds('time-cruzeiro'),
-    titularesMandanteIds: teamRosterIds('time-river'),
+    escalacaoMandanteIds: [],
+    escalacaoVisitanteIds: [],
+    titularesMandanteIds: [],
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-cruzeiro'),
+    titularesVisitanteIds: [],
     bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Junior Gonçalves (River Plate); Tairan (Cruzeiro). Lances importados da conferência oficial (minutos não informados).',
+      'Partida encerrada oficialmente. Gols: Junior Gonçalves (River Plate); Tairan (Cruzeiro).',
     encerrada: true,
     parada: false,
   },
@@ -1655,14 +1663,14 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-penarol'),
-    escalacaoVisitanteIds: teamRosterIds('time-del-valle'),
-    titularesMandanteIds: teamRosterIds('time-penarol'),
+    escalacaoMandanteIds: [],
+    escalacaoVisitanteIds: [],
+    titularesMandanteIds: [],
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-del-valle'),
+    titularesVisitanteIds: [],
     bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Gabriel Alves e Roniere 3x (Peñarol); Boltinho (Independiente del Valle). Lances importados da conferência oficial (minutos não informados).',
+      'Partida encerrada oficialmente. Gols: Gabriel Alves, Roniere (3) (Peñarol); Boltinho (Independiente del Valle).',
     encerrada: true,
     parada: false,
   },
@@ -1675,14 +1683,14 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-boca'),
-    escalacaoVisitanteIds: teamRosterIds('time-cruzeiro'),
-    titularesMandanteIds: teamRosterIds('time-boca'),
+    escalacaoMandanteIds: [],
+    escalacaoVisitanteIds: [],
+    titularesMandanteIds: [],
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-cruzeiro'),
+    titularesVisitanteIds: [],
     bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Pedro, Júnior Prof (Boca Juniors); Jonnes, Tairan (Cruzeiro). Lances importados da conferência oficial (minutos não informados).',
+      'Partida encerrada oficialmente. Gols: Pedro, Júnior Prof (Boca Juniors); Jonnes, Tairan (Cruzeiro).',
     encerrada: true,
     parada: false,
   },
@@ -1695,14 +1703,14 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-river'),
-    escalacaoVisitanteIds: teamRosterIds('time-penarol'),
-    titularesMandanteIds: teamRosterIds('time-river'),
+    escalacaoMandanteIds: [],
+    escalacaoVisitanteIds: [],
+    titularesMandanteIds: [],
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-penarol'),
+    titularesVisitanteIds: [],
     bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Amarelo: Rafael Portugal (River Plate). Lances importados da conferência oficial (minutos não informados).',
+      'Partida encerrada oficialmente. Amarelo: Rafael Portugal (River Plate).',
     encerrada: true,
     parada: false,
   },
@@ -1715,14 +1723,14 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-del-valle'),
-    escalacaoVisitanteIds: teamRosterIds('time-boca'),
-    titularesMandanteIds: teamRosterIds('time-del-valle'),
+    escalacaoMandanteIds: [],
+    escalacaoVisitanteIds: [],
+    titularesMandanteIds: [],
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-boca'),
+    titularesVisitanteIds: [],
     bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Tiago Ribeiro, Pedro (Boca Juniors). Amarelos: Taiuri Reis (IDV); Dinho (Boca Juniors). Lances importados da conferência oficial (minutos não informados).',
+      'Partida encerrada oficialmente. Gols: Tiago Ribeiro, Pedro (Boca Juniors). Amarelos: Taiuri Reis (Independiente del Valle); Dinho (Boca Juniors).',
     encerrada: true,
     parada: false,
   },
@@ -1735,14 +1743,14 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-cruzeiro'),
-    escalacaoVisitanteIds: teamRosterIds('time-penarol'),
-    titularesMandanteIds: teamRosterIds('time-cruzeiro'),
+    escalacaoMandanteIds: [],
+    escalacaoVisitanteIds: [],
+    titularesMandanteIds: [],
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-penarol'),
+    titularesVisitanteIds: [],
     bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Jonnes, Yuri (Cruzeiro). Lances importados da conferência oficial (minutos não informados).',
+      'Partida encerrada oficialmente. Gols: Jonnes, Yuri (Cruzeiro).',
     encerrada: true,
     parada: false,
   },
@@ -1755,14 +1763,14 @@ export const INITIAL_SUMULAS_12_EDICAO: SumulaJogo[] = [
     periodoAtual: 'encerrado',
     cronometroIniciadoEm: null,
     segundosAcumulados: 1200,
-    escalacaoMandanteIds: teamRosterIds('time-boca'),
-    escalacaoVisitanteIds: teamRosterIds('time-river'),
-    titularesMandanteIds: teamRosterIds('time-boca'),
+    escalacaoMandanteIds: [],
+    escalacaoVisitanteIds: [],
+    titularesMandanteIds: [],
     bancoMandanteIds: [],
-    titularesVisitanteIds: teamRosterIds('time-river'),
+    titularesVisitanteIds: [],
     bancoVisitanteIds: [],
     observacoesArbitro:
-      'Partida encerrada oficialmente. Gols: Tiago Ribeiro, Pedro e Feliphe 3x (Boca Juniors). Lances importados da conferência oficial (minutos não informados).',
+      'Partida encerrada oficialmente. Gols: Tiago Ribeiro, Pedro, Feliphe (3) (Boca Juniors).',
     encerrada: true,
     parada: false,
   },
@@ -2005,7 +2013,7 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     observacao: 'Cartão vermelho na 1ª Rodada',
   },
 
-  // ===== 2ª RODADA (12/12/2026) — conferência oficial, minutos não informados =====
+  // ===== 2ª RODADA (12/12/2026) — dados oficiais do Copa Fácil, minuto não registrado =====
   // Jogo 8: River Plate 1 x 1 Cruzeiro
   {
     id: 'ev-r2-j08-01',
@@ -2013,10 +2021,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-river',
     associadoId: 'assoc-conv-21', // 7 Junior Gonçalves
     tipo: 'gol',
-    minuto: 1,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T15:51:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2025,10 +2033,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-cruzeiro',
     associadoId: 'assoc-of-27', // 14 Tairan
     tipo: 'gol',
-    minuto: 2,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T15:52:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
 
@@ -2039,10 +2047,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-penarol',
     associadoId: 'assoc-of-06', // 8 Gabriel Alves
     tipo: 'gol',
-    minuto: 1,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:11:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2051,10 +2059,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-penarol',
     associadoId: 'assoc-of-19', // 9 Roniere (1º gol)
     tipo: 'gol',
-    minuto: 2,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:12:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2063,10 +2071,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-penarol',
     associadoId: 'assoc-of-19', // 9 Roniere (2º gol)
     tipo: 'gol',
-    minuto: 3,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:13:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2075,10 +2083,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-penarol',
     associadoId: 'assoc-of-19', // 9 Roniere (3º gol)
     tipo: 'gol',
-    minuto: 4,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:14:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2087,10 +2095,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-del-valle',
     associadoId: 'assoc-of-16', // 10 Boltinho
     tipo: 'gol',
-    minuto: 5,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:15:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
 
@@ -2101,10 +2109,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-of-11', // 77 Pedro
     tipo: 'gol',
-    minuto: 1,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:31:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2113,10 +2121,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-conv-02', // 2 Júnior Prof
     tipo: 'gol',
-    minuto: 2,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:32:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2125,10 +2133,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-cruzeiro',
     associadoId: 'assoc-conv-07', // 7 Jonnes
     tipo: 'gol',
-    minuto: 3,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:33:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2137,10 +2145,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-cruzeiro',
     associadoId: 'assoc-of-27', // 14 Tairan
     tipo: 'gol',
-    minuto: 4,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:34:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
 
@@ -2151,10 +2159,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-river',
     associadoId: 'assoc-conv-20', // 4 Rafael Portugal
     tipo: 'amarelo',
-    minuto: 1,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T16:51:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
 
@@ -2165,10 +2173,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-conv-03', // 11 Tiago Ribeiro
     tipo: 'gol',
-    minuto: 1,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:11:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2177,10 +2185,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-of-11', // 77 Pedro
     tipo: 'gol',
-    minuto: 2,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:12:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2189,10 +2197,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-del-valle',
     associadoId: 'assoc-of-21', // 9 Taiuri Reis
     tipo: 'amarelo',
-    minuto: 3,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:13:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2201,10 +2209,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-conv-01', // 18 Dinho
     tipo: 'amarelo',
-    minuto: 4,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:14:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
 
@@ -2215,10 +2223,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-cruzeiro',
     associadoId: 'assoc-conv-07', // 7 Jonnes
     tipo: 'gol',
-    minuto: 1,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:31:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2227,10 +2235,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-cruzeiro',
     associadoId: 'assoc-of-01', // 10 Yuri Nogueira
     tipo: 'gol',
-    minuto: 2,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:32:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
 
@@ -2241,10 +2249,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-conv-03', // 11 Tiago Ribeiro
     tipo: 'gol',
-    minuto: 1,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:51:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2253,10 +2261,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-of-11', // 77 Pedro
     tipo: 'gol',
-    minuto: 2,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:52:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2265,10 +2273,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-of-25', // 10 Feliphe (1º gol)
     tipo: 'gol',
-    minuto: 3,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:53:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2277,10 +2285,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-of-25', // 10 Feliphe (2º gol)
     tipo: 'gol',
-    minuto: 4,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:54:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
   {
@@ -2289,10 +2297,10 @@ export const INITIAL_EVENTOS_12_EDICAO: JogoEvento[] = [
     timeId: 'time-boca',
     associadoId: 'assoc-of-25', // 10 Feliphe (3º gol)
     tipo: 'gol',
-    minuto: 5,
+    minuto: 0,
     minutoNaoInformado: true,
     periodo: '1T',
-    criadoEm: '2026-12-12T17:55:00.000Z',
+    criadoEm: '2026-12-12T21:00:00.000Z',
     observacao: OBS_CONFERENCIA_MINUTO_NAO_INFORMADO,
   },
 ];
@@ -2728,9 +2736,72 @@ export function applyRodada2UpdatesIfNeeded(state: ClubStoreState): ClubStoreSta
     }
   });
 
+  // Etapa R2 (v3): sincroniza eventos, súmulas e observacoes dos jogos 8 a 14 sem tocar nos jogos 1-7 ou 15-21
+  const nextEventos: JogoEvento[] = [...(state.eventos || [])];
+  const existingEventoIds = new Set(nextEventos.map((e) => e.id));
+  const nextSumulas: SumulaJogo[] = [...(state.sumulas || [])];
+  const existingSumulaJogoIds = new Set(nextSumulas.map((s) => s.jogoId));
+  const seedSumulaByJogoId = new Map(INITIAL_SUMULAS_12_EDICAO.map((s) => [s.jogoId, s]));
+
+  for (let num = 8; num <= 14; num++) {
+    const seedId = `jogo-${String(num).padStart(2, '0')}`;
+    const seedJogo = officialById.get(seedId);
+    if (!seedJogo) continue;
+
+    const targetIdx = nextJogos.findIndex(
+      (j) =>
+        j.id === seedId ||
+        (j.dataIso?.slice(0, 10) === '2026-12-12' &&
+          matchesPair(j, seedJogo.timeMandanteId, seedJogo.timeVisitanteId))
+    );
+    if (targetIdx < 0) continue;
+
+    const targetJogo = nextJogos[targetIdx];
+    const realJogoId = targetJogo.id;
+
+    // (a) Adiciona eventos da PARTE A que ainda não existam, usando o jogoId real do estado
+    const seedEventosJogo = INITIAL_EVENTOS_12_EDICAO.filter((ev) => ev.jogoId === seedId);
+    for (const ev of seedEventosJogo) {
+      if (existingEventoIds.has(ev.id)) continue;
+      nextEventos.push({
+        ...ev,
+        jogoId: realJogoId,
+      });
+      existingEventoIds.add(ev.id);
+    }
+
+    // (b) Adiciona súmula da PARTE C somente se o jogo ainda não tiver súmula
+    if (!existingSumulaJogoIds.has(realJogoId)) {
+      const seedSumula = seedSumulaByJogoId.get(seedId);
+      if (seedSumula) {
+        nextSumulas.push({
+          ...seedSumula,
+          jogoId: realJogoId,
+          escalacaoMandanteIds: [...(seedSumula.escalacaoMandanteIds || [])],
+          escalacaoVisitanteIds: [...(seedSumula.escalacaoVisitanteIds || [])],
+          titularesMandanteIds: [...(seedSumula.titularesMandanteIds || [])],
+          bancoMandanteIds: [...(seedSumula.bancoMandanteIds || [])],
+          titularesVisitanteIds: [...(seedSumula.titularesVisitanteIds || [])],
+          bancoVisitanteIds: [...(seedSumula.bancoVisitanteIds || [])],
+        });
+        existingSumulaJogoIds.add(realJogoId);
+      }
+    }
+
+    // (c) Preenche observacoes do jogo somente se estiver vazio
+    if ((!targetJogo.observacoes || !targetJogo.observacoes.trim()) && seedJogo.observacoes) {
+      nextJogos[targetIdx] = {
+        ...targetJogo,
+        observacoes: seedJogo.observacoes,
+      };
+    }
+  }
+
   return {
     ...state,
     jogos: ordenarJogos(nextJogos),
+    eventos: nextEventos,
+    sumulas: nextSumulas,
     classificacaoImportada: null,
     rodada2SyncVersion: RODADA_2_SYNC_VERSION,
   };

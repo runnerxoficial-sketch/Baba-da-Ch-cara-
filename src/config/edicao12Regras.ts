@@ -46,52 +46,25 @@ export function resolvePairAliasKeyEdicao12(
 
 /**
  * Regras exclusivas da 12ª Edição (Libertadores 2026):
- * Jogos de 12/12/2026 (último sábado — 2ª Rodada, turno) já realizados:
- * River x Cruzeiro (jogo-08) e Boca Juniors x Cruzeiro (jogo-10).
- * Preserva os confrontos de volta do 3º Sábado (19/12/2026, returno: jogo-18 e jogo-20).
+ * A fase (turno/returno) NÃO depende da data; os jogos 11 a 14 são returno e foram jogados em 12/12.
+ * A função decide apenas pelo próprio jogo: campeonato camp-12-libertadores-2026 e status finalizado com ambos os placares preenchidos.
  * Ignorado automaticamente em qualquer outro campeonato (campeonatoId !== 'camp-12-libertadores-2026').
  */
 export function isConfrontoJaRealizadoUltimoSabadoEdicao12(
   jogo: Jogo,
-  times?: TimeCampeonato[],
+  _times?: TimeCampeonato[],
   campeonatoId?: string | null
 ): boolean {
   const effectiveCampId = campeonatoId ?? jogo.campeonatoId;
-  if (effectiveCampId && effectiveCampId !== CAMP_ID_12_EDICAO) {
+  if (effectiveCampId !== CAMP_ID_12_EDICAO) {
     return false;
   }
 
-  if (JOGOS_ENCERRADOS_ULTIMO_SABADO_EDICAO_12.has(jogo.id)) {
-    return true;
-  }
-
-  const pairKey = resolvePairAliasKeyEdicao12(jogo.timeMandanteId, jogo.timeVisitanteId, times);
-  const isRiverCruzeiro = pairKey === 'cruzeiro::river';
-  const isBocaCruzeiro = pairKey === 'boca::cruzeiro';
-  if (!isRiverCruzeiro && !isBocaCruzeiro) {
-    return false;
-  }
-
-  const dataDia = jogo.dataIso ? jogo.dataIso.slice(0, 10) : '';
-  const rotulo = jogo.rotuloData || '';
-  const isUltimoSabadoData =
-    dataDia === DATAS_OFICIAIS_12_EDICAO.SABADO_2 || rotulo.includes('12/12');
-  if (isUltimoSabadoData) {
-    return true;
-  }
-
-  const rodadaNum = Math.trunc(Number(jogo.rodada) || 0);
-  if (
-    rodadaNum > 0 &&
-    rodadaNum <= 2 &&
-    jogo.fase !== 'returno' &&
-    dataDia !== DATAS_OFICIAIS_12_EDICAO.SABADO_3
-  ) {
-    return true;
-  }
-  if (jogo.fase === 'turno' && dataDia !== DATAS_OFICIAIS_12_EDICAO.SABADO_3) {
-    return true;
-  }
-
-  return false;
+  return (
+    jogo.status === 'finalizado' &&
+    jogo.placarMandante !== null &&
+    jogo.placarMandante !== undefined &&
+    jogo.placarVisitante !== null &&
+    jogo.placarVisitante !== undefined
+  );
 }

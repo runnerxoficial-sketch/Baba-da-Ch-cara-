@@ -3013,6 +3013,7 @@ export interface AlertaFinalDia15MinItem {
   segundosTotal: number;
   faltaSegundosPara15: number;
   detalhesPorJogo: MinutagemDiaJogoDetalhe[];
+  dispensadoHistorico?: boolean;
 }
 
 export interface AlertaFinalDia15MinResult {
@@ -3021,6 +3022,7 @@ export interface AlertaFinalDia15MinResult {
   jogosFinalizadosCount: number;
   todosJogosEncerrados: boolean;
   presentesTotal: number;
+  cumpriram: AlertaFinalDia15MinItem[];
   abaixoDe15: AlertaFinalDia15MinItem[];
   ausentesNoDia: Array<{ time: TimeCampeonato; associado: Associado }>;
   regraCumprida: boolean;
@@ -3069,6 +3071,7 @@ export function calcularAlertaFinalDia15Min(params: {
       jogosFinalizadosCount: 0,
       todosJogosEncerrados: false,
       presentesTotal: 0,
+      cumpriram: [],
       abaixoDe15: [],
       ausentesNoDia: [],
       regraCumprida: false,
@@ -3102,6 +3105,7 @@ export function calcularAlertaFinalDia15Min(params: {
     }
   }
 
+  const cumpriram: AlertaFinalDia15MinItem[] = [];
   const abaixoDe15: AlertaFinalDia15MinItem[] = [];
   const ausentesNoDia: Array<{ time: TimeCampeonato; associado: Associado }> = [];
   let presentesTotal = 0;
@@ -3128,6 +3132,16 @@ export function calcularAlertaFinalDia15Min(params: {
         continue;
       }
       presentesTotal += 1;
+      if (item.meta15Cumprida) {
+        cumpriram.push({
+          time,
+          associado: item.associado,
+          segundosTotal: item.segundosTotal,
+          faltaSegundosPara15: item.faltaSegundosPara15,
+          detalhesPorJogo: item.detalhesPorJogo,
+          ...(item.historicoDispensado ? { dispensadoHistorico: true } : {}),
+        });
+      }
       if (!item.meta15Cumprida && item.segundosTotal < META_MINUTAGEM_DIA_SEGUNDOS) {
         abaixoDe15.push({
           time,
@@ -3139,6 +3153,15 @@ export function calcularAlertaFinalDia15Min(params: {
       }
     }
   }
+
+  cumpriram.sort(
+    (a, b) =>
+      a.time.nomeTime.localeCompare(b.time.nomeTime, 'pt-BR') ||
+      (a.associado.apelido || a.associado.nome).localeCompare(
+        b.associado.apelido || b.associado.nome,
+        'pt-BR'
+      )
+  );
 
   abaixoDe15.sort(
     (a, b) =>
@@ -3165,6 +3188,7 @@ export function calcularAlertaFinalDia15Min(params: {
     jogosFinalizadosCount,
     todosJogosEncerrados,
     presentesTotal,
+    cumpriram,
     abaixoDe15,
     ausentesNoDia,
     regraCumprida: todosJogosEncerrados && (isHistoricoEncerrado || abaixoDe15.length === 0),
