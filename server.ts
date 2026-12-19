@@ -1274,6 +1274,14 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
     res.json({ ok: true });
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      status: 'ok',
+      leituraImagensConfigurada: Boolean(process.env.GEMINI_API_KEY),
+    });
+  });
+
   // Garante que qualquer rota /api/* inexistente retorne JSON (nunca HTML do SPA)
   app.use('/api', (_req, res) => {
     res.status(404).json({

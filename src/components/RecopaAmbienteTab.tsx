@@ -30,6 +30,13 @@ import {
 } from '../utils/tournamentEngine';
 import { TeamEscudo } from './TeamEscudo';
 
+// Texto de preenchimento interno nunca aparece para o público.
+function textoPublicoRecopa(valor?: string | null): string {
+  const v = (valor || '').trim();
+  if (!v || v.includes('[') || /preencher/i.test(v)) return 'A definir';
+  return v;
+}
+
 interface RecopaAmbienteTabProps {
   nivelAcesso: NivelAcesso;
   recopas: RecopaEdicao[];
@@ -637,14 +644,14 @@ export function RecopaAmbienteTab({
                       <div className="flex items-center justify-end gap-2 min-w-0 text-right">
                         <div className="min-w-0">
                           <p className="font-extrabold text-slate-900 dark:text-white truncate">
-                            {r.campeao1Semestre}
+                            {textoPublicoRecopa(r.campeao1Semestre)}
                           </p>
                           <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
-                            {r.tema1Semestre}
+                            {textoPublicoRecopa(r.tema1Semestre)}
                           </span>
                         </div>
                         {!isPlaceholderTeamName(r.campeao1Semestre) && (
-                          <TeamEscudo nomeTime={r.campeao1Semestre} size="md" />
+                          <TeamEscudo nomeTime={textoPublicoRecopa(r.campeao1Semestre)} size="md" />
                         )}
                       </div>
                       <div className="px-3 py-1.5 rounded-xl bg-[#0B3B24] text-[#FDE047] font-mono text-sm font-extrabold shrink-0 tabular-nums">
@@ -654,14 +661,14 @@ export function RecopaAmbienteTab({
                       </div>
                       <div className="flex items-center gap-2 min-w-0 text-left">
                         {!isPlaceholderTeamName(r.campeao2Semestre) && (
-                          <TeamEscudo nomeTime={r.campeao2Semestre} size="md" />
+                          <TeamEscudo nomeTime={textoPublicoRecopa(r.campeao2Semestre)} size="md" />
                         )}
                         <div className="min-w-0">
                           <p className="font-extrabold text-slate-900 dark:text-white truncate">
-                            {r.campeao2Semestre}
+                            {textoPublicoRecopa(r.campeao2Semestre)}
                           </p>
                           <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
-                            {r.tema2Semestre}
+                            {textoPublicoRecopa(r.tema2Semestre)}
                           </span>
                         </div>
                       </div>
@@ -674,7 +681,7 @@ export function RecopaAmbienteTab({
                         {!isPlaceholderTeamName(r.vencedorRecopa) && (
                           <TeamEscudo nomeTime={r.vencedorRecopa} size="2xs" />
                         )}
-                        <strong className="text-slate-900 dark:text-white">{r.vencedorRecopa}</strong>
+                        <strong className="text-slate-900 dark:text-white">{textoPublicoRecopa(r.vencedorRecopa)}</strong>
                       </span>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         {r.dataJogo || r.local || 'Chácara Alegria'}
@@ -821,7 +828,7 @@ export function RecopaAmbienteTab({
                 <h3 className="font-display text-base font-extrabold truncate">
                   Elenco Campeão — RECOPA {pickerRecopa.ano}
                 </h3>
-                <p className="text-xs text-[#FDE047] truncate">{pickerRecopa.vencedorRecopa}</p>
+                <p className="text-xs text-[#FDE047] truncate">{textoPublicoRecopa(pickerRecopa.vencedorRecopa)}</p>
               </div>
               <button
                 type="button"

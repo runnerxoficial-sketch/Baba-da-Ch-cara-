@@ -470,6 +470,8 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
       rodada1SeedVersion: state.rodada1SeedVersion ?? RODADA_1_SEED_VERSION,
       rodada2SyncVersion: state.rodada2SyncVersion ?? RODADA_2_SYNC_VERSION,
       rodada3FinalSyncVersion: state.rodada3FinalSyncVersion ?? RODADA_3_FINAL_SYNC_VERSION,
+      reconciliacao12Versao: state.reconciliacao12Versao ?? 0,
+      reconciliacao12Backup: state.reconciliacao12Backup ?? null,
     })
   );
 }
@@ -1419,7 +1421,20 @@ function mergePublicPayloads(
         localIsNewer
       ),
       votacaoRodadasLiberadas: votacaoLiberadas,
-      classificacaoImportada: classificacaoImportada ?? null,
+      // Reconciliação 12ª edição: a maior versão vence e a tabela importada
+      // antiga não ressuscita pelo merge.
+      classificacaoImportada:
+        Math.max(s.reconciliacao12Versao || 0, l.reconciliacao12Versao || 0) >= 1
+          ? null
+          : classificacaoImportada ?? null,
+      reconciliacao12Versao: Math.max(
+        s.reconciliacao12Versao || 0,
+        l.reconciliacao12Versao || 0
+      ),
+      reconciliacao12Backup:
+        (s.reconciliacao12Versao || 0) >= (l.reconciliacao12Versao || 0)
+          ? s.reconciliacao12Backup ?? l.reconciliacao12Backup
+          : l.reconciliacao12Backup ?? s.reconciliacao12Backup,
       rodada1SeedVersion: targetSeedVer,
       rodada2SyncVersion: targetR2Ver,
       rodada3FinalSyncVersion: targetR3Ver,

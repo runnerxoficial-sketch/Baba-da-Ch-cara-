@@ -630,6 +630,12 @@ function hydrateStore(
       typeof parsed.rodada2SyncVersion === 'number' ? parsed.rodada2SyncVersion : 0,
     rodada3FinalSyncVersion:
       typeof parsed.rodada3FinalSyncVersion === 'number' ? parsed.rodada3FinalSyncVersion : 0,
+    reconciliacao12Versao:
+      typeof parsed.reconciliacao12Versao === 'number' ? parsed.reconciliacao12Versao : 0,
+    reconciliacao12Backup:
+      parsed.reconciliacao12Backup && typeof parsed.reconciliacao12Backup === 'object'
+        ? parsed.reconciliacao12Backup
+        : undefined,
   };
 
   const isCamp12 =
@@ -5194,6 +5200,15 @@ export default function App() {
                                 : {}),
                               ...(patch.horario !== undefined ? { horario: patch.horario } : {}),
                               ...(patch.local !== undefined ? { local: patch.local } : {}),
+                              // A trava protege confronto/rodada/fase, mas placar e
+                              // status PRECISAM salvar, senão a tabela nunca atualiza.
+                              ...(patch.placarMandante !== undefined
+                                ? { placarMandante: patch.placarMandante }
+                                : {}),
+                              ...(patch.placarVisitante !== undefined
+                                ? { placarVisitante: patch.placarVisitante }
+                                : {}),
+                              ...(patch.status !== undefined ? { status: patch.status } : {}),
                             }
                           : patch;
 

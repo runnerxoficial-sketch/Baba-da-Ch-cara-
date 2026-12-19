@@ -917,6 +917,15 @@ export interface ClubStoreState {
   rodada1SeedVersion?: number;
   rodada2SyncVersion?: number;
   rodada3FinalSyncVersion?: number;
+  reconciliacao12Versao?: number;
+  reconciliacao12Backup?: {
+    versao: number;
+    criadoEm: string;
+    jogosArquivados: Jogo[];
+    eventosArquivados: JogoEvento[];
+    golsLegacyArquivados: GolRegistro[];
+    classificacaoImportadaArquivada?: ClassificacaoImportadaItem[] | null;
+  };
   jacareLesaoMigrated?: boolean;
 }
 

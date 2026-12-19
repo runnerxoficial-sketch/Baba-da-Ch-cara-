@@ -354,3 +354,40 @@ test('final preenche 1º x 2º ao encerrar os 20 classificatórios, mesmo com ex
   assert.equal(finalReaberta.timeMandanteId, '');
   assert.equal(finalReaberta.timeVisitanteId, '');
 });
+
+test('reconciliação do site real: duplicados/faltantes/exemplo saem, oficial fica', () => {
+  const base = cloneBaseStore();
+  // Site real 19/12: faltam 01/04/12/13/15/21, duplicados 18/19, jogo
+  // inexistente, cabeçalho errado, tabela importada e artilharia de exemplo.
+  base.jogos = base.jogos.filter((j) => ![1, 4, 12, 13, 15, 21].includes(j.numeroJogo ?? 0));
+  const jogo18 = base.jogos.find((j) => j.numeroJogo === 18)!;
+  const jogo19 = base.jogos.find((j) => j.numeroJogo === 19)!;
+  base.jogos.push(
+    { ...jogo18, id: 'dup-18-delvalle-river', timeMandanteId: 'time-del-valle', timeVisitanteId: 'time-river', dataIso: '2026-12-12', status: 'finalizado', placarMandante: 1, placarVisitante: 1 },
+    { ...jogo19, id: 'dup-19-penarol-delvalle', timeMandanteId: 'time-penarol', timeVisitanteId: 'time-del-valle', dataIso: '2026-12-12', status: 'finalizado', placarMandante: 4, placarVisitante: 1 }
+  );
+  base.campeonatoAtual = { ...base.campeonatoAtual, tema: 'A definir...', semestre: 1 };
+  base.classificacaoImportada = base.times.map((t) => ({ timeId: t.id, pontos: 11, jogos: 5, vitorias: 3, empates: 2, derrotas: 0, golsPro: 11, golsContra: 3 }));
+  base.eventos.push({ id: 'ev-exemplo-lucas', jogoId: 'jogo-09', timeId: 'time-penarol', associadoId: 'assoc-of-29', tipo: 'gol', minuto: 2, periodo: '1T', criadoEm: '2026-12-12T16:12:00.000Z' });
+  base.gols = [{ id: 'gol-legacy-exemplo', jogoId: 'jogo-09', associadoId: 'assoc-of-29', timeId: 'time-penarol', quantidade: 3 }];
+
+  const { state, jogosCriados, jogosArquivados } = normalizarCalendario12Edicao(base);
+  assert.equal(state.jogos.length, 21);
+  assert.deepEqual(state.jogos.map((j) => j.numeroJogo), Array.from({ length: 21 }, (_, i) => i + 1));
+  assert.equal(jogosCriados, 6);
+  assert.equal(jogosArquivados, 2);
+  assert.equal(state.reconciliacao12Versao, 1);
+  assert.equal(state.reconciliacao12Backup?.jogosArquivados.length, 2);
+  assert.equal(state.classificacaoImportada, null);
+  assert.equal(state.gols.length, 0);
+  assert.equal(state.eventos.some((e) => e.id === 'ev-exemplo-lucas'), false);
+  assert.equal(state.campeonatoAtual.semestre, 2);
+  assert.notEqual(state.campeonatoAtual.tema, 'A definir...');
+  const { linhas } = calcularClassificacaoCompleta(state.times, state.jogos, state.eventos, state.sumulas);
+  assert.deepEqual(linhas.map((l) => [l.time.nomeTime, l.pontos]), [
+    ['Boca Juniors', 14], ['Cruzeiro', 11], ['River Plate', 8], ['Peñarol', 5], ['Independiente del Valle', 0],
+  ]);
+  // Idempotente: rodar de novo não muda nem duplica backup.
+  const denovo = normalizarCalendario12Edicao(state);
+  assert.equal(denovo.changed, false);
+});

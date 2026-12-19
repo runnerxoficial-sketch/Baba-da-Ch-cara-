@@ -107,11 +107,16 @@ export const EVENTOS_OFICIAIS_12_EDICAO: JogoEvento[] = [
   }),
 ];
 
+export const RECONCILIACAO_12_VERSAO = 1;
+
 export interface Normalizacao12EdicaoResult {
   state: ClubStoreState;
   changed: boolean;
   jogosCorrigidos: number;
   eventosCriados: number;
+  jogosCriados: number;
+  jogosArquivados: number;
+  eventosArquivados: number;
 }
 
 function mesmoParDeTimes(a: Jogo, b: Jogo): boolean {
@@ -143,6 +148,9 @@ export function normalizarCalendario12Edicao(
     changed: false,
     jogosCorrigidos: 0,
     eventosCriados: 0,
+    jogosCriados: 0,
+    jogosArquivados: 0,
+    eventosArquivados: 0,
   };
   if (state.campeonatoAtual?.id && state.campeonatoAtual.id !== CAMP_ID_12_EDICAO) {
     return semMudanca;
@@ -312,35 +320,73 @@ export function normalizarCalendario12Edicao(
     normalizadosPorId.set(escolhido.id, corrigido);
   }
 
-  let nextJogos = jogosOriginais.map((j) => normalizadosPorId.get(j.id) || j);
+  // Reconciliação do site real: qualquer registro do campeonato 12 que não
+  // foi escolhido como um dos 21 oficiais (duplicado 18/19, jogo inexistente
+  // como Del Valle 1x1 River, extra/manual) sai da lista oficial, mas fica
+  // arquivado no backup de reconciliação — nada é apagado sem rastro.
+  const jogosArquivados = jogosOriginais.filter((j) => {
+    if (claimedIds.has(j.id)) return false;
+    return (
+      !j.campeonatoId ||
+      j.campeonatoId === CAMP_ID_12_EDICAO ||
+      (Number(j.numeroJogo) >= 1 && Number(j.numeroJogo) <= 21)
+    );
+  });
+  const idsArquivados = new Set(jogosArquivados.map((j) => j.id));
+  let nextJogos = jogosOriginais
+    .filter((j) => !idsArquivados.has(j.id))
+    .map((j) => normalizadosPorId.get(j.id) || j);
   if (jogosInseridos.length > 0) {
     nextJogos = [...nextJogos, ...jogosInseridos];
   }
 
-  // Eventos oficiais faltantes (gols/cartões 1–14): cria só o que falta,
-  // contando multiplicidade (ex.: 3 gols do mesmo jogador), sem duplicar.
+  // Eventos oficiais 1–14: mantém exatamente a multiplicidade oficial.
+  // Evento de outra base/exemplo ou colado no jogo errado é arquivado no
+  // backup (não some sem rastro) e deixa de contar em artilharia/cartões.
+  // Eventos dos jogos 15–21 são preservados (resultado real de 19/12).
   const chaveEvento = (ev: Pick<JogoEvento, 'jogoId' | 'tipo' | 'associadoId' | 'timeId'>) =>
     `${ev.jogoId}::${ev.tipo}::${ev.associadoId}::${ev.timeId}`;
-  const contagemExistente = new Map<string, number>();
+  const limiteOficial = new Map<string, number>();
+  for (const oficialEv of EVENTOS_OFICIAIS_12_EDICAO) {
+    const numero = JOGOS_OFICIAIS_12_EDICAO.find((j) => j.id === oficialEv.jogoId)?.numeroJogo;
+    const targetJogoId = (numero !== undefined && jogoIdPorNumero.get(numero)) || oficialEv.jogoId;
+    const chave = chaveEvento({ ...oficialEv, jogoId: targetJogoId });
+    limiteOficial.set(chave, (limiteOficial.get(chave) || 0) + 1);
+  }
+  const idsJogos15a21 = new Set(
+    [...jogoIdPorNumero.entries()].filter(([n]) => n >= 15).map(([, id]) => id)
+  );
+  const contagemMantida = new Map<string, number>();
+  const eventosMantidos: JogoEvento[] = [];
+  const eventosArquivados: JogoEvento[] = [];
   for (const ev of eventosOriginais) {
+    if (idsArquivados.has(ev.jogoId)) { eventosArquivados.push(ev); continue; }
+    if (idsJogos15a21.has(ev.jogoId)) { eventosMantidos.push(ev); continue; }
+    if (!['gol', 'gol_contra', 'amarelo', 'vermelho'].includes(ev.tipo)) {
+      eventosMantidos.push(ev);
+      continue;
+    }
     const chave = chaveEvento(ev);
-    contagemExistente.set(chave, (contagemExistente.get(chave) || 0) + 1);
+    const limite = limiteOficial.get(chave) || 0;
+    const mantidos = contagemMantida.get(chave) || 0;
+    if (mantidos < limite) {
+      contagemMantida.set(chave, mantidos + 1);
+      eventosMantidos.push(ev);
+    } else {
+      eventosArquivados.push(ev);
+    }
   }
   const idsEventosExistentes = new Set(eventosOriginais.map((ev) => ev.id));
   const eventosCriados: JogoEvento[] = [];
   const contagemOficial = new Map<string, number>();
-
   for (const oficialEv of EVENTOS_OFICIAIS_12_EDICAO) {
-    const numero = JOGOS_OFICIAIS_12_EDICAO.find(
-      (j) => j.id === oficialEv.jogoId
-    )?.numeroJogo;
-    const targetJogoId =
-      (numero !== undefined && jogoIdPorNumero.get(numero)) || oficialEv.jogoId;
+    const numero = JOGOS_OFICIAIS_12_EDICAO.find((j) => j.id === oficialEv.jogoId)?.numeroJogo;
+    const targetJogoId = (numero !== undefined && jogoIdPorNumero.get(numero)) || oficialEv.jogoId;
     const alvo: JogoEvento = { ...oficialEv, jogoId: targetJogoId };
     const chave = chaveEvento(alvo);
     const jaOficiais = (contagemOficial.get(chave) || 0) + 1;
     contagemOficial.set(chave, jaOficiais);
-    if ((contagemExistente.get(chave) || 0) >= jaOficiais) continue;
+    if ((contagemMantida.get(chave) || 0) >= jaOficiais) continue;
     if (idsEventosExistentes.has(alvo.id)) {
       alvo.id = `${alvo.id}-norm12`;
       if (idsEventosExistentes.has(alvo.id)) continue;
@@ -349,32 +395,85 @@ export function normalizarCalendario12Edicao(
     eventosCriados.push(alvo);
   }
 
-  if (jogosCorrigidos === 0 && eventosCriados.length === 0) {
-    return semMudanca;
-  }
+  const golsLegacy = state.gols || [];
+  const campeonatoCorrigido = state.campeonatoAtual
+    ? {
+        ...state.campeonatoAtual,
+        id: CAMP_ID_12_EDICAO,
+        numeroEdicao: 12,
+        rotuloEdicao: '12ª Edição',
+        tema:
+          !state.campeonatoAtual.tema ||
+          /a definir/i.test(state.campeonatoAtual.tema)
+            ? 'Libertadores da América 2026'
+            : state.campeonatoAtual.tema,
+        nomeCopa: state.campeonatoAtual.nomeCopa || 'Copa Baba da Chácara',
+        localPadrao: 'Chácara Alegria',
+        semestre: 2 as const,
+        ano: 2026,
+      }
+    : state.campeonatoAtual;
+  const cabecalhoMudou =
+    JSON.stringify(campeonatoCorrigido) !== JSON.stringify(state.campeonatoAtual);
+  const versaoAtual = state.reconciliacao12Versao || 0;
+  const precisaReconciliar =
+    jogosCorrigidos > 0 ||
+    eventosCriados.length > 0 ||
+    jogosArquivados.length > 0 ||
+    eventosArquivados.length > 0 ||
+    golsLegacy.length > 0 ||
+    Boolean(state.classificacaoImportada?.length) ||
+    cabecalhoMudou ||
+    versaoAtual < RECONCILIACAO_12_VERSAO;
+  if (!precisaReconciliar) return semMudanca;
+
+  const backupAnterior = state.reconciliacao12Backup;
+  const backup = {
+    versao: RECONCILIACAO_12_VERSAO,
+    criadoEm: backupAnterior?.criadoEm || new Date().toISOString(),
+    jogosArquivados: [
+      ...(backupAnterior?.jogosArquivados || []),
+      ...jogosArquivados.filter(
+        (j) => !(backupAnterior?.jogosArquivados || []).some((b) => b.id === j.id)
+      ),
+    ],
+    eventosArquivados: [
+      ...(backupAnterior?.eventosArquivados || []),
+      ...eventosArquivados.filter(
+        (e) => !(backupAnterior?.eventosArquivados || []).some((b) => b.id === e.id)
+      ),
+    ],
+    golsLegacyArquivados: [
+      ...(backupAnterior?.golsLegacyArquivados || []),
+      ...golsLegacy.filter(
+        (g) => !(backupAnterior?.golsLegacyArquivados || []).some((b) => b.id === g.id)
+      ),
+    ],
+    classificacaoImportadaArquivada:
+      state.classificacaoImportada?.length
+        ? state.classificacaoImportada
+        : backupAnterior?.classificacaoImportadaArquivada ?? null,
+  };
 
   const nextState: ClubStoreState = {
     ...state,
+    campeonatoAtual: campeonatoCorrigido,
+    classificacaoImportada: null,
+    reconciliacao12Versao: RECONCILIACAO_12_VERSAO,
+    reconciliacao12Backup: backup,
+    gols: [],
     jogos: ordenarJogos(nextJogos),
-    eventos:
-      eventosCriados.length > 0
-        ? [...eventosOriginais, ...eventosCriados]
-        : eventosOriginais,
+    eventos: [...eventosMantidos, ...eventosCriados],
   };
-
-  // Após corrigir rodada/fase, um duplicado antigo do mesmo confronto passa a
-  // ter a mesma chave canônica do jogo oficial: mescla preservando súmulas,
-  // eventos e votos (remap de ids) em vez de deixar 8 jogos num dia.
   const deduped = limparJogosDuplicadosState(nextState);
-
   return {
-    state: {
-      ...deduped.nextState,
-      jogos: ordenarJogos(deduped.nextState.jogos),
-    },
+    state: { ...deduped.nextState, jogos: ordenarJogos(deduped.nextState.jogos) },
     changed: true,
     jogosCorrigidos,
     eventosCriados: eventosCriados.length,
+    jogosCriados: jogosInseridos.length,
+    jogosArquivados: jogosArquivados.length,
+    eventosArquivados: eventosArquivados.length,
   };
 }
 
