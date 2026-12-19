@@ -72,6 +72,8 @@ import {
   RODADA_1_SEED_VERSION,
   RODADA_2_SYNC_VERSION,
   RODADA_3_FINAL_SYNC_VERSION,
+  SUMULA_GOLS_CARTOES_SYNC_VERSION,
+  reconciliarEventosOficiaisJogos1a14,
 } from './data/initialData';
 import {
   auth,
@@ -146,7 +148,11 @@ import {
   reconciliarRodada3EFinal,
 } from './utils/rosterRepair';
 import { buildNotasResumoMediasMap } from './utils/notasJogadores';
-import { atribuirApelidoSemDuplicar } from './utils/capasArtilharia';
+import {
+  atribuirApelidoSemDuplicar,
+  restaurarPontuacaoCapasDoAno,
+  zerarPontuacaoCapasDoAno,
+} from './utils/capasArtilharia';
 import { copiarTextoSeguro } from './utils/whatsappShare';
 import {
   isEscudoRefString,
@@ -161,6 +167,7 @@ import {
   Campeonato,
   CampeonatoSubTab,
   CapasConfig,
+  CapasZeroBackup,
   ClassificacaoImportadaItem,
   ClubStoreState,
   ClubeSubTab,
@@ -626,6 +633,13 @@ function hydrateStore(
       typeof parsed.rodada2SyncVersion === 'number' ? parsed.rodada2SyncVersion : 0,
     rodada3FinalSyncVersion:
       typeof parsed.rodada3FinalSyncVersion === 'number' ? parsed.rodada3FinalSyncVersion : 0,
+    sumulaEventos1a14SyncVersion:
+      typeof parsed.sumulaEventos1a14SyncVersion === 'number'
+        ? parsed.sumulaEventos1a14SyncVersion
+        : 0,
+    sumulaEventosRemovidosIds: Array.isArray(parsed.sumulaEventosRemovidosIds)
+      ? parsed.sumulaEventosRemovidosIds
+      : [],
   };
 
   const isCamp12 =
@@ -633,7 +647,7 @@ function hydrateStore(
     hydratedResult.campeonatoAtual.id === 'camp-12-libertadores-2026';
 
   const normalizedLoaded = isCamp12
-    ? hydratedResult
+    ? reconciliarEventosOficiaisJogos1a14(hydratedResult).nextState
     : reconciliarRodada3EFinal(
         limparJogosDuplicadosState(
           applyRodada2UpdatesIfNeeded(
@@ -1255,6 +1269,13 @@ export default function App() {
               typeof safePayload.rodada3FinalSyncVersion === 'number'
                 ? safePayload.rodada3FinalSyncVersion
                 : 0,
+            sumulaEventos1a14SyncVersion:
+              typeof safePayload.sumulaEventos1a14SyncVersion === 'number'
+                ? safePayload.sumulaEventos1a14SyncVersion
+                : 0,
+            sumulaEventosRemovidosIds: Array.isArray(safePayload.sumulaEventosRemovidosIds)
+              ? safePayload.sumulaEventosRemovidosIds
+              : [],
             disciplinaScopeVersion:
               typeof safePayload.disciplinaScopeVersion === 'number'
                 ? safePayload.disciplinaScopeVersion
@@ -1285,7 +1306,8 @@ export default function App() {
       if (
         ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION ||
           (payload.rodada2SyncVersion ?? 0) < RODADA_2_SYNC_VERSION ||
-          (payload.rodada3FinalSyncVersion ?? 0) < RODADA_3_FINAL_SYNC_VERSION) &&
+          (payload.rodada3FinalSyncVersion ?? 0) < RODADA_3_FINAL_SYNC_VERSION ||
+          (payload.sumulaEventos1a14SyncVersion ?? 0) < SUMULA_GOLS_CARTOES_SYNC_VERSION) &&
         !meta?.fromCache
       ) {
         setNeedsRemoteRodada1Publish(true);
@@ -5760,6 +5782,8 @@ export default function App() {
                       campeoesHistoricos={store.campeoesHistoricos}
                       calendarioPresencas={store.calendarioPresencas || []}
                       planilhaRegistros={store.capasPlanilhaRegistros || []}
+                      capasZeroBackups={store.capasZeroBackups || []}
+                      capasZeroLog={store.capasZeroLog || []}
                       championshipTimes={store.times}
                       onOpenBabaRapido={isYuri ? (ev) => openBabaRapido(ev) : undefined}
                       onSaveCapasConfig={(next: CapasConfig) => {
@@ -5782,6 +5806,33 @@ export default function App() {
                           ...prev,
                           capasPlanilhaRegistros: next,
                         }));
+                      }}
+                      onZerarCapasAno={(ano: number): CapasZeroBackup | null => {
+                        if (!isDiretoriaAtiva) return null;
+                        const autorNome =
+                          loggedAssociado?.apelido ||
+                          loggedAssociado?.nome ||
+                          (isYuri ? 'Yuri (Direção)' : 'Direção');
+                        const { backup } = zerarPontuacaoCapasDoAno(
+                          store,
+                          ano,
+                          autorNome
+                        );
+                        commitStore((prev) => zerarPontuacaoCapasDoAno(prev, ano, autorNome).nextState);
+                        return backup;
+                      }}
+                      onRestaurarCapasAno={(backupId: string): boolean => {
+                        if (!isDiretoriaAtiva) return false;
+                        const autorNome =
+                          loggedAssociado?.apelido ||
+                          loggedAssociado?.nome ||
+                          (isYuri ? 'Yuri (Direção)' : 'Direção');
+                        const check = restaurarPontuacaoCapasDoAno(store, backupId, autorNome);
+                        if (!check.backupRestaurado) return false;
+                        commitStore((prev) =>
+                          restaurarPontuacaoCapasDoAno(prev, backupId, autorNome).nextState
+                        );
+                        return true;
                       }}
                       onAssignApelidoAssociado={handleAssignApelidoAssociado}
                       onCreateAssociadoWithInvite={

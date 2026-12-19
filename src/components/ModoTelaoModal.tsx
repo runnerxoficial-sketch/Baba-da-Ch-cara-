@@ -446,7 +446,7 @@ export function ModoTelaoModal({
                           darkTelao ? 'bg-[#071716] text-slate-200' : 'bg-slate-100 text-slate-800'
                         }`}
                       >
-                        {icon} {ev.minuto}&apos; {p?.apelido || p?.nome || 'Atleta'}
+                        {icon}{!ev.minutoNaoInformado ? ` ${ev.minuto}'` : ''} {p?.apelido || p?.nome || 'Atleta'}
                       </span>
                     );
                   })}

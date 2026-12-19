@@ -449,7 +449,9 @@ export function buildTextoSumulaWhatsApp(params: {
         : e.timeId === jogo.timeVisitanteId
         ? visitanteNome
         : `Time não encontrado (${e.timeId})`;
-    return `⚽ ${e.minuto}' ${nome} (${timeNome})`;
+    return e.minutoNaoInformado
+      ? `⚽ ${nome} (${timeNome})`
+      : `⚽ ${e.minuto}' ${nome} (${timeNome})`;
   });
 
   return [

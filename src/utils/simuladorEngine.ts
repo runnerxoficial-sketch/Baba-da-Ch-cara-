@@ -76,6 +76,10 @@ export interface ProbabilidadeConfronto {
   probMandantePct: number;
   probEmpatePct: number;
   probVisitantePct: number;
+  pontosEsperadosMandante: number;
+  pontosEsperadosVisitante: number;
+  dificuldadeMandante: number; // 0..100 (porção de pontos que um time mediano deixaria de somar contra o visitante)
+  dificuldadeVisitante: number; // 0..100 (porção de pontos que um time mediano deixaria de somar contra o mandante)
   lambdaMandante: number;
   lambdaVisitante: number;
   forcaMandante: number;
@@ -85,11 +89,25 @@ export interface ProbabilidadeConfronto {
   confrontoDiretoG2: boolean;
 }
 
+export interface ResumoRetaFinalTime {
+  timeId: string;
+  pontosAtuais: number;
+  jogosRestantes: number;
+  dificuldadeMediaRestante: number | null; // 0..100
+  aproveitamentoPct: number | null;
+  formaRecentePct: number;
+  ataqueRelativo: number;
+  defesaRelativa: number;
+  projecaoPontos: number;
+}
+
 export interface SimulacaoSnapshot {
   linhasOficiais: LinhaSimulada[];
   linhasSimuladas: LinhaSimulada[];
   explicacoesDesempate: string[];
   usandoBaseImportada: boolean;
+  baseImportadaIgnoradaPorJogosReais: boolean;
+  vagasClassificacao: number;
   jogosRestantes: Jogo[];
   jogosFinalizadosBase: Jogo[];
   jogosEmAndamentoBase: JogoEmAndamentoBaseInfo[];
@@ -100,6 +118,57 @@ export interface SimulacaoSnapshot {
   forcaPorTime: Record<string, ForcaTimeAnalise>;
   probabilidadePorJogo: Record<string, ProbabilidadeConfronto>;
   projecaoAnaliticaPorTime: Record<string, number>;
+  resumoRetaFinalPorTime: Record<string, ResumoRetaFinalTime>;
+  atualizadoEmIso: string;
+}
+
+export interface DuplaFinalistaItem {
+  timeAId: string;
+  timeBId: string;
+  ocorrencias: number;
+  pct: number;
+}
+
+export interface EvolucaoColuna {
+  chave: string; // YYYY-MM-DD ou R1
+  rotulo: string; // Sáb 05/12 ou 1ª Rodada
+  dataIso?: string;
+  jogosAcumulados: number;
+  emAndamento: boolean;
+  chancesPorTime: Record<string, number>;
+  deltasPpPorTime: Record<string, number | null>;
+}
+
+export interface BacktestJogoItem {
+  jogoId: string;
+  dataIso?: string;
+  rotuloData: string;
+  mandanteId: string;
+  visitanteId: string;
+  placarMandante: number;
+  placarVisitante: number;
+  resultadoReal: 'M' | 'E' | 'V';
+  palpiteModelo: 'M' | 'E' | 'V';
+  acertouPalpite: boolean;
+  probMandantePct: number;
+  probEmpatePct: number;
+  probVisitantePct: number;
+  probAtribuidaAoRealPct: number;
+}
+
+export interface AvaliacaoModeloResultado {
+  jogosAvaliados: BacktestJogoItem[];
+  totalJogos: number;
+  pontuacaoMediaModeloPct: number | null;
+  baselineUniformePct: number; // 33.3
+  baselineHistoricaPct: number | null;
+  frequenciaHistorica: {
+    mandantePct: number;
+    empatePct: number;
+    visitantePct: number;
+  };
+  acertosPalpite: number;
+  taxaAcertoPalpitePct: number | null;
 }
 
 export interface TimeProbabilidade {
@@ -127,8 +196,15 @@ export interface ChancePorPontosItem {
 
 export interface MonteCarloResultado {
   iteracoes: number;
+  iteracoesAlvo: number;
+  usandoFallbackHardware: boolean;
+  vagasClassificacao: number;
   concluido: boolean;
+  geradoEmIso: string;
+  baseJogosFinalizados: number;
   porTime: Record<string, TimeProbabilidade>;
+  duplasFinalistas: DuplaFinalistaItem[];
+  adversariosPorGarantido: Record<string, Array<{ timeId: string; pct: number }>>;
   chancePorPontos: ChancePorPontosItem[];
   notaCorte: {
     pct50: number | null;
@@ -687,21 +763,43 @@ export function rankearSimulado(params: {
     return 0;
   };
 
-  const lista = Array.from(statsMap.values());
-  const contarEmpatados = (pontos: number, vitorias: number) =>
-    lista.filter((item) => item.pontos === pontos && item.vitorias === vitorias).length;
+  const getAproveitamentoValor = (item: AcumuladoTime): number =>
+    item.jogos > 0 ? item.pontos / (item.jogos * 3) : -1;
 
+  const lista = Array.from(statsMap.values());
+  const contarEmpatadosPreConfronto = (ref: AcumuladoTime) => {
+    const refAprov = Math.round(getAproveitamentoValor(ref) * 1_000_000);
+    return lista.filter(
+      (item) =>
+        item.pontos === ref.pontos &&
+        item.vitorias === ref.vitorias &&
+        item.saldoGols === ref.saldoGols &&
+        item.golsPro === ref.golsPro &&
+        item.golsContra === ref.golsContra &&
+        Math.round(getAproveitamentoValor(item) * 1_000_000) === refAprov
+    ).length;
+  };
+
+  // Ordem oficial de desempate (Seção 10):
+  // 1) PTS  2) V  3) SG  4) GP  5) menor GC  6) maior %
+  // 7) confronto direto (SOMENTE quando exatamente 2 times seguem empatados)
+  // 8) menos cartões vermelhos  9) menos cartões amarelos  10) sorteio / ordem do grupo
   const sorted = [...lista].sort((a, b) => {
     if (a.pontos !== b.pontos) return b.pontos - a.pontos;
     if (a.vitorias !== b.vitorias) return b.vitorias - a.vitorias;
+    if (a.saldoGols !== b.saldoGols) return b.saldoGols - a.saldoGols;
+    if (a.golsPro !== b.golsPro) return b.golsPro - a.golsPro;
+    if (a.golsContra !== b.golsContra) return a.golsContra - b.golsContra;
 
-    if (contarEmpatados(a.pontos, a.vitorias) === 2) {
+    const aprovA = Math.round(getAproveitamentoValor(a) * 1_000_000);
+    const aprovB = Math.round(getAproveitamentoValor(b) * 1_000_000);
+    if (aprovA !== aprovB) return aprovB - aprovA;
+
+    if (contarEmpatadosPreConfronto(a) === 2) {
       const cd = compararConfrontoDireto(a.time.id, b.time.id);
       if (cd !== 0) return cd;
     }
 
-    if (a.saldoGols !== b.saldoGols) return b.saldoGols - a.saldoGols;
-    if (a.golsPro !== b.golsPro) return b.golsPro - a.golsPro;
     if (a.cartoesVermelhos !== b.cartoesVermelhos) {
       return a.cartoesVermelhos - b.cartoesVermelhos;
     }
@@ -717,20 +815,29 @@ export function rankearSimulado(params: {
     const b = sorted[i + 1];
     if (a.pontos !== b.pontos) continue;
 
+    const aprovA = Math.round(getAproveitamentoValor(a) * 1_000_000);
+    const aprovB = Math.round(getAproveitamentoValor(b) * 1_000_000);
+
     let motivo = 'Sorteio / Ordem do grupo';
     if (a.vitorias !== b.vitorias) {
       motivo = `Vitórias (${a.vitorias} × ${b.vitorias})`;
-    } else if (
-      contarEmpatados(a.pontos, a.vitorias) === 2 &&
-      compararConfrontoDireto(a.time.id, b.time.id) !== 0
-    ) {
-      motivo = 'Confronto direto';
     } else if (a.saldoGols !== b.saldoGols) {
       motivo = `Saldo de gols (${a.saldoGols >= 0 ? `+${a.saldoGols}` : a.saldoGols} × ${
         b.saldoGols >= 0 ? `+${b.saldoGols}` : b.saldoGols
       })`;
     } else if (a.golsPro !== b.golsPro) {
       motivo = `Gols pró (${a.golsPro} × ${b.golsPro})`;
+    } else if (a.golsContra !== b.golsContra) {
+      motivo = `Menos gols contra (${a.golsContra} × ${b.golsContra})`;
+    } else if (aprovA !== aprovB) {
+      motivo = `Aproveitamento (${formatarAproveitamento(
+        calcularAproveitamentoPct(a.pontos, a.jogos)
+      )} × ${formatarAproveitamento(calcularAproveitamentoPct(b.pontos, b.jogos))})`;
+    } else if (
+      contarEmpatadosPreConfronto(a) === 2 &&
+      compararConfrontoDireto(a.time.id, b.time.id) !== 0
+    ) {
+      motivo = 'Confronto direto';
     } else if (a.cartoesVermelhos !== b.cartoesVermelhos) {
       motivo = `Menos vermelhos (${a.cartoesVermelhos} × ${b.cartoesVermelhos})`;
     } else if (a.cartoesAmarelos !== b.cartoesAmarelos) {
@@ -754,15 +861,26 @@ function contarPendentesPorTime(jogosPendentes: Jogo[]): Map<string, number> {
   return map;
 }
 
+function resolveVagasClassificacao(vagasRaw: number | undefined, timesCount: number): number {
+  const base =
+    typeof vagasRaw === 'number' && Number.isFinite(vagasRaw) && vagasRaw >= 1
+      ? Math.trunc(vagasRaw)
+      : VAGAS_CLASSIFICACAO;
+  if (timesCount <= 1) return Math.max(1, base);
+  return Math.max(1, Math.min(base, timesCount));
+}
+
 function montarLinhasSimuladas(params: {
   sorted: AcumuladoTime[];
   timesCount: number;
+  vagasClassificacao?: number;
   oficialPosByTimeId?: Map<string, number>;
   pendingOpenByTeam?: Map<string, number>;
 }): LinhaSimulada[] {
   const { sorted, timesCount, oficialPosByTimeId, pendingOpenByTeam } = params;
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, timesCount);
   const totalJogosPorTime = Math.max(0, (timesCount - 1) * 2);
-  const segundo = sorted[VAGAS_CLASSIFICACAO - 1];
+  const cortePos = sorted[vagas - 1];
   const todosEncerrados =
     totalJogosPorTime > 0 &&
     (pendingOpenByTeam
@@ -778,7 +896,7 @@ function montarLinhasSimuladas(params: {
 
     if (totalJogosPorTime > 0) {
       if (todosEncerrados) {
-        statusVaga = idx < VAGAS_CLASSIFICACAO ? 'classificado' : 'eliminado';
+        statusVaga = idx < vagas ? 'classificado' : 'eliminado';
       } else {
         const podemPassar = sorted.filter((other) => {
           if (other.time.id === row.time.id) return false;
@@ -788,9 +906,13 @@ function montarLinhasSimuladas(params: {
           return other.pontos + restOther * 3 >= row.pontos;
         }).length;
 
-        if (idx < VAGAS_CLASSIFICACAO && podemPassar < VAGAS_CLASSIFICACAO) {
+        const jaAcima = sorted.filter(
+          (other) => other.time.id !== row.time.id && other.pontos > pontosMaxPossiveis
+        ).length;
+
+        if (idx < vagas && podemPassar < vagas) {
           statusVaga = 'classificado';
-        } else if (segundo && pontosMaxPossiveis < segundo.pontos) {
+        } else if (jaAcima >= vagas || (cortePos && pontosMaxPossiveis < cortePos.pontos)) {
           statusVaga = 'eliminado';
         }
       }
@@ -834,15 +956,17 @@ interface ModeloForcaPoisson {
 function buildModeloForcaPoisson(
   linhasBase: LinhaSimulada[],
   mediaGolsLiga: number,
-  considerarMando: boolean
+  considerarMando: boolean,
+  vagasClassificacao?: number
 ): ModeloForcaPoisson {
+  const vagas = resolveVagasClassificacao(vagasClassificacao, linhasBase.length);
   const mediaGolsPorTime = Math.max(0.4, mediaGolsLiga / 2);
   const priorJogos = 3;
   const ataque: Record<string, number> = {};
   const defesa: Record<string, number> = {};
   const forca: Record<string, ForcaTimeAnalise> = {};
 
-  const corteG2 = linhasBase[VAGAS_CLASSIFICACAO - 1]?.pontos ?? 0;
+  const corteG = linhasBase[vagas - 1]?.pontos ?? 0;
 
   for (const l of linhasBase) {
     const atk =
@@ -895,14 +1019,14 @@ function buildModeloForcaPoisson(
 
     let urgenciaG2 = 50;
     let urgenciaRotulo: ForcaTimeAnalise['urgenciaRotulo'] = 'Moderada';
-    if (outrosPodemPassar < VAGAS_CLASSIFICACAO) {
+    if (outrosPodemPassar < vagas) {
       urgenciaG2 = 15;
       urgenciaRotulo = 'Garantido';
-    } else if (outrosJaAcima >= VAGAS_CLASSIFICACAO) {
+    } else if (outrosJaAcima >= vagas) {
       urgenciaG2 = 10;
       urgenciaRotulo = 'Remota';
     } else {
-      const distanciaCorte = Math.abs(l.pontos - corteG2);
+      const distanciaCorte = Math.abs(l.pontos - corteG);
       const escassezBonus = l.jogosRestantes <= 1 ? 18 : l.jogosRestantes === 2 ? 12 : 6;
       urgenciaG2 = Math.round(clampNum(78 - distanciaCorte * 7 + escassezBonus, 30, 98));
       urgenciaRotulo =
@@ -941,11 +1065,23 @@ function getLambdasJogo(
   const urgM = modelo.forca[mandanteId]?.urgenciaG2 ?? 50;
   const urgV = modelo.forca[visitanteId]?.urgenciaG2 ?? 50;
 
-  // Ajuste moderado pelo índice composto de força e pressão por classificação
+  // Ajuste moderado pelo índice composto de força e necessidade/urgência por vaga
   const adjForcaM = clampNum(Math.exp((forcaM - forcaV) / 160), 0.78, 1.28);
   const adjForcaV = clampNum(Math.exp((forcaV - forcaM) / 160), 0.78, 1.28);
-  const adjUrgM = 1 + (urgM - 50) * 0.001;
-  const adjUrgV = 1 + (urgV - 50) * 0.001;
+  let adjUrgM = 1 + (urgM - 50) * 0.001;
+  let adjUrgV = 1 + (urgV - 50) * 0.001;
+
+  // Ajuste moderado documentado de necessidade: time já garantido/eliminado perde leve ímpeto
+  // contra adversário ainda na briga direta pela final (±6% no máximo).
+  const mSemDisputa = urgM <= 15;
+  const vSemDisputa = urgV <= 15;
+  if (mSemDisputa && !vSemDisputa) {
+    adjUrgM *= 0.94;
+    adjUrgV *= 1.04;
+  } else if (vSemDisputa && !mSemDisputa) {
+    adjUrgV *= 0.94;
+    adjUrgM *= 1.04;
+  }
 
   const fatorM = modelo.considerarMando ? 1.07 : 1.0;
   const fatorV = modelo.considerarMando ? 0.93 : 1.0;
@@ -981,6 +1117,50 @@ function poissonPmfArray(lambda: number, maxGoals = 10): number[] {
   return probs;
 }
 
+function calcularMatrizPoissonMEV(lambdaM: number, lambdaV: number): {
+  pM: number;
+  pE: number;
+  pV: number;
+} {
+  const pmfM = poissonPmfArray(lambdaM, 10);
+  const pmfV = poissonPmfArray(lambdaV, 10);
+  let pM = 0;
+  let pE = 0;
+  let pV = 0;
+  for (let i = 0; i < pmfM.length; i++) {
+    for (let j = 0; j < pmfV.length; j++) {
+      const joint = pmfM[i] * pmfV[j];
+      if (i > j) pM += joint;
+      else if (i === j) pE += joint;
+      else pV += joint;
+    }
+  }
+  const total = pM + pE + pV || 1;
+  return { pM: pM / total, pE: pE / total, pV: pV / total };
+}
+
+function calcularDificuldadeContraAdversario(
+  modelo: ModeloForcaPoisson,
+  adversarioId: string,
+  comoMandante: boolean
+): number {
+  const atkAdv = modelo.ataque[adversarioId] ?? 1;
+  const defAdv = modelo.defesa[adversarioId] ?? 1;
+  const forcaAdv = modelo.forca[adversarioId]?.indiceForca ?? 50;
+  const fatorNosso = modelo.considerarMando ? (comoMandante ? 1.07 : 0.93) : 1.0;
+  const fatorAdv = modelo.considerarMando ? (comoMandante ? 0.93 : 1.07) : 1.0;
+
+  // Time mediano (força 50, ataque 1, defesa 1) enfrentando o adversário
+  const adjNosso = clampNum(Math.exp((50 - forcaAdv) / 160), 0.78, 1.28);
+  const adjAdv = clampNum(Math.exp((forcaAdv - 50) / 160), 0.78, 1.28);
+  const lNosso = clampNum(modelo.mediaGolsPorTime * 1 * defAdv * adjNosso * fatorNosso, 0.22, 5.2);
+  const lAdv = clampNum(modelo.mediaGolsPorTime * atkAdv * 1 * adjAdv * fatorAdv, 0.22, 5.2);
+  const { pM, pE } = calcularMatrizPoissonMEV(lNosso, lAdv);
+  const ptsEsperadosMediano = pM * 3 + pE * 1;
+  // Porção de 3 pontos que um time mediano deixaria de somar nesse jogo (0..100)
+  return Math.round(clampNum(((3 - ptsEsperadosMediano) / 3) * 100, 0, 100));
+}
+
 export function calcularProbabilidadeConfronto(params: {
   jogo: Jogo;
   modelo: ModeloForcaPoisson;
@@ -993,25 +1173,10 @@ export function calcularProbabilidadeConfronto(params: {
     jogo.timeVisitanteId
   );
 
-  const pmfM = poissonPmfArray(lambdaM, 10);
-  const pmfV = poissonPmfArray(lambdaV, 10);
-
-  let pM = 0;
-  let pE = 0;
-  let pV = 0;
-  for (let i = 0; i < pmfM.length; i++) {
-    for (let j = 0; j < pmfV.length; j++) {
-      const joint = pmfM[i] * pmfV[j];
-      if (i > j) pM += joint;
-      else if (i === j) pE += joint;
-      else pV += joint;
-    }
-  }
-
-  const total = pM + pE + pV || 1;
-  let pctM = Math.round(((pM / total) * 100) * 10) / 10;
-  let pctE = Math.round(((pE / total) * 100) * 10) / 10;
-  let pctV = Math.round(((pV / total) * 100) * 10) / 10;
+  const { pM, pE, pV } = calcularMatrizPoissonMEV(lambdaM, lambdaV);
+  let pctM = Math.round(pM * 1000) / 10;
+  let pctE = Math.round(pE * 1000) / 10;
+  let pctV = Math.round(pV * 1000) / 10;
 
   // Garante soma exata 100.0% ajustando o maior componente
   const diff = Math.round((100 - (pctM + pctE + pctV)) * 10) / 10;
@@ -1020,6 +1185,19 @@ export function calcularProbabilidadeConfronto(params: {
     else if (pctV >= pctE && pctV >= pctM) pctV = Math.round((pctV + diff) * 10) / 10;
     else pctE = Math.round((pctE + diff) * 10) / 10;
   }
+
+  const pontosEsperadosMandante = Math.round(((pctM / 100) * 3 + (pctE / 100) * 1) * 100) / 100;
+  const pontosEsperadosVisitante = Math.round(((pctV / 100) * 3 + (pctE / 100) * 1) * 100) / 100;
+  const dificuldadeMandante = calcularDificuldadeContraAdversario(
+    modelo,
+    jogo.timeVisitanteId,
+    true
+  );
+  const dificuldadeVisitante = calcularDificuldadeContraAdversario(
+    modelo,
+    jogo.timeMandanteId,
+    false
+  );
 
   const forcaM = modelo.forca[jogo.timeMandanteId]?.indiceForca ?? 50;
   const forcaV = modelo.forca[jogo.timeVisitanteId]?.indiceForca ?? 50;
@@ -1052,6 +1230,10 @@ export function calcularProbabilidadeConfronto(params: {
     probMandantePct: pctM,
     probEmpatePct: pctE,
     probVisitantePct: pctV,
+    pontosEsperadosMandante,
+    pontosEsperadosVisitante,
+    dificuldadeMandante,
+    dificuldadeVisitante,
     lambdaMandante: Math.round(lambdaM * 100) / 100,
     lambdaVisitante: Math.round(lambdaV * 100) / 100,
     forcaMandante: forcaM,
@@ -1072,6 +1254,7 @@ export function buildSimulacaoSnapshot(params: {
   simulados: SimulacaoEstadoMapa;
   incluirEmAndamento?: boolean;
   considerarMando?: boolean;
+  vagasClassificacao?: number;
   todayIso?: string;
   votosCraque?: VotoCraque[];
   golsLegacy?: GolRegistro[];
@@ -1089,7 +1272,7 @@ export function buildSimulacaoSnapshot(params: {
     votosCraque,
     golsLegacy,
   } = params;
-  const usandoBaseImportada = Boolean(classificacaoImportada && classificacaoImportada.length > 0);
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, times.length);
 
   const { jogosUnicos, duplicadosIgnoradosCount } =
     deduplicarJogosClassificatoriosSimulacao(jogos, eventos, sumulas);
@@ -1099,16 +1282,6 @@ export function buildSimulacaoSnapshot(params: {
   const campeonatoId =
     times.find((t) => Boolean(t.campeonatoId))?.campeonatoId ??
     jogos.find((j) => Boolean(j.campeonatoId))?.campeonatoId;
-
-  const jogosRestantes = getJogosPendentesSimulacao(jogos, eventos, sumulas, {
-    times,
-    votosCraque,
-    golsLegacy,
-    classificacaoImportada,
-    todayIso,
-    campeonatoId,
-  });
-  const pendentesSet = new Set(jogosRestantes.map((j) => j.id));
 
   const isJogoFinalizadoEfetivo = (j: Jogo): boolean => {
     if (isStatusEncerradoOuCancelado(j.status) && j.status !== 'cancelado') return true;
@@ -1126,6 +1299,36 @@ export function buildSimulacaoSnapshot(params: {
 
   const jogosFinalizadosBase = jogosUnicos.filter((j) => isJogoFinalizadoEfetivo(j));
   const finalizadosSet = new Set(jogosFinalizadosBase.map((j) => j.id));
+
+  // Regra anti-base-desatualizada: sempre que existir qualquer jogo finalizado com placar real,
+  // ignoramos classificacaoImportada antiga/zerada e recalculamos 100% pelos jogos reais.
+  const temImportadaPreenchida = Boolean(
+    classificacaoImportada &&
+      classificacaoImportada.length > 0 &&
+      classificacaoImportada.some((c) => (Number(c.jogos) || 0) > 0 || (Number(c.pontos) || 0) > 0)
+  );
+  const temJogoRealComPlacar = jogosFinalizadosBase.some((j) => {
+    const p = obterPlacarEfetivoJogo(j, eventos, sumulas);
+    return Boolean(
+      p || (hasNumericScoreValue(j.placarMandante) && hasNumericScoreValue(j.placarVisitante))
+    );
+  });
+  const baseImportadaIgnoradaPorJogosReais = Boolean(
+    classificacaoImportada && classificacaoImportada.length > 0 && (temJogoRealComPlacar || !temImportadaPreenchida)
+  );
+  const usandoBaseImportada = Boolean(
+    temImportadaPreenchida && !temJogoRealComPlacar
+  );
+
+  const jogosRestantes = getJogosPendentesSimulacao(jogos, eventos, sumulas, {
+    times,
+    votosCraque,
+    golsLegacy,
+    classificacaoImportada: usandoBaseImportada ? classificacaoImportada : null,
+    todayIso,
+    campeonatoId,
+  });
+  const pendentesSet = new Set(jogosRestantes.map((j) => j.id));
 
   const jogosEmAndamentoBase: JogoEmAndamentoBaseInfo[] = jogosUnicos
     .filter(
@@ -1202,6 +1405,7 @@ export function buildSimulacaoSnapshot(params: {
   const linhasOficiais = montarLinhasSimuladas({
     sorted: oficialRanked.sorted,
     timesCount: times.length,
+    vagasClassificacao: vagas,
     pendingOpenByTeam: pendingTotalByTeam,
   });
   const oficialPosMap = new Map(linhasOficiais.map((l) => [l.time.id, l.posicaoOficial]));
@@ -1234,6 +1438,7 @@ export function buildSimulacaoSnapshot(params: {
   const linhasSimuladas = montarLinhasSimuladas({
     sorted: simRanked.sorted,
     timesCount: times.length,
+    vagasClassificacao: vagas,
     oficialPosByTimeId: oficialPosMap,
     pendingOpenByTeam,
   });
@@ -1248,7 +1453,7 @@ export function buildSimulacaoSnapshot(params: {
       : 2.5;
 
   // Modelo de força & probabilidades por jogo reagindo ao cenário simulado atual
-  const modeloSim = buildModeloForcaPoisson(linhasSimuladas, mediaGolsLiga, considerarMando);
+  const modeloSim = buildModeloForcaPoisson(linhasSimuladas, mediaGolsLiga, considerarMando, vagas);
   const teamMap = new Map(times.map((t) => [t.id, t]));
   const probabilidadePorJogo: Record<string, ProbabilidadeConfronto> = {};
   for (const j of jogosRestantes) {
@@ -1260,21 +1465,44 @@ export function buildSimulacaoSnapshot(params: {
   }
 
   const projecaoAnaliticaPorTime: Record<string, number> = {};
+  const dificuldadesPorTime: Record<string, number[]> = {};
   for (const l of linhasSimuladas) {
     projecaoAnaliticaPorTime[l.time.id] = l.pontos;
+    dificuldadesPorTime[l.time.id] = [];
   }
   for (const j of jogosAbertos) {
     const prob = probabilidadePorJogo[j.id];
     if (!prob) continue;
-    const expM = (prob.probMandantePct / 100) * 3 + (prob.probEmpatePct / 100) * 1;
-    const expV = (prob.probVisitantePct / 100) * 3 + (prob.probEmpatePct / 100) * 1;
     projecaoAnaliticaPorTime[j.timeMandanteId] =
-      (projecaoAnaliticaPorTime[j.timeMandanteId] ?? 0) + expM;
+      (projecaoAnaliticaPorTime[j.timeMandanteId] ?? 0) + prob.pontosEsperadosMandante;
     projecaoAnaliticaPorTime[j.timeVisitanteId] =
-      (projecaoAnaliticaPorTime[j.timeVisitanteId] ?? 0) + expV;
+      (projecaoAnaliticaPorTime[j.timeVisitanteId] ?? 0) + prob.pontosEsperadosVisitante;
+    dificuldadesPorTime[j.timeMandanteId]?.push(prob.dificuldadeMandante);
+    dificuldadesPorTime[j.timeVisitanteId]?.push(prob.dificuldadeVisitante);
   }
   for (const tid of Object.keys(projecaoAnaliticaPorTime)) {
     projecaoAnaliticaPorTime[tid] = Math.round(projecaoAnaliticaPorTime[tid] * 10) / 10;
+  }
+
+  const resumoRetaFinalPorTime: Record<string, ResumoRetaFinalTime> = {};
+  for (const l of linhasSimuladas) {
+    const forca = modeloSim.forca[l.time.id];
+    const difs = dificuldadesPorTime[l.time.id] || [];
+    const difMedia =
+      difs.length > 0
+        ? Math.round((difs.reduce((acc, v) => acc + v, 0) / difs.length) * 10) / 10
+        : null;
+    resumoRetaFinalPorTime[l.time.id] = {
+      timeId: l.time.id,
+      pontosAtuais: l.pontos,
+      jogosRestantes: l.jogosRestantes,
+      dificuldadeMediaRestante: difMedia,
+      aproveitamentoPct: l.aproveitamento,
+      formaRecentePct: forca?.formaRecentePct ?? 0,
+      ataqueRelativo: forca?.ataqueRelativo ?? 1,
+      defesaRelativa: forca?.defesaRelativa ?? 1,
+      projecaoPontos: projecaoAnaliticaPorTime[l.time.id] ?? l.pontos,
+    };
   }
 
   return {
@@ -1282,6 +1510,8 @@ export function buildSimulacaoSnapshot(params: {
     linhasSimuladas,
     explicacoesDesempate: simRanked.explicacoesDesempate,
     usandoBaseImportada,
+    baseImportadaIgnoradaPorJogosReais,
+    vagasClassificacao: vagas,
     jogosRestantes,
     jogosFinalizadosBase,
     jogosEmAndamentoBase,
@@ -1292,6 +1522,8 @@ export function buildSimulacaoSnapshot(params: {
     forcaPorTime: modeloSim.forca,
     probabilidadePorJogo,
     projecaoAnaliticaPorTime,
+    resumoRetaFinalPorTime,
+    atualizadoEmIso: new Date().toISOString(),
   };
 }
 
@@ -1308,16 +1540,25 @@ function createScenarioSeed(
   return hashSeedString(key);
 }
 
+function pairKey(idA: string, idB: string): string {
+  return idA < idB ? `${idA}||${idB}` : `${idB}||${idA}`;
+}
+
 function summarizeMonteCarlo(params: {
   times: TimeCampeonato[];
   linhasAtuais: LinhaSimulada[];
   jogosAbertosCount: number;
+  vagasClassificacao: number;
   iteracoesFeitas: number;
+  iteracoesAlvo: number;
+  usandoFallbackHardware: boolean;
+  baseJogosFinalizados: number;
   concluido: boolean;
   posCounts: Record<string, number[]>;
   classCounts: Record<string, number>;
   firstCounts: Record<string, number>;
   secondCounts: Record<string, number>;
+  duplasCounts: Record<string, number>;
   posSum: Record<string, number>;
   ptsSamples: Record<string, number[]>;
   ptsGlobalSamples: Record<number, { total: number; classificou: number }>;
@@ -1327,12 +1568,17 @@ function summarizeMonteCarlo(params: {
     times,
     linhasAtuais,
     jogosAbertosCount,
+    vagasClassificacao,
     iteracoesFeitas,
+    iteracoesAlvo,
+    usandoFallbackHardware,
+    baseJogosFinalizados,
     concluido,
     posCounts,
     classCounts,
     firstCounts,
     secondCounts,
+    duplasCounts,
     posSum,
     ptsSamples,
     ptsGlobalSamples,
@@ -1355,9 +1601,9 @@ function summarizeMonteCarlo(params: {
     const deterministico = jogosAbertosCount === 0;
 
     const matematicamenteGarantido =
-      outrosPodemPassar < VAGAS_CLASSIFICACAO || (deterministico && rawClassPct >= 99.99);
+      outrosPodemPassar < vagasClassificacao || (deterministico && rawClassPct >= 99.99);
     const matematicamenteEliminado =
-      outrosJaAcima >= VAGAS_CLASSIFICACAO || (deterministico && rawClassPct <= 0.01);
+      outrosJaAcima >= vagasClassificacao || (deterministico && rawClassPct <= 0.01);
 
     let displayClassificar: string;
     let probClassificarRaw: number;
@@ -1408,6 +1654,46 @@ function summarizeMonteCarlo(params: {
     };
   }
 
+  // Normaliza duplas finalistas para somar exatamente 100.0%
+  const rawDuplas = Object.entries(duplasCounts)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1]);
+  const totalDuplasOcc = rawDuplas.reduce((acc, [, c]) => acc + c, 0) || 1;
+  const duplasFinalistas: DuplaFinalistaItem[] = rawDuplas.map(([key, count]) => {
+    const [timeAId, timeBId] = key.split('||');
+    return {
+      timeAId,
+      timeBId,
+      ocorrencias: count,
+      pct: Math.round(((count / totalDuplasOcc) * 100) * 10) / 10,
+    };
+  });
+  if (duplasFinalistas.length > 0) {
+    const sumPct = duplasFinalistas.reduce((acc, d) => acc + d.pct, 0);
+    const diff = Math.round((100 - sumPct) * 10) / 10;
+    if (diff !== 0) {
+      duplasFinalistas[0].pct = Math.max(0, Math.round((duplasFinalistas[0].pct + diff) * 10) / 10);
+    }
+  }
+
+  // Possíveis adversários quando um time já está garantido na final
+  const adversariosPorGarantido: Record<string, Array<{ timeId: string; pct: number }>> = {};
+  for (const t of times) {
+    if (!porTime[t.id]?.matematicamenteGarantido) continue;
+    const rel = duplasFinalistas.filter((d) => d.timeAId === t.id || d.timeBId === t.id);
+    const totalRel = rel.reduce((acc, d) => acc + d.ocorrencias, 0) || 1;
+    const list = rel.map((d) => ({
+      timeId: d.timeAId === t.id ? d.timeBId : d.timeAId,
+      pct: Math.round(((d.ocorrencias / totalRel) * 100) * 10) / 10,
+    }));
+    if (list.length > 0) {
+      const s = list.reduce((acc, item) => acc + item.pct, 0);
+      const diff = Math.round((100 - s) * 10) / 10;
+      if (diff !== 0) list[0].pct = Math.max(0, Math.round((list[0].pct + diff) * 10) / 10);
+    }
+    adversariosPorGarantido[t.id] = list;
+  }
+
   const chancePorPontos: ChancePorPontosItem[] = [];
   for (let pts = 0; pts <= maxPontosObservado; pts++) {
     const entry = ptsGlobalSamples[pts];
@@ -1437,8 +1723,15 @@ function summarizeMonteCarlo(params: {
 
   return {
     iteracoes: iteracoesFeitas,
+    iteracoesAlvo,
+    usandoFallbackHardware,
+    vagasClassificacao,
     concluido,
+    geradoEmIso: new Date().toISOString(),
+    baseJogosFinalizados,
     porTime,
+    duplasFinalistas,
+    adversariosPorGarantido,
     chancePorPontos,
     notaCorte: {
       pct50: findCorte(50),
@@ -1504,7 +1797,197 @@ function buildPartidasPreSimuladasSnapshot(params: {
   return out;
 }
 
-// Executa Monte Carlo Poisson em lotes assíncronos para não travar a interface
+function buildMediasCartoesPorTime(
+  linhasOficiais: LinhaSimulada[]
+): Record<string, { vermelhosPorJogo: number; amarelosPorJogo: number }> {
+  const out: Record<string, { vermelhosPorJogo: number; amarelosPorJogo: number }> = {};
+  for (const l of linhasOficiais) {
+    const jogos = Math.max(1, l.jogos);
+    out[l.time.id] = {
+      vermelhosPorJogo: l.jogos > 0 ? l.cartoesVermelhos / jogos : 0.05,
+      amarelosPorJogo: l.jogos > 0 ? l.cartoesAmarelos / jogos : 0.4,
+    };
+  }
+  return out;
+}
+
+function sampleCartoesFuturos(
+  baseCartoes: Record<string, { vermelhos: number; amarelos: number }>,
+  medias: Record<string, { vermelhosPorJogo: number; amarelosPorJogo: number }>,
+  jogosAbertos: Jogo[],
+  rand: () => number
+): Record<string, { vermelhos: number; amarelos: number }> {
+  if (jogosAbertos.length === 0) return baseCartoes;
+  const out: Record<string, { vermelhos: number; amarelos: number }> = {};
+  for (const [tid, c] of Object.entries(baseCartoes)) {
+    out[tid] = { vermelhos: c.vermelhos, amarelos: c.amarelos };
+  }
+  for (const j of jogosAbertos) {
+    for (const tid of [j.timeMandanteId, j.timeVisitanteId]) {
+      const m = medias[tid];
+      if (!m || !out[tid]) continue;
+      if (m.vermelhosPorJogo > 0 && rand() < Math.min(0.4, m.vermelhosPorJogo)) {
+        out[tid].vermelhos += 1;
+      }
+      if (m.amarelosPorJogo > 0) {
+        out[tid].amarelos += samplePoisson(Math.min(3, m.amarelosPorJogo), rand);
+      }
+    }
+  }
+  return out;
+}
+
+// Versão síncrona (útil para evolução sábado a sábado e testes determinísticos)
+export function runMonteCarloSimulacaoSync(params: {
+  times: TimeCampeonato[];
+  jogos: Jogo[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  classificacaoImportada?: ClassificacaoImportadaItem[] | null;
+  simulados: SimulacaoEstadoMapa;
+  considerarMando: boolean;
+  incluirEmAndamento?: boolean;
+  vagasClassificacao?: number;
+  iteracoesAlvo?: number;
+  votosCraque?: VotoCraque[];
+  golsLegacy?: GolRegistro[];
+}): MonteCarloResultado {
+  const {
+    times,
+    jogos,
+    eventos,
+    sumulas,
+    classificacaoImportada,
+    simulados,
+    considerarMando,
+    incluirEmAndamento = true,
+    votosCraque,
+    golsLegacy,
+  } = params;
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, times.length);
+  const snapshot = buildSimulacaoSnapshot({
+    times,
+    jogos,
+    eventos,
+    sumulas,
+    classificacaoImportada,
+    simulados,
+    incluirEmAndamento,
+    considerarMando,
+    vagasClassificacao: vagas,
+    votosCraque,
+    golsLegacy,
+  });
+
+  const jogosAbertos = snapshot.jogosRestantes.filter((j) => {
+    const s = simulados[j.id];
+    return !(s && s.placarMandante !== null && s.placarVisitante !== null);
+  });
+  const totalIteracoes =
+    jogosAbertos.length === 0 ? 1 : Math.max(100, Math.min(50000, params.iteracoesAlvo ?? 4000));
+  const basePreSimulada = buildPartidasPreSimuladasSnapshot({
+    snapshot,
+    eventos,
+    sumulas,
+    simulados,
+  });
+  const jogosBaseParaCartoes = incluirEmAndamento
+    ? [...snapshot.jogosFinalizadosBase, ...snapshot.jogosEmAndamentoBase.map((e) => e.jogo)]
+    : snapshot.jogosFinalizadosBase;
+  const cartoesBase = extrairCartoesPorTime(times, jogosBaseParaCartoes, eventos);
+  const mediasCartoes = buildMediasCartoesPorTime(snapshot.linhasOficiais);
+  const modelo = buildModeloForcaPoisson(
+    snapshot.linhasSimuladas,
+    snapshot.mediaGolsLiga,
+    considerarMando,
+    vagas
+  );
+  const rand = mulberry32(
+    createScenarioSeed(snapshot.linhasSimuladas, jogosAbertos, considerarMando)
+  );
+
+  const posCounts: Record<string, number[]> = {};
+  const classCounts: Record<string, number> = {};
+  const firstCounts: Record<string, number> = {};
+  const secondCounts: Record<string, number> = {};
+  const duplasCounts: Record<string, number> = {};
+  const posSum: Record<string, number> = {};
+  const ptsSamples: Record<string, number[]> = {};
+  const ptsGlobalSamples: Record<number, { total: number; classificou: number }> = {};
+
+  for (const t of times) {
+    posCounts[t.id] = Array(times.length).fill(0);
+    classCounts[t.id] = 0;
+    firstCounts[t.id] = 0;
+    secondCounts[t.id] = 0;
+    posSum[t.id] = 0;
+    ptsSamples[t.id] = [];
+  }
+
+  let maxPontosObservado = Math.max(24, ...snapshot.linhasSimuladas.map((l) => l.pontosMaxPossiveis));
+
+  for (let i = 0; i < totalIteracoes; i++) {
+    const partidasIteracao = [...basePreSimulada];
+    for (const j of jogosAbertos) {
+      const { lambdaM, lambdaV } = getLambdasJogo(modelo, j.timeMandanteId, j.timeVisitanteId);
+      partidasIteracao.push({
+        timeMandanteId: j.timeMandanteId,
+        timeVisitanteId: j.timeVisitanteId,
+        gM: samplePoisson(lambdaM, rand),
+        gV: samplePoisson(lambdaV, rand),
+      });
+    }
+    const cartoesIter = sampleCartoesFuturos(cartoesBase, mediasCartoes, jogosAbertos, rand);
+    const { sorted } = rankearSimulado({
+      times,
+      partidasComPlacar: partidasIteracao,
+      cartoesPorTime: cartoesIter,
+      baseImportada: snapshot.usandoBaseImportada ? classificacaoImportada : null,
+    });
+    if (sorted.length >= 2) {
+      const dk = pairKey(sorted[0].time.id, sorted[1].time.id);
+      duplasCounts[dk] = (duplasCounts[dk] || 0) + 1;
+    }
+    for (let posIdx = 0; posIdx < sorted.length; posIdx++) {
+      const row = sorted[posIdx];
+      const tid = row.time.id;
+      posCounts[tid][posIdx] += 1;
+      posSum[tid] += posIdx + 1;
+      if (posIdx < vagas) classCounts[tid] += 1;
+      if (posIdx === 0) firstCounts[tid] += 1;
+      if (posIdx === 1) secondCounts[tid] += 1;
+      ptsSamples[tid].push(row.pontos);
+      if (row.pontos > maxPontosObservado) maxPontosObservado = row.pontos;
+      const bucket = ptsGlobalSamples[row.pontos] || { total: 0, classificou: 0 };
+      bucket.total += 1;
+      if (posIdx < vagas) bucket.classificou += 1;
+      ptsGlobalSamples[row.pontos] = bucket;
+    }
+  }
+
+  return summarizeMonteCarlo({
+    times,
+    linhasAtuais: snapshot.linhasSimuladas,
+    jogosAbertosCount: jogosAbertos.length,
+    vagasClassificacao: vagas,
+    iteracoesFeitas: totalIteracoes,
+    iteracoesAlvo: totalIteracoes,
+    usandoFallbackHardware: false,
+    baseJogosFinalizados: snapshot.jogosFinalizadosBase.length,
+    concluido: true,
+    posCounts,
+    classCounts,
+    firstCounts,
+    secondCounts,
+    duplasCounts,
+    posSum,
+    ptsSamples,
+    ptsGlobalSamples,
+    maxPontosObservado,
+  });
+}
+
+// Executa Monte Carlo Poisson em lotes assíncronos (até 50.000 simulações) para não travar a interface
 export function runMonteCarloSimulacaoAsync(params: {
   times: TimeCampeonato[];
   jogos: Jogo[];
@@ -1514,6 +1997,7 @@ export function runMonteCarloSimulacaoAsync(params: {
   simulados: SimulacaoEstadoMapa;
   considerarMando: boolean;
   incluirEmAndamento?: boolean;
+  vagasClassificacao?: number;
   votosCraque?: VotoCraque[];
   golsLegacy?: GolRegistro[];
   onProgress: (resultado: MonteCarloResultado) => void;
@@ -1532,6 +2016,7 @@ export function runMonteCarloSimulacaoAsync(params: {
     onProgress,
   } = params;
 
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, times.length);
   const snapshot = buildSimulacaoSnapshot({
     times,
     jogos,
@@ -1541,6 +2026,7 @@ export function runMonteCarloSimulacaoAsync(params: {
     simulados,
     incluirEmAndamento,
     considerarMando,
+    vagasClassificacao: vagas,
     votosCraque,
     golsLegacy,
   });
@@ -1563,18 +2049,22 @@ export function runMonteCarloSimulacaoAsync(params: {
         ...snapshot.jogosEmAndamentoBase.map((e) => e.jogo),
       ]
     : snapshot.jogosFinalizadosBase;
-  const cartoesPorTime = extrairCartoesPorTime(times, jogosBaseParaCartoes, eventos);
+  const cartoesBase = extrairCartoesPorTime(times, jogosBaseParaCartoes, eventos);
+  const mediasCartoes = buildMediasCartoesPorTime(snapshot.linhasOficiais);
+
   const hw =
     typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
       ? navigator.hardwareConcurrency
       : 8;
-  const totalIteracoes = jogosAbertos.length === 0 ? 1 : hw <= 4 ? 3000 : 10000;
-  const batchSize = 500;
+  const usandoFallbackHardware = jogosAbertos.length > 0 && hw <= 4;
+  const totalIteracoes = jogosAbertos.length === 0 ? 1 : usandoFallbackHardware ? 20000 : 50000;
+  const batchSize = usandoFallbackHardware ? 1000 : 2000;
 
   const modelo = buildModeloForcaPoisson(
     snapshot.linhasSimuladas,
     snapshot.mediaGolsLiga,
-    considerarMando
+    considerarMando,
+    vagas
   );
   const rand = mulberry32(
     createScenarioSeed(snapshot.linhasSimuladas, jogosAbertos, considerarMando)
@@ -1584,6 +2074,7 @@ export function runMonteCarloSimulacaoAsync(params: {
   const classCounts: Record<string, number> = {};
   const firstCounts: Record<string, number> = {};
   const secondCounts: Record<string, number> = {};
+  const duplasCounts: Record<string, number> = {};
   const posSum: Record<string, number> = {};
   const ptsSamples: Record<string, number[]> = {};
   const ptsGlobalSamples: Record<number, { total: number; classificou: number }> = {};
@@ -1618,19 +2109,25 @@ export function runMonteCarloSimulacaoAsync(params: {
         });
       }
 
+      const cartoesIter = sampleCartoesFuturos(cartoesBase, mediasCartoes, jogosAbertos, rand);
       const { sorted } = rankearSimulado({
         times,
         partidasComPlacar: partidasIteracao,
-        cartoesPorTime,
+        cartoesPorTime: cartoesIter,
         baseImportada: snapshot.usandoBaseImportada ? classificacaoImportada : null,
       });
+
+      if (sorted.length >= 2) {
+        const dk = pairKey(sorted[0].time.id, sorted[1].time.id);
+        duplasCounts[dk] = (duplasCounts[dk] || 0) + 1;
+      }
 
       for (let posIdx = 0; posIdx < sorted.length; posIdx++) {
         const row = sorted[posIdx];
         const tid = row.time.id;
         posCounts[tid][posIdx] += 1;
         posSum[tid] += posIdx + 1;
-        if (posIdx < VAGAS_CLASSIFICACAO) classCounts[tid] += 1;
+        if (posIdx < vagas) classCounts[tid] += 1;
         if (posIdx === 0) firstCounts[tid] += 1;
         if (posIdx === 1) secondCounts[tid] += 1;
         ptsSamples[tid].push(row.pontos);
@@ -1638,7 +2135,7 @@ export function runMonteCarloSimulacaoAsync(params: {
 
         const bucket = ptsGlobalSamples[row.pontos] || { total: 0, classificou: 0 };
         bucket.total += 1;
-        if (posIdx < VAGAS_CLASSIFICACAO) bucket.classificou += 1;
+        if (posIdx < vagas) bucket.classificou += 1;
         ptsGlobalSamples[row.pontos] = bucket;
       }
     }
@@ -1649,12 +2146,17 @@ export function runMonteCarloSimulacaoAsync(params: {
         times,
         linhasAtuais: snapshot.linhasSimuladas,
         jogosAbertosCount: jogosAbertos.length,
+        vagasClassificacao: vagas,
         iteracoesFeitas,
+        iteracoesAlvo: totalIteracoes,
+        usandoFallbackHardware,
+        baseJogosFinalizados: snapshot.jogosFinalizadosBase.length,
         concluido,
         posCounts,
         classCounts,
         firstCounts,
         secondCounts,
+        duplasCounts,
         posSum,
         ptsSamples,
         ptsGlobalSamples,
@@ -1686,6 +2188,7 @@ export function calcularJogosDecisivosParaTime(params: {
   simulados: SimulacaoEstadoMapa;
   considerarMando: boolean;
   incluirEmAndamento?: boolean;
+  vagasClassificacao?: number;
   votosCraque?: VotoCraque[];
   golsLegacy?: GolRegistro[];
 }): JogoDecisivoImpacto[] {
@@ -1702,6 +2205,7 @@ export function calcularJogosDecisivosParaTime(params: {
     votosCraque,
     golsLegacy,
   } = params;
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, times.length);
 
   const snapshot = buildSimulacaoSnapshot({
     times,
@@ -1712,6 +2216,7 @@ export function calcularJogosDecisivosParaTime(params: {
     simulados,
     incluirEmAndamento,
     considerarMando,
+    vagasClassificacao: vagas,
     votosCraque,
     golsLegacy,
   });
@@ -1740,7 +2245,8 @@ export function calcularJogosDecisivosParaTime(params: {
   const modelo = buildModeloForcaPoisson(
     snapshot.linhasSimuladas,
     snapshot.mediaGolsLiga,
-    considerarMando
+    considerarMando,
+    vagas
   );
   const itersPorDesfecho = 1500;
 
@@ -1780,7 +2286,7 @@ export function calcularJogosDecisivosParaTime(params: {
         baseImportada: snapshot.usandoBaseImportada ? classificacaoImportada : null,
       });
       const pos = sorted.findIndex((r) => r.time.id === timeId);
-      if (pos >= 0 && pos < VAGAS_CLASSIFICACAO) {
+      if (pos >= 0 && pos < vagas) {
         classificou += 1;
       }
     }
@@ -1826,6 +2332,7 @@ export function calcularCenarioExtremoTime(params: {
   simulados: SimulacaoEstadoMapa;
   notaCorte90?: number | null;
   incluirEmAndamento?: boolean;
+  vagasClassificacao?: number;
   votosCraque?: VotoCraque[];
   golsLegacy?: GolRegistro[];
 }): CenarioExtremoTime | null {
@@ -1842,6 +2349,7 @@ export function calcularCenarioExtremoTime(params: {
     votosCraque,
     golsLegacy,
   } = params;
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, times.length);
 
   const snapshot = buildSimulacaoSnapshot({
     times,
@@ -1851,6 +2359,7 @@ export function calcularCenarioExtremoTime(params: {
     classificacaoImportada,
     simulados,
     incluirEmAndamento,
+    vagasClassificacao: vagas,
     votosCraque,
     golsLegacy,
   });
@@ -1968,22 +2477,22 @@ export function calcularCenarioExtremoTime(params: {
   ).length;
 
   let resumoOQuePrecisa: string;
-  if (outrosPodemPassar < VAGAS_CLASSIFICACAO) {
-    resumoOQuePrecisa = 'Já garantido matematicamente entre os 2 primeiros para a Grande Final!';
-  } else if (outrosJaAcima >= VAGAS_CLASSIFICACAO) {
-    resumoOQuePrecisa = 'Sem chance matemática de alcançar a zona de classificação (Top 2).';
+  if (outrosPodemPassar < vagas) {
+    resumoOQuePrecisa = `Já garantido matematicamente entre os ${vagas} primeiros para a Grande Final!`;
+  } else if (outrosJaAcima >= vagas) {
+    resumoOQuePrecisa = `Sem chance matemática de alcançar a zona de classificação (Top ${vagas}).`;
   } else if (jogosPropriosAbertos === 0) {
     resumoOQuePrecisa =
       'Não tem mais jogos a disputar: depende dos resultados dos concorrentes diretos.';
   } else {
     const alvoPontos =
       notaCorte90 ??
-      Math.max(linha.pontos + 3, (snapshot.linhasSimuladas[1]?.pontos ?? 0) + 1);
+      Math.max(linha.pontos + 3, (snapshot.linhasSimuladas[vagas - 1]?.pontos ?? 0) + 1);
     const faltaPontos = Math.max(0, alvoPontos - linha.pontos);
     if (faltaPontos === 0) {
       resumoOQuePrecisa = `Com ${linha.pontos} pts já atinge a linha de corte provável; 1 empate nos ${jogosPropriosAbertos} jogo(s) restante(s) consolida a vaga.`;
     } else if (faltaPontos > jogosPropriosAbertos * 3) {
-      resumoOQuePrecisa = `Precisa vencer os ${jogosPropriosAbertos} jogo(s) restante(s) e torcer por tropeço de quem está no Top 2.`;
+      resumoOQuePrecisa = `Precisa vencer os ${jogosPropriosAbertos} jogo(s) restante(s) e torcer por tropeço de quem está no Top ${vagas}.`;
     } else {
       const vitoriasMin = Math.ceil(faltaPontos / 3);
       resumoOQuePrecisa = `Precisa somar cerca de ${faltaPontos} pt(s) (aprox. ${vitoriasMin} vitória(s)) nos próximos ${jogosPropriosAbertos} jogo(s).`;
@@ -2032,17 +2541,333 @@ export function gerarTextoResumoSimulacao(params: {
   campeonatoRotulo: string;
   linhasSimuladas: LinhaSimulada[];
   monteCarlo: MonteCarloResultado | null;
+  times?: TimeCampeonato[];
   projecaoAnaliticaPorTime?: Record<string, number>;
 }): string {
-  const { campeonatoRotulo, linhasSimuladas, monteCarlo, projecaoAnaliticaPorTime } = params;
-  const header = `SIMULAÇÃO · BABA DA CHÁCARA (${campeonatoRotulo})\nEsta é uma simulação — não altera a tabela oficial.\n`;
+  const { campeonatoRotulo, linhasSimuladas, monteCarlo, times, projecaoAnaliticaPorTime } = params;
+  const vagas = monteCarlo?.vagasClassificacao ?? VAGAS_CLASSIFICACAO;
+  const dataHora = new Date().toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const header = `SIMULAÇÃO · BABA DA CHÁCARA (${campeonatoRotulo})\nEsta é uma SIMULAÇÃO (${dataHora}) — não altera a tabela oficial.\n`;
   const linhas = linhasSimuladas.map((l, idx) => {
     const prob = monteCarlo?.porTime[l.time.id];
     const projVal = prob?.pontosEsperados ?? projecaoAnaliticaPorTime?.[l.time.id];
-    const probStr = prob ? ` · Chance G2: ${prob.displayClassificar}` : '';
-    const projStr = projVal !== undefined ? ` · Proj: ${projVal.toFixed(1)}` : '';
+    const probStr = prob ? ` · Final: ${prob.displayClassificar}` : '';
+    const projStr = projVal !== undefined ? ` · Proj ${projVal.toFixed(1)}` : '';
     const sgStr = l.saldoGols >= 0 ? `+${l.saldoGols}` : String(l.saldoGols);
-    return `${idx + 1}º ${l.time.nomeTime} — ${l.pontos} pts (${l.jogos}J, ${l.vitorias}V, GP ${l.golsPro}, GC ${l.golsContra}, SG ${sgStr}, Aprov ${formatarAproveitamento(l.aproveitamento)}, Máx ${l.pontosMaxPossiveis}${projStr})${probStr}`;
+    return `${idx + 1}º ${l.time.nomeTime} — ${l.pontos} PTS | ${l.jogos}J ${l.vitorias}V ${l.empates}E ${l.derrotas}D | GP ${l.golsPro} GC ${l.golsContra} SG ${sgStr} | ${formatarAproveitamento(l.aproveitamento)} (Máx ${l.pontosMaxPossiveis}${projStr})${probStr}`;
   });
-  return `${header}\n${linhas.join('\n')}`;
+
+  const extras: string[] = [];
+  if (monteCarlo?.duplasFinalistas.length) {
+    const nameMap = new Map(
+      (times || linhasSimuladas.map((l) => l.time)).map((t) => [t.id, t.nomeTime])
+    );
+    const topDuplas = monteCarlo.duplasFinalistas
+      .slice(0, 4)
+      .map(
+        (d) =>
+          `• ${nameMap.get(d.timeAId) || d.timeAId} × ${nameMap.get(d.timeBId) || d.timeBId}: ${d.pct.toFixed(1)}%`
+      )
+      .join('\n');
+    extras.push(`\nFinais mais prováveis (Top ${vagas}):\n${topDuplas}`);
+  }
+  if (monteCarlo?.notaCorte) {
+    const c50 = monteCarlo.notaCorte.pct50 !== null ? `${monteCarlo.notaCorte.pct50} pts` : '—';
+    const c90 = monteCarlo.notaCorte.pct90 !== null ? `${monteCarlo.notaCorte.pct90} pts` : '—';
+    const c99 = monteCarlo.notaCorte.pct99 !== null ? `${monteCarlo.notaCorte.pct99} pts` : '—';
+    extras.push(`\nCorte estimado: ≥50%: ${c50} | ≥90%: ${c90} | ≥99%: ${c99}`);
+  }
+  return `${header}\n${linhas.join('\n')}${extras.join('\n')}`;
 }
+
+// Evolução sábado a sábado / rodada a rodada usando APENAS os jogos realizados até cada data/rodada
+export function calcularEvolucaoPorRodada(params: {
+  times: TimeCampeonato[];
+  jogos: Jogo[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  considerarMando: boolean;
+  vagasClassificacao?: number;
+  iteracoesPorEtapa?: number;
+}): EvolucaoColuna[] {
+  const {
+    times,
+    jogos,
+    eventos,
+    sumulas,
+    considerarMando,
+    iteracoesPorEtapa = 2500,
+  } = params;
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, times.length);
+  const { jogosUnicos } = deduplicarJogosClassificatoriosSimulacao(jogos, eventos, sumulas);
+  const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
+
+  // Agrupa por dataIso (fonte da verdade) ou por rodada quando sem data
+  const groupKeyForGame = (j: Jogo): { chave: string; rotulo: string; dataIso?: string } => {
+    const d = (j.dataIso || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      const [, mm, dd] = d.split('-');
+      return {
+        chave: d,
+        rotulo: `Sáb ${dd}/${mm}`,
+        dataIso: d,
+      };
+    }
+    const r = Number(j.rodadaGlobal ?? j.rodada) || 1;
+    return { chave: `R${String(r).padStart(2, '0')}`, rotulo: `${r}ª Rodada` };
+  };
+
+  const groups = new Map<
+    string,
+    { chave: string; rotulo: string; dataIso?: string; jogos: Jogo[] }
+  >();
+  for (const j of jogosUnicos) {
+    const info = groupKeyForGame(j);
+    const existing = groups.get(info.chave) || { ...info, jogos: [] };
+    existing.jogos.push(j);
+    groups.set(info.chave, existing);
+  }
+
+  const orderedGroups = Array.from(groups.values()).sort((a, b) => a.chave.localeCompare(b.chave));
+  const colunas: EvolucaoColuna[] = [];
+  let prevChances: Record<string, number> | null = null;
+
+  const isGameDone = (j: Jogo): boolean => {
+    if (isStatusEncerradoOuCancelado(j.status) && j.status !== 'cancelado') return true;
+    const sum = sumulaByJogo.get(j.id);
+    if (sum?.encerrada) return true;
+    return (
+      j.status !== 'em_andamento' &&
+      hasNumericScoreValue(j.placarMandante) &&
+      hasNumericScoreValue(j.placarVisitante)
+    );
+  };
+
+  for (let gIdx = 0; gIdx < orderedGroups.length; gIdx++) {
+    const grp = orderedGroups[gIdx];
+    const doneInGrp = grp.jogos.filter(isGameDone).length;
+    if (doneInGrp === 0) continue; // Mostra apenas sábados/rodadas com pelo menos 1 jogo encerrado
+
+    const doneKeys = new Set<string>();
+    for (let i = 0; i <= gIdx; i++) {
+      for (const j of orderedGroups[i].jogos) {
+        if (isGameDone(j)) doneKeys.add(j.id);
+      }
+    }
+
+    // Jogos encerrados até esta coluna ficam como reais; os demais viram "agendados" sem placar
+    const jogosAteEtapa: Jogo[] = jogosUnicos.map((j) =>
+      doneKeys.has(j.id)
+        ? j
+        : {
+            ...j,
+            status: 'agendado',
+            placarMandante: null,
+            placarVisitante: null,
+          }
+    );
+    const eventosAteEtapa = eventos.filter((ev) => doneKeys.has(ev.jogoId));
+    const sumulasAteEtapa = sumulas.filter((s) => doneKeys.has(s.jogoId));
+
+    const mc = runMonteCarloSimulacaoSync({
+      times,
+      jogos: jogosAteEtapa,
+      eventos: eventosAteEtapa,
+      sumulas: sumulasAteEtapa,
+      classificacaoImportada: null,
+      simulados: {},
+      considerarMando,
+      incluirEmAndamento: false,
+      vagasClassificacao: vagas,
+      iteracoesAlvo: iteracoesPorEtapa,
+    });
+
+    const chancesPorTime: Record<string, number> = {};
+    const deltasPpPorTime: Record<string, number | null> = {};
+    for (const t of times) {
+      const pct = Math.round((mc.porTime[t.id]?.probClassificarRaw ?? 0) * 10) / 10;
+      chancesPorTime[t.id] = pct;
+      deltasPpPorTime[t.id] =
+        prevChances !== null ? Math.round((pct - (prevChances[t.id] ?? 0)) * 10) / 10 : null;
+    }
+
+    colunas.push({
+      chave: grp.chave,
+      rotulo: grp.rotulo,
+      dataIso: grp.dataIso,
+      jogosAcumulados: doneKeys.size,
+      emAndamento: doneInGrp < grp.jogos.length,
+      chancesPorTime,
+      deltasPpPorTime,
+    });
+    prevChances = chancesPorTime;
+  }
+
+  return colunas;
+}
+
+// Avaliação walk-forward ("O modelo está acertando?"):
+// Para cada jogo encerrado, prevê o resultado usando SOMENTE jogos anteriores.
+export function calcularAvaliacaoModelo(params: {
+  times: TimeCampeonato[];
+  jogos: Jogo[];
+  eventos: JogoEvento[];
+  sumulas: SumulaJogo[];
+  considerarMando: boolean;
+  vagasClassificacao?: number;
+}): AvaliacaoModeloResultado {
+  const { times, jogos, eventos, sumulas, considerarMando } = params;
+  const vagas = resolveVagasClassificacao(params.vagasClassificacao, times.length);
+  const { jogosUnicos } = deduplicarJogosClassificatoriosSimulacao(jogos, eventos, sumulas);
+  const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const teamMap = new Map(times.map((t) => [t.id, t]));
+
+  const realizados = ordenarJogos(
+    jogosUnicos.filter((j) => {
+      if (isStatusEncerradoOuCancelado(j.status) && j.status !== 'cancelado') return true;
+      const sum = sumulaByJogo.get(j.id);
+      if (sum?.encerrada) return true;
+      return (
+        j.status !== 'em_andamento' &&
+        hasNumericScoreValue(j.placarMandante) &&
+        hasNumericScoreValue(j.placarVisitante)
+      );
+    })
+  )
+    .map((j) => {
+      const p =
+        obterPlacarEfetivoJogo(j, eventos, sumulas) ||
+        (hasNumericScoreValue(j.placarMandante) && hasNumericScoreValue(j.placarVisitante)
+          ? { mandante: j.placarMandante!, visitante: j.placarVisitante! }
+          : null);
+      return p ? { jogo: j, gM: p.mandante, gV: p.visitante } : null;
+    })
+    .filter((x): x is { jogo: Jogo; gM: number; gV: number } => Boolean(x));
+
+  if (realizados.length === 0) {
+    return {
+      jogosAvaliados: [],
+      totalJogos: 0,
+      pontuacaoMediaModeloPct: null,
+      baselineUniformePct: 33.3,
+      baselineHistoricaPct: null,
+      frequenciaHistorica: { mandantePct: 33.3, empatePct: 33.3, visitantePct: 33.3 },
+      acertosPalpite: 0,
+      taxaAcertoPalpitePct: null,
+    };
+  }
+
+  let countM = 0;
+  let countE = 0;
+  let countV = 0;
+  for (const r of realizados) {
+    if (r.gM > r.gV) countM += 1;
+    else if (r.gM === r.gV) countE += 1;
+    else countV += 1;
+  }
+  const freqM = countM / realizados.length;
+  const freqE = countE / realizados.length;
+  const freqV = countV / realizados.length;
+
+  const partidasAnteriores: PartidaPlacar[] = [];
+  const jogosAvaliados: BacktestJogoItem[] = [];
+  let sumProbModelo = 0;
+  let sumProbHist = 0;
+  let acertosPalpite = 0;
+
+  for (const item of realizados) {
+    const cartoesZero: Record<string, { vermelhos: number; amarelos: number }> = {};
+    for (const t of times) cartoesZero[t.id] = { vermelhos: 0, amarelos: 0 };
+    const rankedPre = rankearSimulado({
+      times,
+      partidasComPlacar: partidasAnteriores,
+      cartoesPorTime: cartoesZero,
+    });
+    const linhasPre = montarLinhasSimuladas({
+      sorted: rankedPre.sorted,
+      timesCount: times.length,
+      vagasClassificacao: vagas,
+    });
+    const totalGolsPre = linhasPre.reduce((acc, l) => acc + l.golsPro, 0);
+    const totalJogosPre = linhasPre.reduce((acc, l) => acc + l.jogos, 0) / 2;
+    const mediaGolsPre =
+      totalJogosPre >= 1 ? Math.max(0.8, Math.min(8, totalGolsPre / totalJogosPre)) : 2.5;
+
+    const modeloPre = buildModeloForcaPoisson(linhasPre, mediaGolsPre, considerarMando, vagas);
+    const prob = calcularProbabilidadeConfronto({
+      jogo: item.jogo,
+      modelo: modeloPre,
+      teamMap,
+    });
+
+    const resultadoReal: 'M' | 'E' | 'V' =
+      item.gM > item.gV ? 'M' : item.gM === item.gV ? 'E' : 'V';
+
+    const palpiteModelo: 'M' | 'E' | 'V' =
+      prob.probMandantePct >= prob.probEmpatePct && prob.probMandantePct >= prob.probVisitantePct
+        ? 'M'
+        : prob.probVisitantePct >= prob.probEmpatePct
+        ? 'V'
+        : 'E';
+
+    const acertouPalpite = palpiteModelo === resultadoReal;
+    if (acertouPalpite) acertosPalpite += 1;
+
+    const probAtribuidaAoRealPct =
+      resultadoReal === 'M'
+        ? prob.probMandantePct
+        : resultadoReal === 'E'
+        ? prob.probEmpatePct
+        : prob.probVisitantePct;
+
+    sumProbModelo += probAtribuidaAoRealPct;
+    sumProbHist +=
+      (resultadoReal === 'M' ? freqM : resultadoReal === 'E' ? freqE : freqV) * 100;
+
+    jogosAvaliados.push({
+      jogoId: item.jogo.id,
+      dataIso: item.jogo.dataIso,
+      rotuloData: item.jogo.rotuloData,
+      mandanteId: item.jogo.timeMandanteId,
+      visitanteId: item.jogo.timeVisitanteId,
+      placarMandante: item.gM,
+      placarVisitante: item.gV,
+      resultadoReal,
+      palpiteModelo,
+      acertouPalpite,
+      probMandantePct: prob.probMandantePct,
+      probEmpatePct: prob.probEmpatePct,
+      probVisitantePct: prob.probVisitantePct,
+      probAtribuidaAoRealPct,
+    });
+
+    partidasAnteriores.push({
+      timeMandanteId: item.jogo.timeMandanteId,
+      timeVisitanteId: item.jogo.timeVisitanteId,
+      gM: item.gM,
+      gV: item.gV,
+    });
+  }
+
+  return {
+    jogosAvaliados,
+    totalJogos: realizados.length,
+    pontuacaoMediaModeloPct: Math.round((sumProbModelo / realizados.length) * 10) / 10,
+    baselineUniformePct: 33.3,
+    baselineHistoricaPct: Math.round((sumProbHist / realizados.length) * 10) / 10,
+    frequenciaHistorica: {
+      mandantePct: Math.round(freqM * 1000) / 10,
+      empatePct: Math.round(freqE * 1000) / 10,
+      visitantePct: Math.round(freqV * 1000) / 10,
+    },
+    acertosPalpite,
+    taxaAcertoPalpitePct: Math.round((acertosPalpite / realizados.length) * 1000) / 10,
+  };
+}
+

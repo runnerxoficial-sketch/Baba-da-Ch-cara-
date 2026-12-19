@@ -840,8 +840,8 @@ test('Workstream 10 — Restaurar calendário oficial 12ª edição, 4 abas, lan
 
   const restoreRes = restaurarCalendarioOficial12Edicao(corrupted);
   assert.equal(restoreRes.stats.jogos, 21);
-  assert.equal(restoreRes.stats.sumulas, 7);
-  assert.equal(restoreRes.stats.eventos, 22);
+  assert.equal(restoreRes.stats.sumulas, 14);
+  assert.equal(restoreRes.stats.eventos, 45);
 
   const restored = restoreRes.nextState;
   // Preserva associados, financeiro, votos, capas e campeões históricos intactos

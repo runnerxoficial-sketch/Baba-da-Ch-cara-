@@ -30,6 +30,7 @@ import {
   RODADA_1_SEED_VERSION,
   RODADA_2_SYNC_VERSION,
   RODADA_3_FINAL_SYNC_VERSION,
+  SUMULA_GOLS_CARTOES_SYNC_VERSION,
 } from '../data/initialData';
 import {
   Associado,
@@ -460,6 +461,10 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
         campeonatoVice: 3,
       },
       capasPlanilhaRegistros: state.capasPlanilhaRegistros || [],
+      capasZeroBackups: state.capasZeroBackups || [],
+      capasZeroLog: state.capasZeroLog || [],
+      capasZeroVersions: state.capasZeroVersions || {},
+      capasZeroDeletedEventoIds: state.capasZeroDeletedEventoIds || [],
       disciplinaProcessos: state.disciplinaProcessos || [],
       disciplinaRegulamentoAnual: state.disciplinaRegulamentoAnual || '',
       disciplinaRegulamentoCampeonato: state.disciplinaRegulamentoCampeonato || '',
@@ -470,6 +475,9 @@ export function buildPublicPayload(state: ClubStoreState): Record<string, unknow
       rodada1SeedVersion: state.rodada1SeedVersion ?? RODADA_1_SEED_VERSION,
       rodada2SyncVersion: state.rodada2SyncVersion ?? RODADA_2_SYNC_VERSION,
       rodada3FinalSyncVersion: state.rodada3FinalSyncVersion ?? RODADA_3_FINAL_SYNC_VERSION,
+      sumulaEventos1a14SyncVersion:
+        state.sumulaEventos1a14SyncVersion ?? SUMULA_GOLS_CARTOES_SYNC_VERSION,
+      sumulaEventosRemovidosIds: state.sumulaEventosRemovidosIds || [],
     })
   );
 }
@@ -926,7 +934,7 @@ function mergeArrayByIdNewest<T extends { id: string }>(
   return Array.from(map.values());
 }
 
-function mergePublicPayloads(
+export function mergePublicPayloads(
   serverRaw: Record<string, unknown>,
   localRaw: Record<string, unknown>,
   serverUpdatedAt?: string,
@@ -964,6 +972,21 @@ function mergePublicPayloads(
   const targetR3Ver = Math.max(sR3Ver, lR3Ver);
   const preferLocalR3Seed = lR3Ver > sR3Ver;
   const preferServerR3Seed = sR3Ver > lR3Ver;
+
+  const sSum1a14Ver =
+    typeof s.sumulaEventos1a14SyncVersion === 'number' ? s.sumulaEventos1a14SyncVersion : 0;
+  const lSum1a14Ver =
+    typeof l.sumulaEventos1a14SyncVersion === 'number' ? l.sumulaEventos1a14SyncVersion : 0;
+  const targetSum1a14Ver = Math.max(sSum1a14Ver, lSum1a14Ver);
+  const preferLocalSum1a14 = lSum1a14Ver > sSum1a14Ver;
+  const preferServerSum1a14 = sSum1a14Ver > lSum1a14Ver;
+  const mergedSumulaEventosRemovidosIds = Array.from(
+    new Set([
+      ...(Array.isArray(s.sumulaEventosRemovidosIds) ? s.sumulaEventosRemovidosIds : []),
+      ...(Array.isArray(l.sumulaEventosRemovidosIds) ? l.sumulaEventosRemovidosIds : []),
+    ])
+  );
+  const sumulaRemovidosSet = new Set(mergedSumulaEventosRemovidosIds);
 
   const r1Ids = new Set([
     'jogo-01',
@@ -1270,23 +1293,59 @@ function mergePublicPayloads(
   const mergedSumulas = Array.from(sumulaMap.values());
 
   // 3. Eventos união por id (remap jogoId e evita manter eventos obsoletos da 1ª rodada vindos de versão antiga)
+  const jogos1a14Ids = new Set<string>([
+    'jogo-01',
+    'jogo-02',
+    'jogo-03',
+    'jogo-04',
+    'jogo-05',
+    'jogo-06',
+    'jogo-07',
+    'jogo-08',
+    'jogo-09',
+    'jogo-10',
+    'jogo-11',
+    'jogo-12',
+    'jogo-13',
+    'jogo-14',
+  ]);
+  for (const mj of mergedJogos) {
+    const n = Number(mj.numeroJogo);
+    if (n >= 1 && n <= 14) jogos1a14Ids.add(mj.id);
+  }
   const normalizeEvento = (ev: JogoEvento): JogoEvento => {
     const remap = oldIdToCanonicalId.get(ev.jogoId);
     return remap ? { ...ev, jogoId: remap.targetId } : ev;
   };
-  const filterSideEventos = (rawList: JogoEvento[], isOutdatedSeedSide: boolean): JogoEvento[] =>
+  const filterSideEventos = (
+    rawList: JogoEvento[],
+    isOutdatedSeedSide: boolean,
+    isOutdatedSum1a14Side: boolean
+  ): JogoEvento[] =>
     rawList
       .map(normalizeEvento)
       .filter((ev) => {
+        if (sumulaRemovidosSet.has(ev.id)) return false;
+        if (isOutdatedSum1a14Side && jogos1a14Ids.has(ev.jogoId)) {
+          return ev.tipo === 'substituicao';
+        }
         if (!isOutdatedSeedSide) return true;
         if (!r1CanonicalJogoIds.has(ev.jogoId)) return true;
         return ev.tipo === 'substituicao';
       });
 
   const mergedEventos = mergeArrayByIdNewest(
-    filterSideEventos(Array.isArray(s.eventos) ? s.eventos : [], preferLocalR1Seed),
-    filterSideEventos(Array.isArray(l.eventos) ? l.eventos : [], preferServerR1Seed),
-    localIsNewer || preferLocalR1Seed
+    filterSideEventos(
+      Array.isArray(s.eventos) ? s.eventos : [],
+      preferLocalR1Seed,
+      preferLocalSum1a14
+    ),
+    filterSideEventos(
+      Array.isArray(l.eventos) ? l.eventos : [],
+      preferServerR1Seed,
+      preferServerSum1a14
+    ),
+    localIsNewer || preferLocalR1Seed || preferLocalSum1a14
   );
 
   // 4. Associados — preserva timeId/numeroCamisa/ehGoleiro/ehCapitao se presentes em qualquer lado
@@ -1393,16 +1452,133 @@ function mergePublicPayloads(
         l.calendarioPresencas,
         localIsNewer
       ),
-      eventosPontuacao: mergeArrayByIdNewest(
-        s.eventosPontuacao,
-        l.eventosPontuacao,
+      eventosPontuacao: (() => {
+        const sVersions = (s.capasZeroVersions as Record<string, number> | undefined) || {};
+        const lVersions = (l.capasZeroVersions as Record<string, number> | undefined) || {};
+        const sDel = Array.isArray(s.capasZeroDeletedEventoIds)
+          ? (s.capasZeroDeletedEventoIds as string[])
+          : [];
+        const lDel = Array.isArray(l.capasZeroDeletedEventoIds)
+          ? (l.capasZeroDeletedEventoIds as string[])
+          : [];
+        const mergedEv = mergeArrayByIdNewest(
+          s.eventosPontuacao,
+          l.eventosPontuacao,
+          localIsNewer
+        ) as Array<{ id?: string; data?: string }>;
+        const years = new Set([...Object.keys(sVersions), ...Object.keys(lVersions)]);
+        const delSet = new Set([...sDel, ...lDel]);
+        const sEvIds = new Set(
+          (Array.isArray(s.eventosPontuacao) ? (s.eventosPontuacao as Array<{ id?: string }>) : [])
+            .map((e) => e.id)
+            .filter(Boolean) as string[]
+        );
+        const lEvIds = new Set(
+          (Array.isArray(l.eventosPontuacao) ? (l.eventosPontuacao as Array<{ id?: string }>) : [])
+            .map((e) => e.id)
+            .filter(Boolean) as string[]
+        );
+        return mergedEv.filter((ev) => {
+          const yr = (ev.data || '').slice(0, 4);
+          if (years.has(yr)) {
+            const sv = sVersions[yr] || 0;
+            const lv = lVersions[yr] || 0;
+            if (sv > lv) return Boolean(ev.id && sEvIds.has(ev.id));
+            if (lv > sv) return Boolean(ev.id && lEvIds.has(ev.id));
+          }
+          if (ev.id && delSet.has(ev.id) && years.has(yr)) {
+            return false;
+          }
+          return true;
+        });
+      })(),
+      capasPlanilhaRegistros: (() => {
+        const sVersions = (s.capasZeroVersions as Record<string, number> | undefined) || {};
+        const lVersions = (l.capasZeroVersions as Record<string, number> | undefined) || {};
+        const mergedPlan = mergeArrayByIdNewest(
+          s.capasPlanilhaRegistros,
+          l.capasPlanilhaRegistros,
+          localIsNewer
+        ) as Array<{ id?: string; ano?: number; capas?: number }>;
+        const sPlanMap = new Map(
+          (Array.isArray(s.capasPlanilhaRegistros)
+            ? (s.capasPlanilhaRegistros as Array<{ id?: string; capas?: number }>)
+            : []
+          )
+            .filter((r) => r.id)
+            .map((r) => [r.id as string, r])
+        );
+        const lPlanMap = new Map(
+          (Array.isArray(l.capasPlanilhaRegistros)
+            ? (l.capasPlanilhaRegistros as Array<{ id?: string; capas?: number }>)
+            : []
+          )
+            .filter((r) => r.id)
+            .map((r) => [r.id as string, r])
+        );
+        return mergedPlan.map((reg) => {
+          const yr = String(reg.ano ?? '');
+          const sv = sVersions[yr] || 0;
+          const lv = lVersions[yr] || 0;
+          if (sv > lv && reg.id) {
+            const sRec = sPlanMap.get(reg.id);
+            return sRec ? { ...reg, capas: sRec.capas ?? 0 } : { ...reg, capas: 0 };
+          }
+          if (lv > sv && reg.id) {
+            const lRec = lPlanMap.get(reg.id);
+            return lRec ? { ...reg, capas: lRec.capas ?? 0 } : { ...reg, capas: 0 };
+          }
+          return reg;
+        });
+      })(),
+      capasZeroVersions: (() => {
+        const sVersions = (s.capasZeroVersions as Record<string, number> | undefined) || {};
+        const lVersions = (l.capasZeroVersions as Record<string, number> | undefined) || {};
+        const out: Record<string, number> = {};
+        for (const k of new Set([...Object.keys(sVersions), ...Object.keys(lVersions)])) {
+          out[k] = Math.max(sVersions[k] || 0, lVersions[k] || 0);
+        }
+        return out;
+      })(),
+      capasZeroBackups: mergeArrayByIdNewest(
+        s.capasZeroBackups,
+        l.capasZeroBackups,
         localIsNewer
       ),
-      capasPlanilhaRegistros: mergeArrayByIdNewest(
-        s.capasPlanilhaRegistros,
-        l.capasPlanilhaRegistros,
+      capasZeroLog: mergeArrayByIdNewest(
+        s.capasZeroLog,
+        l.capasZeroLog,
         localIsNewer
       ),
+      capasZeroDeletedEventoIds: (() => {
+        const sVersions = (s.capasZeroVersions as Record<string, number> | undefined) || {};
+        const lVersions = (l.capasZeroVersions as Record<string, number> | undefined) || {};
+        const sDel = Array.isArray(s.capasZeroDeletedEventoIds)
+          ? (s.capasZeroDeletedEventoIds as string[])
+          : [];
+        const lDel = Array.isArray(l.capasZeroDeletedEventoIds)
+          ? (l.capasZeroDeletedEventoIds as string[])
+          : [];
+        const sEvIds = new Set(
+          (Array.isArray(s.eventosPontuacao)
+            ? (s.eventosPontuacao as Array<{ id?: string; data?: string }>)
+            : []
+          )
+            .filter((e) => e.id && (sVersions[(e.data || '').slice(0, 4)] || 0) > (lVersions[(e.data || '').slice(0, 4)] || 0))
+            .map((e) => e.id as string)
+        );
+        const lEvIds = new Set(
+          (Array.isArray(l.eventosPontuacao)
+            ? (l.eventosPontuacao as Array<{ id?: string; data?: string }>)
+            : []
+          )
+            .filter((e) => e.id && (lVersions[(e.data || '').slice(0, 4)] || 0) > (sVersions[(e.data || '').slice(0, 4)] || 0))
+            .map((e) => e.id as string)
+        );
+        return Array.from(new Set([...sDel, ...lDel])).filter(
+          (id) => !sEvIds.has(id) && !lEvIds.has(id)
+        );
+      })(),
       disciplinaProcessos: mergeArrayByIdNewest(
         s.disciplinaProcessos,
         l.disciplinaProcessos,
@@ -1423,6 +1599,8 @@ function mergePublicPayloads(
       rodada1SeedVersion: targetSeedVer,
       rodada2SyncVersion: targetR2Ver,
       rodada3FinalSyncVersion: targetR3Ver,
+      sumulaEventos1a14SyncVersion: targetSum1a14Ver,
+      sumulaEventosRemovidosIds: mergedSumulaEventosRemovidosIds,
       ausenciasDia: {
         ...(localIsNewer ? s.ausenciasDia || {} : l.ausenciasDia || {}),
         ...(localIsNewer ? l.ausenciasDia || {} : s.ausenciasDia || {}),

@@ -257,6 +257,7 @@ export function CapasImagemImportPanel({
     ok: boolean;
     text: string;
     httpCode?: number;
+    errorCode?: string;
     showPlanBPrompt?: boolean;
   } | null>(null);
   const [planBPasteOpen, setPlanBPasteOpen] = useState(false);
@@ -695,12 +696,14 @@ export function CapasImagemImportPanel({
           let json: {
             ok?: boolean;
             message?: string;
+            code?: string;
             extracted?: ExtractedCapasResponsePayload;
           } | null = null;
           try {
             json = JSON.parse(rawText) as {
               ok?: boolean;
               message?: string;
+              code?: string;
               extracted?: ExtractedCapasResponsePayload;
             };
           } catch {
@@ -714,6 +717,7 @@ export function CapasImagemImportPanel({
               contentType,
               rawBody: rawText,
               serverMessage: json?.message,
+              serverCode: json?.code,
               isTimeout: timedOut,
             });
             return {
@@ -721,6 +725,7 @@ export function CapasImagemImportPanel({
               retryable: classified.retryable,
               message: classified.message,
               httpCode: classified.httpCode ?? res.status,
+              errorCode: classified.code,
             };
           }
 
@@ -731,6 +736,7 @@ export function CapasImagemImportPanel({
             const emptyClassified = classifyCapasExtractError({
               online: true,
               httpStatus: 422,
+              serverCode: 'NADA_RECONHECIDO',
               serverMessage: 'Nada reconhecido na imagem. Tente recortar só a tabela ou use "Colar texto da tabela".',
             });
             return {
@@ -738,6 +744,7 @@ export function CapasImagemImportPanel({
               retryable: false,
               message: emptyClassified.message,
               httpCode: emptyClassified.httpCode,
+              errorCode: emptyClassified.code,
             };
           }
 
@@ -756,6 +763,7 @@ export function CapasImagemImportPanel({
             retryable: classified.retryable,
             message: classified.message,
             httpCode: classified.httpCode,
+            errorCode: classified.code,
           };
         } finally {
           window.clearTimeout(timeoutId);
@@ -783,6 +791,7 @@ export function CapasImagemImportPanel({
           ok: false,
           text: result.message,
           httpCode: result.httpCode,
+          errorCode: result.errorCode,
           showPlanBPrompt: true,
         });
         return;
@@ -803,6 +812,7 @@ export function CapasImagemImportPanel({
           ok: false,
           text: classified.message,
           httpCode: classified.httpCode,
+          errorCode: classified.code,
           showPlanBPrompt: true,
         });
       }
@@ -1735,9 +1745,16 @@ export function CapasImagemImportPanel({
               )}
               <div className="space-y-0.5">
                 <p>{feedbackMsg.text}</p>
-                {typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0 && (
+                {((typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0) ||
+                  feedbackMsg.errorCode) && (
                   <p className="text-[10px] font-mono opacity-80">
-                    Código recebido: HTTP {feedbackMsg.httpCode}
+                    Código recebido:{' '}
+                    {typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0
+                      ? `HTTP ${feedbackMsg.httpCode}`
+                      : ''}
+                    {feedbackMsg.errorCode
+                      ? `${typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0 ? ' · ' : ''}${feedbackMsg.errorCode}`
+                      : ''}
                   </p>
                 )}
               </div>

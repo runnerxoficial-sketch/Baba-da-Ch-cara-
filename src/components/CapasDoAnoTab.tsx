@@ -25,6 +25,8 @@ import {
   CampeaoHistorico,
   Campeonato,
   CapasConfig,
+  CapasZeroBackup,
+  CapasZeroLogEntry,
   EventoPontuacao,
   EventoPontuacaoGolItem,
   EventoPontuacaoTime,
@@ -37,6 +39,7 @@ import {
 } from '../types/club';
 import {
   atuaComoGoleiro,
+  auditarCapasDoAno,
   calcularArtilhariaDoAno,
   calcularArtilhariaSeparada,
   calcularRankingCapasSeparado,
@@ -69,9 +72,13 @@ interface CapasDoAnoTabProps {
   campeoesHistoricos: CampeaoHistorico[];
   calendarioPresencas: CalendarioPresencaRegistro[];
   planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
+  capasZeroBackups?: CapasZeroBackup[];
+  capasZeroLog?: CapasZeroLogEntry[];
   onSaveCapasConfig: (next: CapasConfig) => void;
   onSaveEventosPontuacao: (next: EventoPontuacao[]) => void;
   onSavePlanilhaRegistros?: (next: PlanilhaAnualAtletaRegistro[]) => void;
+  onZerarCapasAno?: (ano: number) => CapasZeroBackup | null;
+  onRestaurarCapasAno?: (backupId: string) => boolean;
   onAssignApelidoAssociado?: (associadoId: string, novoApelido: string) => void;
   onCreateAssociadoWithInvite?: (params: {
     nome: string;
@@ -116,15 +123,20 @@ export function CapasDoAnoTab({
   campeoesHistoricos,
   calendarioPresencas,
   planilhaRegistros = [],
+  capasZeroBackups = [],
+  capasZeroLog = [],
   onSaveCapasConfig,
   onSaveEventosPontuacao,
   onSavePlanilhaRegistros,
+  onZerarCapasAno,
+  onRestaurarCapasAno,
   onAssignApelidoAssociado,
   onCreateAssociadoWithInvite,
   onOpenBabaRapido,
   championshipTimes = [],
 }: CapasDoAnoTabProps) {
   const canUseImageImport = Boolean(isYuri || isDirecao);
+  const canManageCapas = Boolean(isYuri || isDirecao);
   const currentYear = new Date().getFullYear();
 
   const availableYears = useMemo(() => {
@@ -153,6 +165,66 @@ export function CapasDoAnoTab({
     'todas' | 'baba' | 'quadrangular' | 'campeonato'
   >('todas');
   const [detailPlayerId, setDetailPlayerId] = useState<string | null>(null);
+  const [zerarModalOpen, setZerarModalOpen] = useState(false);
+  const [zerarConfirmText, setZerarConfirmText] = useState('');
+  const [zerarFeedbackMsg, setZerarFeedbackMsg] = useState<string | null>(null);
+
+  const auditoriaCapasAno = useMemo(
+    () =>
+      auditarCapasDoAno({
+        associados,
+        eventosPontuacao,
+        capasConfig,
+        planilhaRegistros,
+        ano: selectedYear,
+      }),
+    [associados, eventosPontuacao, capasConfig, planilhaRegistros, selectedYear]
+  );
+
+  const latestBackupForYear = useMemo(
+    () =>
+      capasZeroBackups.find((b) => b.ano === selectedYear && !b.restauradoEm) ||
+      capasZeroBackups.find((b) => b.ano === selectedYear) ||
+      null,
+    [capasZeroBackups, selectedYear]
+  );
+
+  const logsForYear = useMemo(
+    () => capasZeroLog.filter((l) => l.ano === selectedYear),
+    [capasZeroLog, selectedYear]
+  );
+
+  const handleConfirmZerarAno = () => {
+    if (!canManageCapas || !onZerarCapasAno) return;
+    if (zerarConfirmText.trim().toUpperCase() !== 'ZERAR') return;
+    const backup = onZerarCapasAno(selectedYear);
+    if (backup) {
+      try {
+        const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `backup-capas-${selectedYear}-${Date.now()}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      } catch {
+        // backup também fica salvo no estado do app
+      }
+      setZerarFeedbackMsg(
+        `Capas de ${selectedYear} zeradas com backup (${backup.qtdEventos} evento(s) e ${backup.qtdPlanilhaComCapas} linha(s) da planilha). Gols, jogos e outros anos foram preservados.`
+      );
+    }
+    setZerarConfirmText('');
+    setZerarModalOpen(false);
+  };
+
+  const handleRestaurarBackup = (backupId: string) => {
+    if (!canManageCapas || !onRestaurarCapasAno) return;
+    const ok = onRestaurarCapasAno(backupId);
+    if (ok) {
+      setZerarFeedbackMsg(`Pontuação anterior de ${selectedYear} restaurada com sucesso.`);
+    }
+  };
 
   // Estados exclusivos de Yuri (edição)
   const [cfgDraft, setCfgDraft] = useState<CapasConfig>(capasConfig);
@@ -1248,6 +1320,120 @@ export function CapasDoAnoTab({
                 </div>
               </div>
             )}
+
+            {/* Auditoria somente leitura + Zerar / Restaurar (somente Direção) */}
+            {canManageCapas && (
+              <div className="pt-4 border-t border-slate-200 dark:border-emerald-900/60 space-y-3">
+                <div className="rounded-2xl bg-slate-50 dark:bg-[#071716]/80 border border-slate-200 dark:border-emerald-900/60 p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                        Auditoria para a Direção · Capas {selectedYear}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Total = Eventos + Planilha Anual (somente leitura). Verifique possíveis lançamentos duplicados.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {latestBackupForYear && onRestaurarCapasAno && (
+                        <button
+                          type="button"
+                          onClick={() => handleRestaurarBackup(latestBackupForYear.id)}
+                          className="min-h-[34px] px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-700 dark:text-sky-300 text-[11px] font-extrabold cursor-pointer"
+                        >
+                          Restaurar pontuação anterior
+                        </button>
+                      )}
+                      {onZerarCapasAno && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setZerarConfirmText('');
+                            setZerarModalOpen(true);
+                          }}
+                          className="min-h-[34px] px-3 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-600 dark:text-red-300 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Zerar pontuação de capas do ano</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {zerarFeedbackMsg && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-800 dark:text-[#A3E635] text-[11px] font-semibold">
+                      {zerarFeedbackMsg}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        Eventos no ano
+                      </span>
+                      <strong className="font-mono text-base tabular-nums">
+                        {auditoriaCapasAno.totalEventosAno}
+                      </strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        Planilha (capas &gt; 0)
+                      </span>
+                      <strong className="font-mono text-base tabular-nums">
+                        {auditoriaCapasAno.totalLinhasPlanilhaComCapas}
+                      </strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        Com as 2 fontes
+                      </span>
+                      <strong className="font-mono text-base text-amber-600 dark:text-amber-300 tabular-nums">
+                        {auditoriaCapasAno.atletasComDuasFontes.length}
+                      </strong>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/50">
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        Prováveis duplicatas
+                      </span>
+                      <strong className="font-mono text-base text-red-500 tabular-nums">
+                        {auditoriaCapasAno.possiveisDuplicatas.length}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {auditoriaCapasAno.atletasComDuasFontes.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 space-y-1 text-[11px] text-amber-900 dark:text-amber-200">
+                      <p className="font-bold">
+                        Atletas somando Eventos + Planilha (possível contagem dupla):
+                      </p>
+                      <p>
+                        {auditoriaCapasAno.atletasComDuasFontes
+                          .slice(0, 8)
+                          .map(
+                            (a) =>
+                              `${a.nomeAtleta} (Ev ${a.pontosEventos} + Pl ${a.pontosPlanilha} = ${a.total})`
+                          )
+                          .join(' · ')}
+                      </p>
+                    </div>
+                  )}
+
+                  {logsForYear.length > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-slate-200 dark:border-emerald-900/50">
+                      <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Histórico de zeramento / restauração ({selectedYear})
+                      </p>
+                      {logsForYear.slice(0, 4).map((l) => (
+                        <p key={l.id} className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
+                          {l.acao === 'zerar' ? 'ZEROU' : 'RESTAUROU'} · {new Date(l.dataHora).toLocaleString('pt-BR')} ·{' '}
+                          {l.autorNome} · {l.qtdEventos} ev. / {l.qtdPlanilha} plan. / {l.qtdAtletas} atl.
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1871,54 +2057,195 @@ export function CapasDoAnoTab({
               </div>
             )}
 
-            <div className="space-y-2">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Conquistas pontuadas em {selectedYear}
-              </p>
-              {!detailCapasRow || detailCapasRow.eventosDetalhe.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Nenhuma capa registrada neste ano ainda.
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {detailCapasRow.eventosDetalhe.map((d, dIdx) => (
-                    <div
-                      key={`${d.eventoId}-${d.papel}-${d.categoriaContada || 'std'}-${dIdx}`}
-                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="font-bold text-slate-900 dark:text-white truncate">
-                            {d.titulo}
-                          </p>
-                          {detailPlayer.jogaLinhaEGol && d.categoriaContada && (
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
-                                d.categoriaContada === 'goleiro'
-                                  ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
-                                  : 'bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635]'
-                              }`}
-                            >
-                              como {d.categoriaContada === 'goleiro' ? 'Goleiro' : 'Linha'}
-                            </span>
-                          )}
-                          {d.papelNaoInformado && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#112E2B] text-slate-600 dark:text-slate-300 text-[9px] font-bold shrink-0">
-                              papel não informado
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {formatDataBR(d.data)} · {tipoLabel(d.tipo)} ({d.papel === 'campeao' ? 'Campeão' : 'Vice'})
-                        </p>
-                      </div>
-                      <span className="font-mono font-extrabold text-[#65A30D] dark:text-[#A3E635] shrink-0">
-                        +{d.pontos}
+            {(() => {
+              const eventosDet = (detailCapasRow?.eventosDetalhe || []).filter(
+                (d) => d.fonte !== 'planilha'
+              );
+              const planilhaDet = (detailCapasRow?.eventosDetalhe || []).filter(
+                (d) => d.fonte === 'planilha'
+              );
+              const subtotalEventos =
+                (detailCapasRow?.babas ?? 0) +
+                (detailCapasRow?.quadrangulares ?? 0) +
+                (detailCapasRow?.campeonatos ?? 0);
+              const subtotalPlanilha = detailCapasRow?.planilhaCapas ?? 0;
+              const temDuasFontes = subtotalEventos > 0 && subtotalPlanilha > 0;
+
+              return (
+                <div className="space-y-3">
+                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/60 flex flex-wrap items-center justify-between gap-2 text-xs font-mono font-bold">
+                    <span className="text-slate-700 dark:text-slate-200">
+                      Eventos: {subtotalEventos}
+                    </span>
+                    <span className="text-sky-600 dark:text-sky-300">
+                      Planilha: {subtotalPlanilha}
+                    </span>
+                    <span className="text-[#65A30D] dark:text-[#A3E635]">
+                      Total: {subtotalEventos} + {subtotalPlanilha} = {detailCapasRow?.totalCapas ?? 0}
+                    </span>
+                  </div>
+
+                  {temDuasFontes && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/45 text-[11px] font-semibold text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                      <span>
+                        Atenção: este atleta tem pontos vindos tanto de Eventos quanto da Planilha Anual em {selectedYear}. Confira se não há contagem dupla.
                       </span>
                     </div>
-                  ))}
+                  )}
+
+                  <div className="space-y-2">
+                    <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Eventos ({subtotalEventos} pt{subtotalEventos === 1 ? '' : 's'})
+                    </p>
+                    {eventosDet.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Nenhum evento pontuado registrado para este atleta em {selectedYear}.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {eventosDet.map((d, dIdx) => (
+                          <div
+                            key={`${d.eventoId}-${d.papel}-${d.categoriaContada || 'std'}-${dIdx}`}
+                            className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#071716] border border-slate-200 dark:border-emerald-900/50 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-bold text-slate-900 dark:text-white truncate">
+                                  {d.titulo}
+                                </p>
+                                {detailPlayer.jogaLinhaEGol && d.categoriaContada && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase shrink-0 ${
+                                      d.categoriaContada === 'goleiro'
+                                        ? 'bg-amber-400/20 text-amber-700 dark:text-amber-300'
+                                        : 'bg-[#A3E635]/20 text-[#3F6212] dark:text-[#A3E635]'
+                                    }`}
+                                  >
+                                    como {d.categoriaContada === 'goleiro' ? 'Goleiro' : 'Linha'}
+                                  </span>
+                                )}
+                                {d.papelNaoInformado && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-[#112E2B] text-slate-600 dark:text-slate-300 text-[9px] font-bold shrink-0">
+                                    papel não informado
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {formatDataBR(d.data)} · {tipoLabel(d.tipo)} ({d.papel === 'campeao' ? 'Campeão' : 'Vice'})
+                              </p>
+                            </div>
+                            <span className="font-mono font-extrabold text-[#65A30D] dark:text-[#A3E635] shrink-0">
+                              +{d.pontos}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-emerald-900/50">
+                    <p className="text-xs font-extrabold uppercase tracking-wider text-sky-600 dark:text-sky-300">
+                      Planilha Anual ({subtotalPlanilha} pt{subtotalPlanilha === 1 ? '' : 's'})
+                    </p>
+                    {planilhaDet.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Nenhuma capa importada via Planilha Anual neste ano.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {planilhaDet.map((d, dIdx) => (
+                          <div
+                            key={`${d.eventoId}-${dIdx}`}
+                            className="px-3 py-2 rounded-xl bg-sky-500/8 border border-sky-500/35 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 dark:text-white truncate">
+                                {d.titulo}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Planilha {selectedYear} · {d.categoriaContada === 'goleiro' ? 'Goleiro' : 'Linha'}
+                              </p>
+                            </div>
+                            <span className="font-mono font-extrabold text-sky-600 dark:text-sky-300 shrink-0">
+                              +{d.pontos}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              )}
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE CONFIRMAÇÃO PARA ZERAR CAPAS DO ANO (DIREÇÃO) */}
+      {canManageCapas && zerarModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-[#0C2422] border border-red-500/60 rounded-2xl p-5 space-y-4 shadow-2xl text-xs">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-wider text-red-500">
+                  Ação protegida · Direção
+                </p>
+                <h3 className="font-display text-lg font-extrabold text-slate-900 dark:text-white">
+                  Zerar capas de {selectedYear}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setZerarModalOpen(false)}
+                className="min-h-[34px] min-w-[34px] rounded-xl bg-slate-100 dark:bg-[#071716] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/35 space-y-1 text-slate-800 dark:text-slate-200">
+              <p>
+                <strong>O que será zerado em {selectedYear}:</strong>
+              </p>
+              <p>• {auditoriaCapasAno.totalEventosAno} evento(s) de pontuação do ano</p>
+              <p>• {auditoriaCapasAno.totalLinhasPlanilhaComCapas} linha(s) da Planilha Anual com capas &gt; 0 (somente o campo capas vira 0)</p>
+              <p>• {auditoriaCapasAno.totalAtletasAfetados} atleta(s) afetado(s)</p>
+            </div>
+
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              Um backup JSON será baixado automaticamente e salvo para permitir restaurar depois. <strong>Gols, jogos, gols sofridos, artilharia e outros anos NÃO serão alterados.</strong>
+            </p>
+
+            <div className="space-y-1.5">
+              <label className="block font-bold text-slate-700 dark:text-slate-200">
+                Digite <span className="font-mono text-red-500">ZERAR</span> para confirmar:
+              </label>
+              <input
+                type="text"
+                value={zerarConfirmText}
+                onChange={(e) => setZerarConfirmText(e.target.value)}
+                placeholder="ZERAR"
+                className="w-full min-h-[38px] px-3 rounded-xl border border-slate-300 dark:border-emerald-900/70 bg-slate-50 dark:bg-[#071716] font-mono font-bold"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setZerarModalOpen(false)}
+                className="min-h-[38px] px-4 rounded-xl bg-slate-100 dark:bg-[#071716] font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={zerarConfirmText.trim().toUpperCase() !== 'ZERAR'}
+                onClick={handleConfirmZerarAno}
+                className="min-h-[38px] px-4 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white font-extrabold cursor-pointer"
+              >
+                Confirmar e baixar backup
+              </button>
             </div>
           </div>
         </div>

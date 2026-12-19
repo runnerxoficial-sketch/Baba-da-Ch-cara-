@@ -2799,7 +2799,11 @@ export function SumulaModal({
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <span className="font-mono text-xs font-bold text-[#A3E635] tabular-nums min-w-[44px] shrink-0">
-                          {ev.segundo !== undefined ? formatDurationMMSS(ev.segundo) : `${ev.minuto}'`}
+                          {ev.minutoNaoInformado
+                            ? '—'
+                            : ev.segundo !== undefined
+                            ? formatDurationMMSS(ev.segundo)
+                            : `${ev.minuto}'`}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${meta.badgeClass}`}
@@ -2846,7 +2850,7 @@ export function SumulaModal({
                                       descricao: `Cartão vermelho na súmula do jogo ${
                                         mandanteDisplayName
                                       } x ${visitanteDisplayName} (${
-                                        ev.minuto ? `${ev.minuto}'` : 'Partida'
+                                        ev.minuto && !ev.minutoNaoInformado ? `${ev.minuto}'` : 'Partida'
                                       })${ev.observacao ? ` · ${ev.observacao}` : ''}`,
                                     });
                                   }

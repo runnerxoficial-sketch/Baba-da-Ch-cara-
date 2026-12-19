@@ -1819,7 +1819,7 @@ export async function gerarImagemSumulaPNG(params: {
         ev.tipo === 'gol_contra' ? ' (GC)' : ev.tipo === 'penalti_marcado' ? ' (P)' : '';
       ctx.fillStyle = '#FFFFFF';
       ctx.fillText(
-        `⚽ ${ev.minuto}' — ${player?.apelido || player?.nome || 'Atleta'}${tag} (${time})${assist ? ` · Assist: ${assist}` : ''}`,
+        `⚽ ${ev.minutoNaoInformado ? '' : `${ev.minuto}' — `}${player?.apelido || player?.nome || 'Atleta'}${tag} (${time})${assist ? ` · Assist: ${assist}` : ''}`,
         72,
         y
       );
@@ -1844,7 +1844,7 @@ export async function gerarImagemSumulaPNG(params: {
       const badge = ev.tipo === 'vermelho' ? '🟥' : '🟨';
       ctx.fillStyle = '#E2E8F0';
       ctx.fillText(
-        `${badge} ${ev.minuto}' — ${player?.apelido || player?.nome || 'Atleta'}`,
+        `${badge} ${ev.minutoNaoInformado ? '' : `${ev.minuto}' — `}${player?.apelido || player?.nome || 'Atleta'}`,
         72,
         y
       );

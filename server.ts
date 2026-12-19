@@ -13,7 +13,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 const DEFAULT_GEMINI_MODEL_FALLBACK = 'gemini-3.5-flash-lite';
 
 function resolveGeminiModels(preferFallback = false): string[] {
@@ -25,6 +25,104 @@ function resolveGeminiModels(preferFallback = false): string[] {
     return fallback === primary ? [fallback] : [fallback, primary];
   }
   return fallback === primary ? [primary] : [primary, fallback];
+}
+
+const CAPAS_EXTRACTION_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    ano: { type: Type.INTEGER },
+    edicaoTitulo: { type: Type.STRING },
+    competenciaLabel: { type: Type.STRING },
+    jogadoresLinha: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          nome: { type: Type.STRING },
+          capas: { type: Type.NUMBER },
+          gols: { type: Type.INTEGER },
+          jogos: { type: Type.INTEGER },
+          observacao: { type: Type.STRING },
+        },
+        required: ['nome', 'capas', 'gols', 'jogos'],
+      },
+    },
+    goleiros: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          nome: { type: Type.STRING },
+          capas: { type: Type.NUMBER },
+          gols: { type: Type.INTEGER },
+          jogos: { type: Type.INTEGER },
+          golsSofridos: { type: Type.INTEGER },
+          observacao: { type: Type.STRING },
+        },
+        required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
+      },
+    },
+    observacoes: { type: Type.STRING },
+  },
+  required: [
+    'ano',
+    'edicaoTitulo',
+    'competenciaLabel',
+    'jogadoresLinha',
+    'goleiros',
+    'observacoes',
+  ],
+};
+
+function parseJsonTolerant(rawText: string): Record<string, unknown> {
+  const trimmed = rawText.trim();
+  const withoutFences = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(withoutFences);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  } catch {
+    // tenta fatiar entre primeiro '{' e último '}'
+  }
+  const first = withoutFences.indexOf('{');
+  const last = withoutFences.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    const sliced = withoutFences.slice(first, last + 1);
+    const parsed = JSON.parse(sliced);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  }
+  throw new SyntaxError('Resposta JSON inválida da IA.');
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const obj = typeof err === 'object' && err !== null ? (err as { status?: number; code?: string | number; message?: string }) : {};
+  const status = Number(obj.status || obj.code || 0);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const lower = String(obj.message || err || '').toLowerCase();
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('permission_denied') ||
+    lower.includes('invalid argument')
+  ) {
+    return false;
+  }
+  return (
+    lower.includes('timeout') ||
+    lower.includes('deadline_exceeded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('unavailable') ||
+    lower.includes('econnreset') ||
+    lower.includes('fetch failed')
+  );
 }
 
 function mapThinkingLevelForModel(
@@ -307,8 +405,20 @@ async function extractWithGemini(params: {
   };
 }
 
-async function startServer() {
+export function createApiApp(): express.Express {
   const app = express();
+
+  // Endpoint de diagnóstico de saúde do servidor e das rotas de leitura de imagem (sem expor chaves)
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      status: 'ok',
+      imageExtractionConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      routes: {
+        capasExtractImage: true,
+      },
+    });
+  });
 
   // Rota de leitura de imagens para Capas/Artilharia aceita corpo de até 25 MB e até 4 imagens
   app.post(
@@ -380,6 +490,7 @@ async function startServer() {
         if (totalApproxBytes > 25 * 1024 * 1024) {
           res.status(413).json({
             ok: false,
+            code: 'IMAGEM_GRANDE_DEMAIS',
             message: 'As imagens enviadas ultrapassaram o limite de 25 MB do servidor. Reduza ou envie menos fotos.',
           });
           return;
@@ -389,6 +500,7 @@ async function startServer() {
         if (!ai) {
           res.status(401).json({
             ok: false,
+            code: 'CHAVE_IA_AUSENTE',
             message:
               'Chave de IA (GEMINI_API_KEY) ausente no servidor. Use o botão "Colar texto da tabela" ou edite as linhas manualmente.',
           });
@@ -415,83 +527,63 @@ REGRAS OBRIGATÓRIAS:
 5. Se detectar o ano da temporada (ex.: 2025, 2026) ou título da edição/capa na imagem, preencha "ano" e "edicaoTitulo". Caso não apareça ano, use ${anoSugerido}.`;
 
         const useFallbackModel = Boolean(req.body?.useFallbackModel);
-
-        const interactionPromise = createInteractionWithFallback(
-          ai,
-          {
-            system_instruction: systemInstruction,
-            input: [
-              ...parsedImages.map((img) => ({
-                type: 'image' as const,
-                mime_type: img.mimeType,
-                data: img.data,
-              })),
-              {
-                type: 'text',
-                text: `${focoTexto}\nConsolide os dados de todas as ${parsedImages.length} imagem(ns) enviada(s) em JSON para revisão manual antes de salvar.`,
-              },
-            ],
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  ano: { type: 'integer' },
-                  edicaoTitulo: { type: 'string' },
-                  competenciaLabel: { type: 'string' },
-                  jogadoresLinha: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        nome: { type: 'string' },
-                        capas: { type: 'number' },
-                        gols: { type: 'integer' },
-                        jogos: { type: 'integer' },
-                        observacao: { type: 'string' },
-                      },
-                      required: ['nome', 'capas', 'gols', 'jogos'],
-                    },
-                  },
-                  goleiros: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        nome: { type: 'string' },
-                        capas: { type: 'number' },
-                        gols: { type: 'integer' },
-                        jogos: { type: 'integer' },
-                        golsSofridos: { type: 'integer' },
-                        observacao: { type: 'string' },
-                      },
-                      required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
-                    },
-                  },
-                  observacoes: { type: 'string' },
-                },
-                required: [
-                  'ano',
-                  'edicaoTitulo',
-                  'competenciaLabel',
-                  'jogadoresLinha',
-                  'goleiros',
-                  'observacoes',
-                ],
-              },
+        const modelsToTry = resolveGeminiModels(useFallbackModel);
+        const contentsParts: Array<
+          | { inlineData: { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; data: string } }
+          | { text: string }
+        > = [
+          ...parsedImages.map((img) => ({
+            inlineData: {
+              mimeType: img.mimeType,
+              data: img.data,
             },
-          },
+          })),
           {
-            preferFallback: useFallbackModel,
-            thinkingLevel: 'minimal',
+            text: `${focoTexto}\nConsolide os dados de todas as ${parsedImages.length} imagem(ns) enviada(s) em JSON para revisão manual antes de salvar.`,
+          },
+        ];
+
+        const callGenerateWithRetry = async () => {
+          let lastError: unknown;
+          for (let modelIdx = 0; modelIdx < modelsToTry.length; modelIdx++) {
+            const model = modelsToTry[modelIdx];
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                const response = await ai.models.generateContent({
+                  model,
+                  contents: [{ role: 'user', parts: contentsParts }],
+                  config: {
+                    systemInstruction,
+                    responseMimeType: 'application/json',
+                    responseSchema: CAPAS_EXTRACTION_SCHEMA,
+                  },
+                });
+                return { response, modelUsed: model };
+              } catch (err) {
+                lastError = err;
+                const transient = isTransientGeminiError(err);
+                if (!transient) {
+                  // Se for erro de modelo não encontrado/configuração, tenta próximo modelo apenas se houver
+                  const errMsg = String((err as { message?: string })?.message || '').toLowerCase();
+                  if (errMsg.includes('not found') || errMsg.includes('model')) {
+                    break;
+                  }
+                  throw err;
+                }
+                if (attempt === 0) {
+                  await new Promise((r) => setTimeout(r, 350));
+                }
+              }
+            }
           }
-        );
+          throw lastError instanceof Error
+            ? lastError
+            : new Error('Falha ao chamar o modelo Gemini.');
+        };
 
         let timeoutHandle: NodeJS.Timeout | null = null;
-        const { interaction, modelUsed } = await Promise.race([
-          interactionPromise,
+        const { response, modelUsed } = await Promise.race([
+          callGenerateWithRetry(),
           new Promise<never>((_, reject) => {
             timeoutHandle = setTimeout(() => {
               const timeoutErr = new Error('DEADLINE_EXCEEDED: Tempo esgotado ao aguardar a IA (504).');
@@ -503,32 +595,19 @@ REGRAS OBRIGATÓRIAS:
           if (timeoutHandle) clearTimeout(timeoutHandle);
         });
 
-        let rawText =
-          typeof interaction.output_text === 'string' ? interaction.output_text.trim() : '';
-        if (!rawText && Array.isArray(interaction.steps)) {
-          for (const step of interaction.steps) {
-            if (step && step.type === 'model_output' && Array.isArray(step.content)) {
-              for (const part of step.content) {
-                if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
-                  rawText = part.text.trim();
-                  break;
-                }
-              }
-            }
-            if (rawText) break;
-          }
-        }
+        const rawText = typeof response.text === 'string' ? response.text.trim() : '';
 
         if (!rawText) {
           res.status(422).json({
             ok: false,
+            code: 'NADA_RECONHECIDO',
             message:
               'Nada reconhecido na imagem enviada. Tente recortar só a tabela ou use "Colar texto da tabela".',
           });
           return;
         }
 
-        const parsed = JSON.parse(rawText) as Record<string, unknown>;
+        const parsed = parseJsonTolerant(rawText);
         const sanitizeLinha = (Array.isArray(parsed.jogadoresLinha) ? parsed.jogadoresLinha : [])
           .map((row) => {
             const r = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
@@ -563,6 +642,7 @@ REGRAS OBRIGATÓRIAS:
         if (sanitizeLinha.length === 0 && sanitizeGoleiros.length === 0) {
           res.status(422).json({
             ok: false,
+            code: 'NADA_RECONHECIDO',
             message:
               'Nada reconhecido nas imagens (nenhum atleta ou número encontrado). Use "Colar texto da tabela" ou edite manualmente.',
           });
@@ -607,6 +687,7 @@ REGRAS OBRIGATÓRIAS:
         ) {
           res.status(401).json({
             ok: false,
+            code: 'CHAVE_IA_AUSENTE',
             message:
               'Chave de IA ausente ou inválida no servidor. Verifique a configuração da GEMINI_API_KEY ou use "Colar texto da tabela".',
           });
@@ -616,6 +697,7 @@ REGRAS OBRIGATÓRIAS:
         if (rawStatus === 429 || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit') || lower.includes('429')) {
           res.status(429).json({
             ok: false,
+            code: 'COTA_IA_EXCEDIDA',
             message:
               'Cota da IA excedida no momento (429). Aguarde um pouco ou use o botão "Colar texto da tabela".',
           });
@@ -625,6 +707,7 @@ REGRAS OBRIGATÓRIAS:
         if (rawStatus === 504 || lower.includes('deadline_exceeded') || lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborterror')) {
           res.status(504).json({
             ok: false,
+            code: 'TEMPO_ESGOTADO',
             message:
               'Tempo esgotado no servidor ao ler a imagem (504). Envie menos fotos por vez, recorte a tabela ou use "Colar texto da tabela".',
           });
@@ -634,13 +717,39 @@ REGRAS OBRIGATÓRIAS:
         if (rawStatus === 413 || lower.includes('entity.too.large') || lower.includes('too large')) {
           res.status(413).json({
             ok: false,
+            code: 'IMAGEM_GRANDE_DEMAIS',
             message: 'Imagem grande demais para o servidor (limite de 25 MB). Reduza ou envie menos fotos.',
+          });
+          return;
+        }
+
+        if (
+          lower.includes('not_found') ||
+          (lower.includes('model') && lower.includes('not found')) ||
+          lower.includes('invalid argument')
+        ) {
+          res.status(502).json({
+            ok: false,
+            code: 'CONFIG_IA_INVALIDA',
+            message:
+              'Configuração do modelo de IA inválida no servidor. Use "Colar texto da tabela" ou verifique GEMINI_MODEL.',
+          });
+          return;
+        }
+
+        if (err instanceof SyntaxError || lower.includes('resposta json inválida')) {
+          res.status(422).json({
+            ok: false,
+            code: 'NADA_RECONHECIDO',
+            message:
+              'A resposta da leitura automática não pôde ser interpretada. Recorte só a tabela ou use "Colar texto da tabela".',
           });
           return;
         }
 
         res.status(500).json({
           ok: false,
+          code: 'ERRO_SERVIDOR',
           message: `Erro interno ao ler a imagem: ${msg}. Use "Colar texto da tabela" ou preencha manualmente.`,
         });
       }
@@ -1284,11 +1393,12 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
   app.use('/api', (_req, res) => {
     res.status(404).json({
       ok: false,
+      code: 'ROTA_API_NAO_ENCONTRADA',
       message: 'Rota de API não encontrada neste servidor.',
     });
   });
 
-  // Tratador global de erros do Express: garante resposta JSON { ok: false, message } para body > limite, JSON inválido ou exceções
+  // Tratador global de erros do Express: garante resposta JSON { ok: false, code, message } para body > limite, JSON inválido ou exceções
   app.use(
     (
       err: { type?: string; status?: number; statusCode?: number; message?: string } | null,
@@ -1303,6 +1413,7 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
       if (err && (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413)) {
         res.status(413).json({
           ok: false,
+          code: 'IMAGEM_GRANDE_DEMAIS',
           message: req.path.startsWith('/api/capas')
             ? 'Foto ou lote grande demais para o servidor (limite de 25 MB). Reduza o tamanho ou envie menos imagens.'
             : 'Os arquivos anexados ultrapassaram o limite de envio. Remova algum arquivo ou envie prints menores.',
@@ -1312,6 +1423,7 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
       if (err && (err.type === 'entity.parse.failed' || (err.status === 400 && err instanceof SyntaxError))) {
         res.status(400).json({
           ok: false,
+          code: 'ERRO_SERVIDOR',
           message: 'Dados enviados em formato inválido (JSON corrompido). Tente novamente.',
         });
         return;
@@ -1325,6 +1437,7 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
             : 500;
         res.status(statusCode).json({
           ok: false,
+          code: 'ERRO_SERVIDOR',
           message: err.message || 'Erro interno ao processar a requisição no servidor.',
         });
         return;
@@ -1333,6 +1446,11 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
     }
   );
 
+  return app;
+}
+
+export async function startServer() {
+  const app = createApiApp();
   const httpServer = http.createServer(app);
 
   if (!IS_PROD) {
@@ -1430,7 +1548,12 @@ export class ErrorOverlay {}
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const isDirectMain =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectMain) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

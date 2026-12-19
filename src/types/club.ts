@@ -57,6 +57,7 @@ export interface JogoEvento {
   id: string;
   jogoId: string;
   minuto: number;
+  minutoNaoInformado?: boolean;
   segundo?: number;
   periodo: PeriodoEvento;
   tipo: TipoEventoJogo;
@@ -863,6 +864,30 @@ export interface InscricaoCampeonatoRegistro {
   atualizadoEm: string;
 }
 
+export interface CapasZeroBackup {
+  id: string;
+  ano: number;
+  criadoEm: string;
+  autorNome: string;
+  eventosBackup: EventoPontuacao[];
+  planilhaBackup: PlanilhaAnualAtletaRegistro[];
+  qtdEventos: number;
+  qtdPlanilhaComCapas: number;
+  qtdAtletasAfetados: number;
+  restauradoEm?: string;
+}
+
+export interface CapasZeroLogEntry {
+  id: string;
+  ano: number;
+  acao: 'zerar' | 'restaurar';
+  autorNome: string;
+  dataHora: string;
+  qtdEventos: number;
+  qtdPlanilha: number;
+  qtdAtletas: number;
+}
+
 export interface ClubStoreState {
   configuracoes: ConfiguracoesAssociacao;
   campeonatoAtual: Campeonato;
@@ -904,6 +929,10 @@ export interface ClubStoreState {
   eventosPontuacao?: EventoPontuacao[];
   capasConfig?: CapasConfig;
   capasPlanilhaRegistros?: PlanilhaAnualAtletaRegistro[];
+  capasZeroBackups?: CapasZeroBackup[];
+  capasZeroLog?: CapasZeroLogEntry[];
+  capasZeroVersions?: Record<string, number>;
+  capasZeroDeletedEventoIds?: string[];
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
   disciplinaRegulamentoAnual?: string;
   disciplinaRegulamentoCampeonato?: string;
@@ -917,6 +946,8 @@ export interface ClubStoreState {
   rodada1SeedVersion?: number;
   rodada2SyncVersion?: number;
   rodada3FinalSyncVersion?: number;
+  sumulaEventos1a14SyncVersion?: number;
+  sumulaEventosRemovidosIds?: string[];
   jacareLesaoMigrated?: boolean;
 }
 

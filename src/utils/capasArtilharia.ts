@@ -3,6 +3,9 @@ import {
   CampeaoHistorico,
   Campeonato,
   CapasConfig,
+  CapasZeroBackup,
+  CapasZeroLogEntry,
+  ClubStoreState,
   EventoPontuacao,
   EventoPontuacaoTime,
   GolRegistro,
@@ -30,6 +33,8 @@ export interface CapaEventoDetalhe {
   pontos: number;
   categoriaContada?: 'linha' | 'goleiro';
   papelNaoInformado?: boolean;
+  fonte?: 'evento' | 'planilha';
+  observacao?: string;
 }
 
 export interface RankingCapasItem {
@@ -389,6 +394,8 @@ export function calcularRankingCapasDoAno(params: {
             papel: 'campeao',
             pontos: pts,
             categoriaContada: categoria,
+            fonte: 'evento',
+            ...(ev.observacoes ? { observacao: ev.observacoes } : {}),
             ...(papelNaoInformado ? { papelNaoInformado: true } : {}),
           });
         }
@@ -421,6 +428,8 @@ export function calcularRankingCapasDoAno(params: {
           papel: 'vice',
           pontos: pts,
           categoriaContada: categoria,
+          fonte: 'evento',
+          ...(ev.observacoes ? { observacao: ev.observacoes } : {}),
           ...(papelNaoInformado ? { papelNaoInformado: true } : {}),
         });
       }
@@ -466,6 +475,8 @@ export function calcularRankingCapasDoAno(params: {
         papel: 'campeao',
         pontos: capasVal,
         categoriaContada: reg.ehGoleiro ? 'goleiro' : 'linha',
+        fonte: 'planilha',
+        ...(reg.observacao ? { observacao: reg.observacao } : {}),
       });
     }
   }
@@ -479,6 +490,262 @@ export function calcularRankingCapasDoAno(params: {
       'pt-BR'
     );
   });
+}
+
+export interface CapasAuditoriaDuplicata {
+  associadoId: string;
+  nomeAtleta: string;
+  motivo: string;
+  eventosTotal: number;
+  planilhaTotal: number;
+}
+
+export interface CapasAuditoriaResultado {
+  ano: number;
+  totalEventosAno: number;
+  totalLinhasPlanilhaComCapas: number;
+  totalAtletasAfetados: number;
+  atletasComDuasFontes: Array<{
+    associadoId: string;
+    nomeAtleta: string;
+    pontosEventos: number;
+    pontosPlanilha: number;
+    total: number;
+  }>;
+  possiveisDuplicatas: CapasAuditoriaDuplicata[];
+}
+
+export function auditarCapasDoAno(params: {
+  associados: Associado[];
+  eventosPontuacao: EventoPontuacao[];
+  capasConfig: CapasConfig;
+  planilhaRegistros?: PlanilhaAnualAtletaRegistro[];
+  ano: number;
+}): CapasAuditoriaResultado {
+  const { associados, eventosPontuacao, capasConfig, planilhaRegistros = [], ano } = params;
+  const eventosAno = eventosPontuacao.filter((ev) => Number((ev.data || '').slice(0, 4)) === ano);
+  const linhasPlanilhaComCapas = planilhaRegistros.filter(
+    (r) => Number(r.ano) === ano && Math.max(0, Number(r.capas) || 0) > 0
+  );
+
+  const ranking = calcularRankingCapasDoAno({
+    associados,
+    eventosPontuacao,
+    capasConfig,
+    ano,
+    planilhaRegistros,
+  });
+
+  const atletasComDuasFontes: CapasAuditoriaResultado['atletasComDuasFontes'] = [];
+  const possiveisDuplicatas: CapasAuditoriaDuplicata[] = [];
+  const atletasAfetados = new Set<string>();
+
+  for (const row of ranking) {
+    const ptsEventos = row.babas + row.quadrangulares + row.campeonatos;
+    const ptsPlanilha = row.planilhaCapas || 0;
+    if (ptsEventos > 0 || ptsPlanilha > 0) {
+      atletasAfetados.add(row.associado.id);
+    }
+    if (ptsEventos > 0 && ptsPlanilha > 0) {
+      const nomeAtleta = row.associado.apelido || row.associado.nome;
+      atletasComDuasFontes.push({
+        associadoId: row.associado.id,
+        nomeAtleta,
+        pontosEventos: ptsEventos,
+        pontosPlanilha: ptsPlanilha,
+        total: row.totalCapas,
+      });
+
+      const eventosList = row.eventosDetalhe.filter((d) => d.fonte !== 'planilha');
+      const planilhaList = row.eventosDetalhe.filter((d) => d.fonte === 'planilha');
+      const sameValue = eventosList.some((e) => planilhaList.some((p) => p.pontos === e.pontos));
+      const similarTitle = eventosList.some((e) => {
+        const te = normalizePersonToken(e.titulo);
+        return planilhaList.some((p) => {
+          const tp = normalizePersonToken(p.titulo);
+          return te.length >= 4 && tp.length >= 4 && (te.includes(tp) || tp.includes(te));
+        });
+      });
+      if (sameValue || similarTitle) {
+        possiveisDuplicatas.push({
+          associadoId: row.associado.id,
+          nomeAtleta,
+          motivo: sameValue && similarTitle
+            ? 'Mesma pontuação e título semelhante em Eventos e Planilha'
+            : sameValue
+            ? 'Mesma pontuação lançada em Eventos e Planilha'
+            : 'Título semelhante encontrado em Eventos e Planilha',
+          eventosTotal: ptsEventos,
+          planilhaTotal: ptsPlanilha,
+        });
+      }
+    }
+  }
+
+  return {
+    ano,
+    totalEventosAno: eventosAno.length,
+    totalLinhasPlanilhaComCapas: linhasPlanilhaComCapas.length,
+    totalAtletasAfetados: atletasAfetados.size,
+    atletasComDuasFontes,
+    possiveisDuplicatas,
+  };
+}
+
+export function zerarPontuacaoCapasDoAno(
+  state: ClubStoreState,
+  ano: number,
+  autorNome: string
+): { nextState: ClubStoreState; backup: CapasZeroBackup } {
+  const nowIso = new Date().toISOString();
+  const prevEventos = state.eventosPontuacao || [];
+  const prevPlanilha = state.capasPlanilhaRegistros || [];
+
+  const eventosDoAno = prevEventos.filter((ev) => Number((ev.data || '').slice(0, 4)) === ano);
+  const eventosOutrosAnos = prevEventos.filter((ev) => Number((ev.data || '').slice(0, 4)) !== ano);
+
+  const planilhaDoAnoComCapas = prevPlanilha.filter(
+    (r) => Number(r.ano) === ano && Math.max(0, Number(r.capas) || 0) > 0
+  );
+
+  // Mantém gols, jogos, golsSofridos e outros anos INTACTOS; zera SOMENTE capas do ano
+  const nextPlanilha = prevPlanilha.map((r) => {
+    if (Number(r.ano) !== ano) return r;
+    if ((Number(r.capas) || 0) === 0) return r;
+    return {
+      ...r,
+      capas: 0,
+      atualizadoEm: nowIso,
+    };
+  });
+
+  const audit = auditarCapasDoAno({
+    associados: state.associados,
+    eventosPontuacao: prevEventos,
+    capasConfig: state.capasConfig || {
+      baba: 1,
+      quadrangularCampeao: 2,
+      campeonatoCampeao: 5,
+      campeonatoVice: 3,
+    },
+    planilhaRegistros: prevPlanilha,
+    ano,
+  });
+
+  const backup: CapasZeroBackup = {
+    id: `capas-zero-${ano}-${Date.now()}`,
+    ano,
+    criadoEm: nowIso,
+    autorNome: autorNome || 'Direção',
+    eventosBackup: eventosDoAno,
+    planilhaBackup: planilhaDoAnoComCapas,
+    qtdEventos: eventosDoAno.length,
+    qtdPlanilhaComCapas: planilhaDoAnoComCapas.length,
+    qtdAtletasAfetados: audit.totalAtletasAfetados,
+  };
+
+  const logEntry: CapasZeroLogEntry = {
+    id: `log-zerar-${ano}-${Date.now()}`,
+    ano,
+    acao: 'zerar',
+    autorNome: autorNome || 'Direção',
+    dataHora: nowIso,
+    qtdEventos: backup.qtdEventos,
+    qtdPlanilha: backup.qtdPlanilhaComCapas,
+    qtdAtletas: backup.qtdAtletasAfetados,
+  };
+
+  const nextVersions = {
+    ...(state.capasZeroVersions || {}),
+    [String(ano)]: ((state.capasZeroVersions || {})[String(ano)] || 0) + 1,
+  };
+
+  const deletedSet = new Set(state.capasZeroDeletedEventoIds || []);
+  for (const ev of eventosDoAno) deletedSet.add(ev.id);
+
+  const nextState: ClubStoreState = {
+    ...state,
+    eventosPontuacao: eventosOutrosAnos,
+    capasPlanilhaRegistros: nextPlanilha,
+    capasZeroBackups: [backup, ...(state.capasZeroBackups || [])].slice(0, 12),
+    capasZeroLog: [logEntry, ...(state.capasZeroLog || [])].slice(0, 40),
+    capasZeroVersions: nextVersions,
+    capasZeroDeletedEventoIds: Array.from(deletedSet),
+  };
+
+  return { nextState, backup };
+}
+
+export function restaurarPontuacaoCapasDoAno(
+  state: ClubStoreState,
+  backupId: string,
+  autorNome: string
+): { nextState: ClubStoreState; backupRestaurado: CapasZeroBackup | null } {
+  const backups = state.capasZeroBackups || [];
+  const target = backups.find((b) => b.id === backupId);
+  if (!target) return { nextState: state, backupRestaurado: null };
+
+  const nowIso = new Date().toISOString();
+  const ano = target.ano;
+
+  // Reinsere eventos salvos sem duplicar IDs
+  const evMap = new Map<string, EventoPontuacao>();
+  for (const ev of state.eventosPontuacao || []) evMap.set(ev.id, ev);
+  for (const ev of target.eventosBackup) evMap.set(ev.id, ev);
+
+  // Restaura somente o campo capas nas linhas da planilha (mantém gols/jogos/golsSofridos atuais)
+  const backupPlanMap = new Map(target.planilhaBackup.map((r) => [r.id, r]));
+  const seenIds = new Set<string>();
+  const nextPlanilha = (state.capasPlanilhaRegistros || []).map((r) => {
+    seenIds.add(r.id);
+    const old = backupPlanMap.get(r.id);
+    if (!old) return r;
+    return {
+      ...r,
+      capas: old.capas,
+      atualizadoEm: nowIso,
+    };
+  });
+  for (const old of target.planilhaBackup) {
+    if (!seenIds.has(old.id)) {
+      nextPlanilha.push({ ...old, atualizadoEm: nowIso });
+    }
+  }
+
+  const restoredIds = new Set(target.eventosBackup.map((e) => e.id));
+  const nextDeleted = (state.capasZeroDeletedEventoIds || []).filter((id) => !restoredIds.has(id));
+
+  const nextVersions = {
+    ...(state.capasZeroVersions || {}),
+    [String(ano)]: ((state.capasZeroVersions || {})[String(ano)] || 0) + 1,
+  };
+
+  const nextBackups = backups.map((b) =>
+    b.id === backupId ? { ...b, restauradoEm: nowIso } : b
+  );
+
+  const logEntry: CapasZeroLogEntry = {
+    id: `log-restaurar-${ano}-${Date.now()}`,
+    ano,
+    acao: 'restaurar',
+    autorNome: autorNome || 'Direção',
+    dataHora: nowIso,
+    qtdEventos: target.qtdEventos,
+    qtdPlanilha: target.qtdPlanilhaComCapas,
+    qtdAtletas: target.qtdAtletasAfetados,
+  };
+
+  const nextState: ClubStoreState = {
+    ...state,
+    eventosPontuacao: Array.from(evMap.values()),
+    capasPlanilhaRegistros: nextPlanilha,
+    capasZeroBackups: nextBackups,
+    capasZeroLog: [logEntry, ...(state.capasZeroLog || [])].slice(0, 40),
+    capasZeroVersions: nextVersions,
+    capasZeroDeletedEventoIds: nextDeleted,
+  };
+
+  return { nextState, backupRestaurado: target };
 }
 
 export function calcularRankingCapasSeparado(params: {
@@ -1150,6 +1417,7 @@ export interface CapasExtractClassifiedError {
   category: CapasExtractErrorCategory;
   message: string;
   httpCode?: number;
+  code?: string;
   retryable: boolean;
 }
 
@@ -1177,6 +1445,7 @@ export function classifyCapasExtractError(params: {
   contentType?: string;
   rawBody?: string;
   serverMessage?: string;
+  serverCode?: string;
   isTimeout?: boolean;
   errorMessage?: string;
 }): CapasExtractClassifiedError {
@@ -1186,14 +1455,16 @@ export function classifyCapasExtractError(params: {
   const rawBodyTrim = (params.rawBody || '').trim();
   const rawLower = rawBodyTrim.toLowerCase();
   const serverMsg = (params.serverMessage || '').trim();
+  const serverCode = (params.serverCode || '').trim();
   const errMsg = (params.errorMessage || '').trim();
-  const combinedLower = `${serverMsg} ${errMsg} ${rawLower.slice(0, 400)}`.toLowerCase();
+  const combinedLower = `${serverCode} ${serverMsg} ${errMsg} ${rawLower.slice(0, 400)}`.toLowerCase();
 
   if (!online) {
     return {
       category: 'offline',
       message: 'Sem internet no aparelho. Conecte-se e tente novamente ou use "Colar texto da tabela".',
       httpCode: status,
+      code: serverCode || 'SEM_INTERNET',
       retryable: false,
     };
   }
@@ -1204,22 +1475,29 @@ export function classifyCapasExtractError(params: {
     rawLower.startsWith('<html') ||
     (rawLower.includes('<html') && rawLower.includes('<body'));
 
-  if (status === 404 || looksLikeHtml) {
+  if (status === 404 || looksLikeHtml || serverCode === 'ROTA_API_NAO_ENCONTRADA') {
     return {
       category: 'route_missing',
       message: 'O servidor deste site não tem a leitura de imagens. Publique a versão mais recente.',
       httpCode: status ?? 404,
+      code: serverCode || 'ROTA_API_NAO_ENCONTRADA',
       retryable: false,
     };
   }
 
-  if (status === 413 || combinedLower.includes('entity.too.large') || combinedLower.includes('grande demais')) {
+  if (
+    status === 413 ||
+    serverCode === 'IMAGEM_GRANDE_DEMAIS' ||
+    combinedLower.includes('entity.too.large') ||
+    combinedLower.includes('grande demais')
+  ) {
     return {
       category: 'payload_too_large',
       message:
         serverMsg ||
         'Foto grande demais para enviar ao servidor. Reduza, recorte a tabela ou envie menos imagens por vez.',
       httpCode: status ?? 413,
+      code: serverCode || 'IMAGEM_GRANDE_DEMAIS',
       retryable: false,
     };
   }
@@ -1227,6 +1505,8 @@ export function classifyCapasExtractError(params: {
   if (
     status === 401 ||
     status === 403 ||
+    serverCode === 'CHAVE_IA_AUSENTE' ||
+    serverCode === 'CONFIG_IA_INVALIDA' ||
     combinedLower.includes('gemini_api_key') ||
     combinedLower.includes('api_key') ||
     combinedLower.includes('chave de ia')
@@ -1237,12 +1517,14 @@ export function classifyCapasExtractError(params: {
         serverMsg ||
         'Chave de IA ausente ou inválida no servidor. Use "Colar texto da tabela" ou preencha manualmente.',
       httpCode: status ?? 401,
+      code: serverCode || 'CHAVE_IA_AUSENTE',
       retryable: false,
     };
   }
 
   if (
     status === 429 ||
+    serverCode === 'COTA_IA_EXCEDIDA' ||
     combinedLower.includes('cota') ||
     combinedLower.includes('quota') ||
     combinedLower.includes('resource_exhausted') ||
@@ -1254,6 +1536,7 @@ export function classifyCapasExtractError(params: {
         serverMsg ||
         'Cota da IA excedida no momento. Aguarde alguns instantes ou use "Colar texto da tabela".',
       httpCode: status ?? 429,
+      code: serverCode || 'COTA_IA_EXCEDIDA',
       retryable: false,
     };
   }
@@ -1262,6 +1545,7 @@ export function classifyCapasExtractError(params: {
     params.isTimeout ||
     status === 504 ||
     status === 408 ||
+    serverCode === 'TEMPO_ESGOTADO' ||
     combinedLower.includes('tempo esgotado') ||
     combinedLower.includes('timeout') ||
     combinedLower.includes('deadline_exceeded')
@@ -1272,17 +1556,23 @@ export function classifyCapasExtractError(params: {
         serverMsg ||
         'Tempo esgotado na leitura da imagem. Tente enviar menos imagens por vez ou use "Colar texto da tabela".',
       httpCode: status ?? 504,
+      code: serverCode || 'TEMPO_ESGOTADO',
       retryable: true,
     };
   }
 
-  if (status === 422 || combinedLower.includes('nada reconhecido')) {
+  if (
+    status === 422 ||
+    serverCode === 'NADA_RECONHECIDO' ||
+    combinedLower.includes('nada reconhecido')
+  ) {
     return {
       category: 'unrecognized',
       message:
         serverMsg ||
         'Nada reconhecido na imagem. Tente recortar só a tabela ou use "Colar texto da tabela".',
       httpCode: status ?? 422,
+      code: serverCode || 'NADA_RECONHECIDO',
       retryable: false,
     };
   }
@@ -1293,6 +1583,7 @@ export function classifyCapasExtractError(params: {
       message:
         errMsg ||
         'Não foi possível conectar ao servidor para ler a imagem. Verifique sua conexão ou use "Colar texto da tabela".',
+      code: serverCode || 'ERRO_REDE',
       retryable: true,
     };
   }
@@ -1303,6 +1594,7 @@ export function classifyCapasExtractError(params: {
       serverMsg ||
       'O servidor não conseguiu concluir a leitura automática da imagem. Use "Colar texto da tabela" ou edite as linhas manualmente.',
     httpCode: status,
+    code: serverCode || 'ERRO_SERVIDOR',
     retryable: status >= 500,
   };
 }
