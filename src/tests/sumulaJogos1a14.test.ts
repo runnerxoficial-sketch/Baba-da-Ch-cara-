@@ -12,10 +12,13 @@ import {
 } from '../data/initialData';
 import { mergePublicPayloads } from '../services/firestoreSync';
 import {
+  calcularClassificacaoComImportada,
   calcularClassificacaoCompleta,
   calcularEstatisticasJogadores,
   calcularPlacarPorEventos,
+  hasJogoFinalizadoComPlacarReal,
 } from '../utils/tournamentEngine';
+import { buildSimulacaoSnapshot } from '../utils/simuladorEngine';
 import { buildTextoSumulaWhatsApp } from '../utils/whatsappShare';
 import { ClubStoreState, JogoEvento } from '../types/club';
 
@@ -326,4 +329,88 @@ test('Reconciliação para item não casado sem inventar vínculo nem apagar eve
   assert.equal(res.stats.naoCasados[0].nomeAtleta, 'Nome Sem Cadastro 999');
   assert.equal(res.nextState.associados.length, base.associados.length);
   assert.equal(res.nextState.eventos.some((e) => e.id === 'ev-fantasma-j01'), false);
+});
+
+test('Classificação Oficial usa a mesma regra do Simulador: deduplica jogos e ignora classificacaoImportada quando há jogo finalizado', () => {
+  const base = cloneState();
+  const jogo1 = base.jogos.find((j) => j.id === 'jogo-01')!;
+  const duplicado = {
+    ...jogo1,
+    id: 'jogo-01-dup',
+    placarMandante: 9,
+    placarVisitante: 0,
+  };
+  const tabelaAntigaErrada = base.times.map((t) => ({
+    timeId: t.id,
+    pontos: 99,
+    jogos: 9,
+    vitorias: 9,
+    empates: 0,
+    derrotas: 0,
+    golsPro: 50,
+    golsContra: 0,
+  }));
+
+  const jogosComDup = [...base.jogos, duplicado];
+  assert.equal(hasJogoFinalizadoComPlacarReal(jogosComDup, base.eventos, base.sumulas), true);
+
+  const oficial = calcularClassificacaoComImportada(
+    base.times,
+    jogosComDup,
+    base.eventos,
+    base.sumulas,
+    tabelaAntigaErrada
+  );
+  const sim = buildSimulacaoSnapshot({
+    times: base.times,
+    jogos: jogosComDup,
+    eventos: base.eventos,
+    sumulas: base.sumulas,
+    classificacaoImportada: tabelaAntigaErrada,
+    simulados: {},
+    incluirEmAndamento: false,
+  });
+
+  assert.equal(sim.baseImportadaIgnoradaPorJogosReais, true);
+  assert.deepEqual(
+    oficial.linhas.map((l) => ({
+      id: l.time.id,
+      pts: l.pontos,
+      j: l.jogos,
+      v: l.vitorias,
+      e: l.empates,
+      d: l.derrotas,
+      gp: l.golsPro,
+      gc: l.golsContra,
+      sg: l.saldoGols,
+    })),
+    sim.linhasOficiais.map((l) => ({
+      id: l.time.id,
+      pts: l.pontos,
+      j: l.jogos,
+      v: l.vitorias,
+      e: l.empates,
+      d: l.derrotas,
+      gp: l.golsPro,
+      gc: l.golsContra,
+      sg: l.saldoGols,
+    }))
+  );
+
+  // Quando NÃO há nenhum jogo finalizado, classificacaoImportada continua sendo usada
+  const semFinalizados = base.jogos.map((j) => ({
+    ...j,
+    status: 'agendado' as const,
+    placarMandante: null,
+    placarVisitante: null,
+  }));
+  assert.equal(hasJogoFinalizadoComPlacarReal(semFinalizados, [], []), false);
+  const fallbackImp = calcularClassificacaoComImportada(
+    base.times,
+    semFinalizados,
+    [],
+    [],
+    tabelaAntigaErrada
+  );
+  assert.equal(fallbackImp.linhas[0].pontos, 99);
 });

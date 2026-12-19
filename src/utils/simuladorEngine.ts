@@ -14,6 +14,7 @@ import { getTodayIsoLocal } from './financeiroHelpers';
 import { isConfrontoJaRealizadoUltimoSabadoEdicao12 } from '../config/edicao12Regras';
 import {
   calcularPlacarPorEventos,
+  deduplicarJogosClassificatorios,
   obterPlacarEfetivoJogo,
   ordenarJogos,
   VAGAS_CLASSIFICACAO,
@@ -362,117 +363,7 @@ export function deduplicarJogosClassificatoriosSimulacao(
   eventos: JogoEvento[],
   sumulas: SumulaJogo[]
 ): { jogosUnicos: Jogo[]; duplicadosIgnoradosCount: number } {
-  const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
-  const jogosComEventos = new Set(eventos.map((e) => e.jogoId));
-
-  const classificatorios = jogos.filter(
-    (j) =>
-      j.fase !== 'final' &&
-      String(j.status || '').toLowerCase() !== 'cancelado' &&
-      Boolean(j.timeMandanteId) &&
-      Boolean(j.timeVisitanteId) &&
-      j.timeMandanteId !== j.timeVisitanteId
-  );
-
-  const scorePrioridade = (j: Jogo): number => {
-    const sumula = sumulaByJogo.get(j.id);
-    const temEventos = jogosComEventos.has(j.id);
-    const sumulaIniciada = isSumulaIniciadaOuEncerrada(sumula);
-    const temNumeroValido = (Number(j.numeroJogo) || 0) > 0;
-    const temPlacar =
-      hasNumericScoreValue(j.placarMandante) && hasNumericScoreValue(j.placarVisitante);
-
-    return (
-      (isStatusEncerradoOuCancelado(j.status) ? 100000 : 0) +
-      (temEventos || sumulaIniciada ? 10000 : 0) +
-      (j.status === 'em_andamento' ? 5000 : 0) +
-      (temPlacar ? 1000 : 0) +
-      (temNumeroValido ? 500 : 0) +
-      (/^jogo-\d{2}$/.test(j.id) ? 50 : 0)
-    );
-  };
-
-  const pickWinner = (group: Jogo[]): Jogo =>
-    [...group].sort((a, b) => {
-      const pDiff = scorePrioridade(b) - scorePrioridade(a);
-      if (pDiff !== 0) return pDiff;
-      const numA = Number(a.numeroJogo) > 0 ? Number(a.numeroJogo) : 9999;
-      const numB = Number(b.numeroJogo) > 0 ? Number(b.numeroJogo) : 9999;
-      if (numA !== numB) return numA - numB;
-      return a.id.localeCompare(b.id);
-    })[0];
-
-  // Passo 1: remove eventuais duplicados no mesmo dia + mesmo confronto mesmo se a fase divergir
-  const byDatePair = new Map<string, Jogo[]>();
-  const withoutDate: Jogo[] = [];
-  for (const j of classificatorios) {
-    const dateKey = j.dataIso && /^\d{4}-\d{2}-\d{2}/.test(j.dataIso) ? j.dataIso.slice(0, 10) : '';
-    if (!dateKey) {
-      withoutDate.push(j);
-      continue;
-    }
-    const pair = [String(j.timeMandanteId), String(j.timeVisitanteId)].sort();
-    const key = `${dateKey}::${pair[0]}::${pair[1]}`;
-    const list = byDatePair.get(key) || [];
-    list.push(j);
-    byDatePair.set(key, list);
-  }
-
-  let duplicadosIgnoradosCount = 0;
-  const stage1: Jogo[] = [...withoutDate];
-  for (const group of byDatePair.values()) {
-    if (group.length === 1) {
-      stage1.push(group[0]);
-    } else {
-      stage1.push(pickWinner(group));
-      duplicadosIgnoradosCount += group.length - 1;
-    }
-  }
-
-  // Passo 2: deduplicação canônica por fase + par de times
-  const byGroup = new Map<string, Jogo[]>();
-  for (const j of stage1) {
-    const key = buildParGrupoChaveSimulacao(j);
-    const list = byGroup.get(key) || [];
-    list.push(j);
-    byGroup.set(key, list);
-  }
-
-  const stage2: Jogo[] = [];
-  for (const group of byGroup.values()) {
-    if (group.length === 1) {
-      stage2.push(group[0]);
-    } else {
-      stage2.push(pickWinner(group));
-      duplicadosIgnoradosCount += group.length - 1;
-    }
-  }
-
-  // Passo 3: garantia máxima de 2 jogos por confronto (turno + returno)
-  const byPairAll = new Map<string, Jogo[]>();
-  for (const j of stage2) {
-    const pair = [String(j.timeMandanteId), String(j.timeVisitanteId)].sort();
-    const key = `${pair[0]}::${pair[1]}`;
-    const list = byPairAll.get(key) || [];
-    list.push(j);
-    byPairAll.set(key, list);
-  }
-
-  const kept: Jogo[] = [];
-  for (const group of byPairAll.values()) {
-    if (group.length <= 2) {
-      kept.push(...group);
-    } else {
-      const sorted = [...group].sort((a, b) => scorePrioridade(b) - scorePrioridade(a));
-      kept.push(sorted[0], sorted[1]);
-      duplicadosIgnoradosCount += sorted.length - 2;
-    }
-  }
-
-  return {
-    jogosUnicos: ordenarJogos(kept),
-    duplicadosIgnoradosCount,
-  };
+  return deduplicarJogosClassificatorios(jogos, eventos, sumulas);
 }
 
 export function isJogoPendenteSimulacao(

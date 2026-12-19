@@ -445,6 +445,190 @@ export interface ClassificacaoResultado {
 
 export const VAGAS_CLASSIFICACAO = 2;
 
+function hasNumericScoreValueClassif(v: unknown): boolean {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function isStatusEncerradoOuCanceladoClassif(status: string | undefined): boolean {
+  const norm = String(status || '')
+    .trim()
+    .toLowerCase();
+  return (
+    norm === 'finalizado' ||
+    norm === 'encerrado' ||
+    norm === 'realizado' ||
+    norm === 'concluido' ||
+    norm === 'cancelado'
+  );
+}
+
+function isSumulaIniciadaOuEncerradaClassif(sumula: SumulaJogo | undefined): boolean {
+  if (!sumula) return false;
+  return Boolean(
+    sumula.encerrada ||
+      sumula.periodoAtual !== 'nao_iniciado' ||
+      (Number(sumula.segundosAcumulados) || 0) > 0 ||
+      sumula.cronometroIniciadoEm !== null
+  );
+}
+
+function isJogoFinalizadoEfetivoClassif(
+  j: Jogo,
+  sumulaByJogo: Map<string, SumulaJogo>
+): boolean {
+  const normStatus = String(j.status || '').trim().toLowerCase();
+  if (isStatusEncerradoOuCanceladoClassif(j.status) && normStatus !== 'cancelado') return true;
+  const sum = sumulaByJogo.get(j.id);
+  if (sum?.encerrada) return true;
+  if (
+    normStatus !== 'em_andamento' &&
+    hasNumericScoreValueClassif(j.placarMandante) &&
+    hasNumericScoreValueClassif(j.placarVisitante)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function deduplicarJogosClassificatorios(
+  jogos: Jogo[],
+  eventos: JogoEvento[] = [],
+  sumulas: SumulaJogo[] = []
+): { jogosUnicos: Jogo[]; duplicadosIgnoradosCount: number } {
+  const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const jogosComEventos = new Set(eventos.map((e) => e.jogoId));
+
+  const classificatorios = jogos.filter(
+    (j) =>
+      j.fase !== 'final' &&
+      String(j.status || '').toLowerCase() !== 'cancelado' &&
+      Boolean(j.timeMandanteId) &&
+      Boolean(j.timeVisitanteId) &&
+      j.timeMandanteId !== j.timeVisitanteId
+  );
+
+  const scorePrioridade = (j: Jogo): number => {
+    const sumula = sumulaByJogo.get(j.id);
+    const temEventos = jogosComEventos.has(j.id);
+    const sumulaIniciada = isSumulaIniciadaOuEncerradaClassif(sumula);
+    const temNumeroValido = (Number(j.numeroJogo) || 0) > 0;
+    const temPlacar =
+      hasNumericScoreValueClassif(j.placarMandante) && hasNumericScoreValueClassif(j.placarVisitante);
+
+    return (
+      (isStatusEncerradoOuCanceladoClassif(j.status) ? 100000 : 0) +
+      (temEventos || sumulaIniciada ? 10000 : 0) +
+      (j.status === 'em_andamento' ? 5000 : 0) +
+      (temPlacar ? 1000 : 0) +
+      (temNumeroValido ? 500 : 0) +
+      (/^jogo-\d{2}$/.test(j.id) ? 50 : 0)
+    );
+  };
+
+  const pickWinner = (group: Jogo[]): Jogo =>
+    [...group].sort((a, b) => {
+      const pDiff = scorePrioridade(b) - scorePrioridade(a);
+      if (pDiff !== 0) return pDiff;
+      const numA = Number(a.numeroJogo) > 0 ? Number(a.numeroJogo) : 9999;
+      const numB = Number(b.numeroJogo) > 0 ? Number(b.numeroJogo) : 9999;
+      if (numA !== numB) return numA - numB;
+      return a.id.localeCompare(b.id);
+    })[0];
+
+  // Passo 1: remove eventuais duplicados no mesmo dia + mesmo confronto mesmo se a fase divergir
+  const byDatePair = new Map<string, Jogo[]>();
+  const withoutDate: Jogo[] = [];
+  for (const j of classificatorios) {
+    const dateKey =
+      j.dataIso && /^\d{4}-\d{2}-\d{2}/.test(j.dataIso) ? j.dataIso.slice(0, 10) : '';
+    if (!dateKey) {
+      withoutDate.push(j);
+      continue;
+    }
+    const pair = [String(j.timeMandanteId), String(j.timeVisitanteId)].sort();
+    const key = `${dateKey}::${pair[0]}::${pair[1]}`;
+    const list = byDatePair.get(key) || [];
+    list.push(j);
+    byDatePair.set(key, list);
+  }
+
+  let duplicadosIgnoradosCount = 0;
+  const stage1: Jogo[] = [...withoutDate];
+  for (const group of byDatePair.values()) {
+    if (group.length === 1) {
+      stage1.push(group[0]);
+    } else {
+      stage1.push(pickWinner(group));
+      duplicadosIgnoradosCount += group.length - 1;
+    }
+  }
+
+  // Passo 2: deduplicação canônica por fase + par de times
+  const byGroup = new Map<string, Jogo[]>();
+  for (const j of stage1) {
+    const fase = j.fase || 'turno';
+    const pair = [String(j.timeMandanteId || ''), String(j.timeVisitanteId || '')].sort();
+    const key = `${fase}::${pair[0]}::${pair[1]}`;
+    const list = byGroup.get(key) || [];
+    list.push(j);
+    byGroup.set(key, list);
+  }
+
+  const stage2: Jogo[] = [];
+  for (const group of byGroup.values()) {
+    if (group.length === 1) {
+      stage2.push(group[0]);
+    } else {
+      stage2.push(pickWinner(group));
+      duplicadosIgnoradosCount += group.length - 1;
+    }
+  }
+
+  // Passo 3: garantia máxima de 2 jogos por confronto (turno + returno)
+  const byPairAll = new Map<string, Jogo[]>();
+  for (const j of stage2) {
+    const pair = [String(j.timeMandanteId), String(j.timeVisitanteId)].sort();
+    const key = `${pair[0]}::${pair[1]}`;
+    const list = byPairAll.get(key) || [];
+    list.push(j);
+    byPairAll.set(key, list);
+  }
+
+  const kept: Jogo[] = [];
+  for (const group of byPairAll.values()) {
+    if (group.length <= 2) {
+      kept.push(...group);
+    } else {
+      const sorted = [...group].sort((a, b) => scorePrioridade(b) - scorePrioridade(a));
+      kept.push(sorted[0], sorted[1]);
+      duplicadosIgnoradosCount += sorted.length - 2;
+    }
+  }
+
+  return {
+    jogosUnicos: ordenarJogos(kept),
+    duplicadosIgnoradosCount,
+  };
+}
+
+export function hasJogoFinalizadoComPlacarReal(
+  jogos: Jogo[],
+  eventos: JogoEvento[] = [],
+  sumulas: SumulaJogo[] = []
+): boolean {
+  const { jogosUnicos } = deduplicarJogosClassificatorios(jogos, eventos, sumulas);
+  const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
+  return jogosUnicos.some((j) => {
+    if (!isJogoFinalizadoEfetivoClassif(j, sumulaByJogo)) return false;
+    const p = obterPlacarEfetivoJogo(j, eventos, sumulas);
+    return Boolean(
+      p ||
+        (hasNumericScoreValueClassif(j.placarMandante) &&
+          hasNumericScoreValueClassif(j.placarVisitante))
+    );
+  });
+}
+
 export function calcularClassificacaoCompleta(
   times: TimeCampeonato[],
   jogos: Jogo[],
@@ -486,9 +670,11 @@ export function calcularClassificacaoCompleta(
     });
   });
 
-  // Somente jogos encerrados (excluindo Final) contam na classificação oficial
-  const jogosClassificatorios = jogos
-    .filter((j) => j.fase !== 'final' && j.status === 'finalizado')
+  // Remove jogos duplicados (mesma regra do Simulador) e considera somente classificatórios encerrados
+  const { jogosUnicos } = deduplicarJogosClassificatorios(jogos, eventos, sumulas);
+  const sumulaByJogo = new Map(sumulas.map((s) => [s.jogoId, s]));
+  const jogosClassificatorios = jogosUnicos
+    .filter((j) => isJogoFinalizadoEfetivoClassif(j, sumulaByJogo))
     .sort((a, b) => {
       const da = a.dataIso || '';
       const db = b.dataIso || '';
@@ -1055,10 +1241,19 @@ export function calcularClassificacaoComImportada(
   sumulas: SumulaJogo[] = [],
   classificacaoImportada?: ClassificacaoImportadaItem[] | null
 ): ClassificacaoResultado {
-  if (!classificacaoImportada || classificacaoImportada.length === 0) {
-    return calcularClassificacaoCompleta(times, jogos, eventos, sumulas);
+  // Mesma regra do Simulador: remove jogos duplicados e, se existir qualquer jogo finalizado
+  // com placar real, IGNORA classificacaoImportada e calcula 100% pelos jogos/súmulas/eventos.
+  const { jogosUnicos } = deduplicarJogosClassificatorios(jogos, eventos, sumulas);
+  const temJogoRealComPlacar = hasJogoFinalizadoComPlacarReal(jogosUnicos, eventos, sumulas);
+
+  if (
+    temJogoRealComPlacar ||
+    !classificacaoImportada ||
+    classificacaoImportada.length === 0
+  ) {
+    return calcularClassificacaoCompleta(times, jogosUnicos, eventos, sumulas);
   }
-  const autoRes = calcularClassificacaoCompleta(times, jogos, eventos, sumulas);
+  const autoRes = calcularClassificacaoCompleta(times, jogosUnicos, eventos, sumulas);
   const autoMap = new Map(autoRes.linhas.map((l) => [l.time.id, l]));
   const importMap = new Map(classificacaoImportada.map((c) => [c.timeId, c]));
   const linhas: ClassificacaoLinha[] = times

@@ -3102,7 +3102,12 @@ export default function App() {
         return j;
       });
 
-      return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
+      return {
+        ...prev,
+        ...(sumulaAtualizada.encerrada ? { classificacaoImportada: null } : {}),
+        sumulas: nextSumulas,
+        jogos: nextJogos,
+      };
     });
   };
 
@@ -3121,7 +3126,12 @@ export default function App() {
             : j
         );
 
-        return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
+        return {
+          ...prev,
+          ...(sumulaParaSalvar.encerrada ? { classificacaoImportada: null } : {}),
+          sumulas: nextSumulas,
+          jogos: nextJogos,
+        };
       },
       true
     );
@@ -3132,6 +3142,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore((prev) => ({
       ...prev,
+      classificacaoImportada: null,
       jogos: prev.jogos.map((j) =>
         j.id === jogoId
           ? {
@@ -3218,6 +3229,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore((prev) => ({
       ...prev,
+      classificacaoImportada: null,
       jogos: prev.jogos.map((j) =>
         j.id === jogoId ? { ...j, status: jogoStatusSnapshot } : j
       ),
@@ -3253,8 +3265,13 @@ export default function App() {
       criadoEm: nowIso,
     };
     // Cartões vermelhos de Campeonato seguem exclusivamente as regras do ambiente Campeonatos
+    const ehLanceDePlacar =
+      evento.tipo === 'gol' ||
+      evento.tipo === 'gol_contra' ||
+      evento.tipo === 'penalti_marcado';
     void commitSumulaStore((prev) => ({
       ...prev,
+      ...(ehLanceDePlacar ? { classificacaoImportada: null } : {}),
       eventos: [...prev.eventos, evento],
     }));
   };
@@ -3263,6 +3280,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore((prev) => ({
       ...prev,
+      classificacaoImportada: null,
       eventos: prev.eventos.filter((e) => e.id !== eventoId),
       disciplinaProcessos: (prev.disciplinaProcessos || []).filter(
         (p) => !(p.eventoId === eventoId && p.status === 'aguardando_comissao')
@@ -3279,6 +3297,7 @@ export default function App() {
       const removed = prev.eventos[realIdx];
       return {
         ...prev,
+        classificacaoImportada: null,
         eventos: prev.eventos.filter((_, i) => i !== realIdx),
         disciplinaProcessos: removed
           ? (prev.disciplinaProcessos || []).filter(

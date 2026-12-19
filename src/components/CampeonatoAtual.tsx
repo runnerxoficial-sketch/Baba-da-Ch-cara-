@@ -70,6 +70,7 @@ import { formatDataBR } from '../utils/financeiroHelpers';
 import { calcularAproveitamentoPct, formatarAproveitamento } from '../utils/simuladorEngine';
 import {
   calcularAlertaFinalDia15Min,
+  calcularClassificacaoComImportada,
   calcularDisciplina,
   calcularEstatisticasJogadores,
   calcularResultadoSelecaoLivre,
@@ -79,6 +80,7 @@ import {
   getDiaChaveJogo,
   getDiasDeVotacao,
   getRosterPlayersForTeam,
+  hasJogoFinalizadoComPlacarReal,
   limparJogosDuplicadosState,
   isValidIsoDateYmd,
   obterPlacarEfetivoJogo,
@@ -333,7 +335,7 @@ export function CampeonatoAtual({
   mostrarVotosIndividuaisPorRodada,
   melhoresPorJogador,
   disciplinaConfig,
-  classificacao,
+  classificacao: _classificacaoProp,
   classificacaoImportada = null,
   lastServerUpdatedIso = null,
   campeoesHistoricos = [],
@@ -343,7 +345,7 @@ export function CampeonatoAtual({
   planilhaRegistros = [],
   ausenciasDia = {},
   onToggleAusenciaDia,
-  explicacoesDesempate,
+  explicacoesDesempate: _explicacoesDesempateProp,
   onUpdateCampeonato,
   onUpdateTime,
   onUpdateJogo,
@@ -402,6 +404,21 @@ export function CampeonatoAtual({
   onCreateAssociadoWithInvite,
   onOpenRecopaAmbiente,
 }: CampeonatoAtualProps) {
+  const temJogosFinalizadosComPlacar = useMemo(
+    () => hasJogoFinalizadoComPlacarReal(jogos, eventos, sumulas),
+    [jogos, eventos, sumulas]
+  );
+  const { linhas: classificacao, explicacoesDesempate } = useMemo(
+    () =>
+      calcularClassificacaoComImportada(
+        times,
+        jogos,
+        eventos,
+        sumulas,
+        classificacaoImportada
+      ),
+    [times, jogos, eventos, sumulas, classificacaoImportada]
+  );
   const diasDeVotacao = useMemo(() => getDiasDeVotacao(jogos), [jogos]);
 
   const dynamicRounds = useMemo(
@@ -1688,9 +1705,11 @@ export function CampeonatoAtual({
                 <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-emerald-900/50 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                      {classificacaoImportada && classificacaoImportada.length > 0
-                        ? 'Classificação Oficial (Edição Diretoria)'
-                        : 'Classificação Oficial (100% via Súmulas)'}
+                      {temJogosFinalizadosComPlacar ||
+                      !classificacaoImportada ||
+                      classificacaoImportada.length === 0
+                        ? 'Classificação Oficial (100% via Súmulas)'
+                        : 'Classificação Oficial (Edição Diretoria)'}
                     </h2>
                     <span className="text-[11px] font-semibold text-[#65A30D] dark:text-[#A3E635]">
                       Top {VAGAS_CLASSIFICACAO} avançam à Grande Final
