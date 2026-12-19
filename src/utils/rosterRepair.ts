@@ -2241,9 +2241,29 @@ export function atualizarConfrontoFinalSeGruposEncerrados(
     return state;
   }
 
-  const groupGames = jogos.filter((j) => j.fase !== 'final');
+  // Somente os 20 jogos classificatórios oficiais (numeroJogo 1–20, ou id
+  // jogo-01..jogo-20 em dados antigos sem numeroJogo) decidem a final.
+  // Jogo extra/manual ou duplicado antigo agendado não pode travar o
+  // preenchimento 1º x 2º, nem entrar na classificação que define a final.
+  const porNumero = new Map<number, Jogo>();
+  for (const j of jogos) {
+    if (j.fase === 'final' || j.manualExtra) continue;
+    const numero =
+      Number(j.numeroJogo) ||
+      Number(/^jogo-(\d{1,2})$/.exec(j.id)?.[1] || 0);
+    if (numero < 1 || numero > 20) continue;
+    const atual = porNumero.get(numero);
+    if (
+      !atual ||
+      (j.status === 'finalizado' && atual.status !== 'finalizado')
+    ) {
+      porNumero.set(numero, j);
+    }
+  }
+  const groupGames = [...porNumero.values()];
   const allGroupFinished =
-    groupGames.length >= 20 && groupGames.every((j) => j.status === 'finalizado');
+    groupGames.length === 20 &&
+    groupGames.every((j) => j.status === 'finalizado');
 
   if (!allGroupFinished) {
     if (!finalJogo.timeMandanteId && !finalJogo.timeVisitanteId) {

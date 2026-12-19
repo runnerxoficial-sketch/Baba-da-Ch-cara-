@@ -8,8 +8,10 @@ import {
   normalizarCalendario12Edicao,
   precisaNormalizacao12Edicao,
 } from '../utils/normalizacao12Edicao';
+import { atualizarConfrontoFinalSeGruposEncerrados } from '../utils/rosterRepair';
 import {
   calcularClassificacaoComImportada,
+  calcularClassificacaoCompleta,
   getDiasDeVotacao,
   ordenarJogos,
 } from '../utils/tournamentEngine';
@@ -292,4 +294,63 @@ test('normalização preserva resultado futuro dos jogos 15-21 ao recarregar', (
   const final = denovo.state.jogos.find((j) => j.numeroJogo === 21)!;
   assert.equal(final.timeMandanteId, 'time-boca');
   assert.equal(final.timeVisitanteId, 'time-cruzeiro');
+});
+
+test('final preenche 1º x 2º ao encerrar os 20 classificatórios, mesmo com extra/duplicado agendado', () => {
+  const { state } = normalizarCalendario12Edicao(estadoQuebrado());
+  const encerrados = state.jogos.map((j) =>
+    (j.numeroJogo ?? 0) >= 15 && (j.numeroJogo ?? 0) <= 20
+      ? { ...j, status: 'finalizado' as const, placarMandante: 1, placarVisitante: 0 }
+      : j
+  );
+  const jogo15 = encerrados.find((j) => j.numeroJogo === 15)!;
+  const comRuido: ClubStoreState = {
+    ...state,
+    jogos: [
+      ...encerrados,
+      // Duplicado antigo do jogo 15 ainda agendado e jogo extra manual:
+      // nenhum dos dois pode travar nem poluir a definição da final.
+      { ...jogo15, id: 'jogo-15-duplicado-antigo', status: 'agendado', placarMandante: null, placarVisitante: null },
+      { ...jogo15, id: 'jogo-extra-manual', numeroJogo: undefined, manualExtra: true, status: 'agendado', placarMandante: null, placarVisitante: null },
+    ],
+  };
+  const esperado = calcularClassificacaoCompleta(
+    state.times,
+    encerrados.filter((j) => j.fase !== 'final'),
+    state.eventos,
+    state.sumulas
+  ).linhas;
+  const preenchido = atualizarConfrontoFinalSeGruposEncerrados(comRuido);
+  const final = preenchido.jogos.find((j) => j.numeroJogo === 21)!;
+  assert.equal(final.timeMandanteId, esperado[0].time.id);
+  assert.equal(final.timeVisitanteId, esperado[1].time.id);
+  assert.equal(final.rotuloConfronto, '');
+
+  // Final definida manualmente nunca é sobrescrita.
+  const manual: ClubStoreState = {
+    ...comRuido,
+    jogos: comRuido.jogos.map((j) =>
+      j.numeroJogo === 21
+        ? { ...j, timeMandanteId: 'time-river', timeVisitanteId: 'time-penarol', finalDefinidaManualmente: true }
+        : j
+    ),
+  };
+  const finalManual = atualizarConfrontoFinalSeGruposEncerrados(manual).jogos.find(
+    (j) => j.numeroJogo === 21
+  )!;
+  assert.equal(finalManual.timeMandanteId, 'time-river');
+  assert.equal(finalManual.timeVisitanteId, 'time-penarol');
+
+  // Reabrir um classificatório volta a final automática para placeholder.
+  const reaberto: ClubStoreState = {
+    ...preenchido,
+    jogos: preenchido.jogos.map((j) =>
+      j.numeroJogo === 20 ? { ...j, status: 'agendado' as const } : j
+    ),
+  };
+  const finalReaberta = atualizarConfrontoFinalSeGruposEncerrados(reaberto).jogos.find(
+    (j) => j.numeroJogo === 21
+  )!;
+  assert.equal(finalReaberta.timeMandanteId, '');
+  assert.equal(finalReaberta.timeVisitanteId, '');
 });

@@ -654,9 +654,14 @@ function hydrateStore(
   // já salvos (local/Firestore) sem apagar IDs, súmulas, eventos ou votos.
   // Idempotente — sobre o estado já corrigido não altera nada.
   const normalizado = normalizarCalendario12Edicao(withJacare);
+  // Ao carregar/recarregar (local, outra aba ou Firestore), se os 20 jogos
+  // classificatórios já terminaram em outro aparelho, a Grande Final já
+  // nasce preenchida com 1º x 2º — sem esperar alguém editar um jogo.
+  // Final definida manualmente ou já iniciada nunca é sobrescrita.
+  const comFinal = atualizarConfrontoFinalSeGruposEncerrados(normalizado.state);
   return {
-    ...normalizado.state,
-    jogos: ordenarJogos(normalizado.state.jogos),
+    ...comFinal,
+    jogos: ordenarJogos(comFinal.jogos),
   };
 }
 
