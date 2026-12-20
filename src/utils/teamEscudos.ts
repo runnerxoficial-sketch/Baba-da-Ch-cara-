@@ -294,6 +294,10 @@ export function isPlaceholderTeamName(nome?: string | null): boolean {
     low.startsWith('time nao encontrado') ||
     low.includes('1º colocado') ||
     low.includes('2º colocado') ||
+    low.includes('1º lugar') ||
+    low.includes('2º lugar') ||
+    low.includes('1o lugar') ||
+    low.includes('2o lugar') ||
     low.startsWith('campeão libertadores') ||
     low.startsWith('campeao libertadores')
   );
