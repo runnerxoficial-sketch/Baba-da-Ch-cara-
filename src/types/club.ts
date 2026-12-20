@@ -57,6 +57,7 @@ export interface JogoEvento {
   id: string;
   jogoId: string;
   minuto: number;
+  minutoNaoInformado?: boolean;
   segundo?: number;
   periodo: PeriodoEvento;
   tipo: TipoEventoJogo;
@@ -423,6 +424,8 @@ export interface Campeonato {
   layoutImagemDataUrl?: string;
   layoutObservacoes: string;
   status: 'planejado' | 'em_andamento' | 'finalizado';
+  melhorJogadorAssociadoId?: string;
+  melhorGoleiroAssociadoId?: string;
 }
 
 export interface TimeCampeonato {
@@ -845,6 +848,7 @@ export interface InscricaoCampeonatoConfig {
   titulo: string;
   previsaoPeriodo: string;
   aberta: boolean;
+  liberadaPelaDiretoria?: boolean;
   taxaPrevista?: string;
   observacoes?: string;
   atualizadoEm?: string;
@@ -861,6 +865,30 @@ export interface InscricaoCampeonatoRegistro {
   observacao?: string;
   criadoEm: string;
   atualizadoEm: string;
+}
+
+export interface CapasZeroBackup {
+  id: string;
+  ano: number;
+  criadoEm: string;
+  autorNome: string;
+  eventosBackup: EventoPontuacao[];
+  planilhaBackup: PlanilhaAnualAtletaRegistro[];
+  qtdEventos: number;
+  qtdPlanilhaComCapas: number;
+  qtdAtletasAfetados: number;
+  restauradoEm?: string;
+}
+
+export interface CapasZeroLogEntry {
+  id: string;
+  ano: number;
+  acao: 'zerar' | 'restaurar';
+  autorNome: string;
+  dataHora: string;
+  qtdEventos: number;
+  qtdPlanilha: number;
+  qtdAtletas: number;
 }
 
 export interface ClubStoreState {
@@ -904,6 +932,10 @@ export interface ClubStoreState {
   eventosPontuacao?: EventoPontuacao[];
   capasConfig?: CapasConfig;
   capasPlanilhaRegistros?: PlanilhaAnualAtletaRegistro[];
+  capasZeroBackups?: CapasZeroBackup[];
+  capasZeroLog?: CapasZeroLogEntry[];
+  capasZeroVersions?: Record<string, number>;
+  capasZeroDeletedEventoIds?: string[];
   disciplinaProcessos?: ProcessoDisciplinarAnual[];
   disciplinaRegulamentoAnual?: string;
   disciplinaRegulamentoCampeonato?: string;
@@ -926,6 +958,8 @@ export interface ClubStoreState {
     golsLegacyArquivados: GolRegistro[];
     classificacaoImportadaArquivada?: ClassificacaoImportadaItem[] | null;
   };
+  sumulaEventos1a14SyncVersion?: number;
+  sumulaEventosRemovidosIds?: string[];
   jacareLesaoMigrated?: boolean;
 }
 

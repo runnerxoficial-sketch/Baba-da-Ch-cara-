@@ -654,7 +654,11 @@ export function HubInicio({
                           key={ev.id}
                           className="px-2.5 py-1 rounded-lg bg-[#112E2B] border border-emerald-800/70 text-[11px] text-slate-200"
                         >
-                          <strong className="text-[#A3E635]">{ev.minuto}&apos;</strong>{' '}
+                          {!ev.minutoNaoInformado && (
+                            <>
+                              <strong className="text-[#A3E635]">{ev.minuto}&apos;</strong>{' '}
+                            </>
+                          )}
                           {ev.tipo === 'gol' || ev.tipo === 'penalti_marcado'
                             ? '⚽'
                             : ev.tipo === 'amarelo'

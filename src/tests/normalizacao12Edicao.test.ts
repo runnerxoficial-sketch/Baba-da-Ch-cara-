@@ -127,14 +127,17 @@ test('normalização pelo numeroJogo: 7/7/7 por dia, nenhum SEM DATA, ordem 1..2
   for (let n = 15; n <= 21; n += 1) {
     const jogo = porNumero.get(n)!;
     assert.equal(jogo.dataIso, '2026-12-19', `jogo ${n} em 19/12`);
-    assert.equal(jogo.status, 'agendado', `jogo ${n} agendado`);
-    assert.equal(jogo.placarMandante, null);
-    assert.equal(jogo.placarVisitante, null);
+    assert.equal(jogo.status, 'finalizado', `jogo ${n} finalizado`);
+    assert.notEqual(jogo.placarMandante, null);
+    assert.notEqual(jogo.placarVisitante, null);
   }
   const final = porNumero.get(21)!;
   assert.equal(final.fase, 'final');
   assert.equal(final.horario, '18:00');
-  assert.equal(final.rotuloConfronto, '1º Colocado × 2º Colocado');
+  assert.equal(final.timeMandanteId, 'time-cruzeiro');
+  assert.equal(final.timeVisitanteId, 'time-boca');
+  assert.equal(final.placarMandante, 1);
+  assert.equal(final.placarVisitante, 1);
 
   // Dias de votação acompanham os mesmos 3 sábados (índices estáveis).
   const dias = getDiasDeVotacao(state.jogos);
@@ -168,11 +171,11 @@ test('classificação automática exata, ignorando classificacaoImportada zerada
     golsContra: l.golsContra,
   }));
   assert.deepEqual(resumo, [
-    { time: 'Boca Juniors', pontos: 14, jogos: 6, vitorias: 4, empates: 2, derrotas: 0, golsPro: 13, golsContra: 3 },
-    { time: 'Cruzeiro', pontos: 11, jogos: 5, vitorias: 3, empates: 2, derrotas: 0, golsPro: 7, golsContra: 3 },
-    { time: 'River Plate', pontos: 8, jogos: 6, vitorias: 2, empates: 2, derrotas: 2, golsPro: 4, golsContra: 9 },
-    { time: 'Peñarol', pontos: 5, jogos: 6, vitorias: 1, empates: 2, derrotas: 3, golsPro: 6, golsContra: 7 },
-    { time: 'Independiente del Valle', pontos: 0, jogos: 5, vitorias: 0, empates: 0, derrotas: 5, golsPro: 1, golsContra: 9 },
+    { time: 'Cruzeiro', pontos: 15, jogos: 8, vitorias: 4, empates: 3, derrotas: 1, golsPro: 11, golsContra: 5 },
+    { time: 'Boca Juniors', pontos: 14, jogos: 8, vitorias: 4, empates: 2, derrotas: 2, golsPro: 14, golsContra: 9 },
+    { time: 'River Plate', pontos: 14, jogos: 8, vitorias: 4, empates: 2, derrotas: 2, golsPro: 7, golsContra: 10 },
+    { time: 'Peñarol', pontos: 8, jogos: 8, vitorias: 2, empates: 2, derrotas: 4, golsPro: 9, golsContra: 9 },
+    { time: 'Independiente del Valle', pontos: 4, jogos: 8, vitorias: 1, empates: 1, derrotas: 6, golsPro: 2, golsContra: 10 },
   ]);
 
   // Lançar/editar um placar e encerrar atualiza a tabela na hora.
@@ -189,8 +192,8 @@ test('classificação automática exata, ignorando classificacaoImportada zerada
     state.classificacaoImportada
   );
   const cruzeiro = depois.linhas.find((l) => l.time.id === 'time-cruzeiro')!;
-  assert.equal(cruzeiro.pontos, 14);
-  assert.equal(cruzeiro.jogos, 6);
+  assert.equal(cruzeiro.pontos, 17);
+  assert.equal(cruzeiro.jogos, 8);
 });
 
 test('gols/cartões oficiais criados sem duplicar; idempotência e preservação', () => {
@@ -234,7 +237,14 @@ test('gols/cartões oficiais criados sem duplicar; idempotência e preservação
     1,
     'evento customizado preservado'
   );
-  assert.equal(JSON.stringify(primeira.state.sumulas), sumulasAntes, 'súmulas intactas');
+  const sumulasAntesParsed = JSON.parse(sumulasAntes) as typeof primeira.state.sumulas;
+  for (const s of sumulasAntesParsed.filter((x) => x.jogoId !== 'jogo-21')) {
+    assert.deepEqual(
+      primeira.state.sumulas.find((x) => x.jogoId === s.jogoId),
+      s,
+      'súmulas existentes intactas'
+    );
+  }
   assert.equal(primeira.state.associados.length, associadosAntes);
 
   // Rodar de novo não duplica nem altera nada.
@@ -268,7 +278,7 @@ test('agruparJogosPorData resgata a data do rotuloData quando dataIso falta', ()
   assert.equal(grupos[0].label, 'Sáb 12/12');
 });
 
-test('normalização preserva resultado futuro dos jogos 15-21 ao recarregar', () => {
+test('normalização impõe resultado oficial 15-21 sobre placar errado salvo', () => {
   const { state } = normalizarCalendario12Edicao(estadoQuebrado());
   const comResultado = {
     ...state,
@@ -289,11 +299,11 @@ test('normalização preserva resultado futuro dos jogos 15-21 ao recarregar', (
   const denovo = normalizarCalendario12Edicao(comResultado);
   const jogo15 = denovo.state.jogos.find((j) => j.numeroJogo === 15)!;
   assert.equal(jogo15.status, 'finalizado');
-  assert.equal(jogo15.placarMandante, 2);
-  assert.equal(jogo15.placarVisitante, 1);
+  assert.equal(jogo15.placarMandante, 0);
+  assert.equal(jogo15.placarVisitante, 0);
   const final = denovo.state.jogos.find((j) => j.numeroJogo === 21)!;
-  assert.equal(final.timeMandanteId, 'time-boca');
-  assert.equal(final.timeVisitanteId, 'time-cruzeiro');
+  assert.equal(final.timeMandanteId, 'time-cruzeiro');
+  assert.equal(final.timeVisitanteId, 'time-boca');
 });
 
 test('final preenche 1º x 2º ao encerrar os 20 classificatórios, mesmo com extra/duplicado agendado', () => {
@@ -301,7 +311,18 @@ test('final preenche 1º x 2º ao encerrar os 20 classificatórios, mesmo com ex
   const encerrados = state.jogos.map((j) =>
     (j.numeroJogo ?? 0) >= 15 && (j.numeroJogo ?? 0) <= 20
       ? { ...j, status: 'finalizado' as const, placarMandante: 1, placarVisitante: 0 }
-      : j
+      : j.numeroJogo === 21
+        ? {
+            ...j,
+            status: 'agendado' as const,
+            timeMandanteId: '',
+            timeVisitanteId: '',
+            placarMandante: null,
+            placarVisitante: null,
+            rotuloConfronto: '1º Colocado × 2º Colocado',
+            finalDefinidaManualmente: false,
+          }
+        : j
   );
   const jogo15 = encerrados.find((j) => j.numeroJogo === 15)!;
   const comRuido: ClubStoreState = {
@@ -376,7 +397,7 @@ test('reconciliação do site real: duplicados/faltantes/exemplo saem, oficial f
   assert.deepEqual(state.jogos.map((j) => j.numeroJogo), Array.from({ length: 21 }, (_, i) => i + 1));
   assert.equal(jogosCriados, 6);
   assert.equal(jogosArquivados, 2);
-  assert.equal(state.reconciliacao12Versao, 1);
+  assert.equal(state.reconciliacao12Versao, 2);
   assert.equal(state.reconciliacao12Backup?.jogosArquivados.length, 2);
   assert.equal(state.classificacaoImportada, null);
   assert.equal(state.gols.length, 0);
@@ -384,10 +405,58 @@ test('reconciliação do site real: duplicados/faltantes/exemplo saem, oficial f
   assert.equal(state.campeonatoAtual.semestre, 2);
   assert.notEqual(state.campeonatoAtual.tema, 'A definir...');
   const { linhas } = calcularClassificacaoCompleta(state.times, state.jogos, state.eventos, state.sumulas);
-  assert.deepEqual(linhas.map((l) => [l.time.nomeTime, l.pontos]), [
-    ['Boca Juniors', 14], ['Cruzeiro', 11], ['River Plate', 8], ['Peñarol', 5], ['Independiente del Valle', 0],
+  assert.deepEqual(linhas.map((l) => [l.time.nomeTime, l.pontos, l.jogos]), [
+    ['Cruzeiro', 15, 8], ['Boca Juniors', 14, 8], ['River Plate', 14, 8], ['Peñarol', 8, 8], ['Independiente del Valle', 4, 8],
   ]);
   // Idempotente: rodar de novo não muda nem duplica backup.
   const denovo = normalizarCalendario12Edicao(state);
   assert.equal(denovo.changed, false);
+});
+
+test('print 20/12: números embaralhados/repetidos e jogos faltantes são reparados', () => {
+  const base = cloneBaseStore();
+  const oficial = normalizarCalendario12Edicao(base).state;
+  // Reproduz o print: só 16 jogos contados, J18 como "Jogo 02", J16 como
+  // "Jogo 06", J14 como "Jogo 07", números repetidos e jogos sumidos.
+  const embaralhados = oficial.jogos
+    .filter((j) => ![11, 12, 13, 15].includes(j.numeroJogo ?? 0))
+    .map((j) => {
+      if (j.numeroJogo === 18) return { ...j, numeroJogo: 2, dataIso: '2026-12-05', rodada: 1 };
+      if (j.numeroJogo === 16) return { ...j, numeroJogo: 6, timeMandanteId: 'time-penarol', timeVisitanteId: 'time-boca', placarMandante: 3, placarVisitante: 1, dataIso: '2026-12-05', rodada: 1 };
+      if (j.numeroJogo === 14) return { ...j, numeroJogo: 7, dataIso: '2026-12-05', rodada: 1 };
+      if (j.numeroJogo === 21) return { ...j, status: 'agendado' as const, placarMandante: null, placarVisitante: null };
+      return j;
+    });
+  const quebrado: ClubStoreState = {
+    ...oficial,
+    jogos: embaralhados,
+    reconciliacao12Versao: 1,
+    sumulas: oficial.sumulas.filter((s) => s.jogoId !== 'jogo-21'),
+  };
+  const { state } = normalizarCalendario12Edicao(quebrado);
+  assert.equal(state.jogos.length, 21);
+  assert.deepEqual(
+    state.jogos.map((j) => j.numeroJogo),
+    Array.from({ length: 21 }, (_, i) => i + 1)
+  );
+  const porNumero = new Map(state.jogos.map((j) => [j.numeroJogo, j]));
+  assert.equal(porNumero.get(18)?.placarMandante, 3);
+  assert.equal(porNumero.get(18)?.dataIso, '2026-12-19');
+  assert.equal(porNumero.get(2)?.timeMandanteId, 'time-boca');
+  const { linhas } = calcularClassificacaoCompleta(state.times, state.jogos, state.eventos, state.sumulas);
+  assert.deepEqual(linhas.map((l) => [l.time.nomeTime, l.pontos, l.jogos]), [
+    ['Cruzeiro', 15, 8], ['Boca Juniors', 14, 8], ['River Plate', 14, 8], ['Peñarol', 8, 8], ['Independiente del Valle', 4, 8],
+  ]);
+  // Final oficial com pênaltis na súmula e artilharia Feliphe/Roniere 5.
+  const sumulaFinal = state.sumulas.find((s) => s.jogoId === porNumero.get(21)?.id)!;
+  assert.equal(sumulaFinal.penaltis?.filter((p) => p.timeId === 'time-cruzeiro' && p.convertido).length, 3);
+  assert.equal(sumulaFinal.penaltis?.filter((p) => p.timeId === 'time-boca' && p.convertido).length, 2);
+  const gols = (id: string) =>
+    state.eventos.filter((e) => e.tipo === 'gol' && e.associadoId === id).length;
+  assert.equal(gols('assoc-of-25'), 5, 'Feliphe 5 gols');
+  assert.equal(gols('assoc-of-19'), 5, 'Roniere 5 gols');
+  // Idempotente.
+  const denovo = normalizarCalendario12Edicao(state);
+  assert.equal(denovo.changed, false);
+  assert.equal(denovo.state.jogos.length, 21);
 });

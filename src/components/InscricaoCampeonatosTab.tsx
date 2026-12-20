@@ -117,7 +117,8 @@ export function InscricaoCampeonatosTab({
     };
   }, [inscricoesEdicao]);
 
-  const prazoEncerrado = !config.aberta;
+  const liberadaPelaDiretoria = config.liberadaPelaDiretoria === true;
+  const prazoEncerrado = !liberadaPelaDiretoria || !config.aberta;
 
   const handleSubmit = async () => {
     const assocId = loggedAssociado?.id || selectedAssociadoId;
@@ -183,7 +184,7 @@ export function InscricaoCampeonatosTab({
                 }`}
               >
                 {prazoEncerrado ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                <span>{prazoEncerrado ? 'Inscrições Fechadas' : 'Inscrições Abertas'}</span>
+                <span>{!liberadaPelaDiretoria ? 'Inscrições em breve — aguardando liberação da diretoria' : prazoEncerrado ? 'Inscrições Fechadas' : 'Inscrições Abertas'}</span>
               </span>
             </div>
             <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
@@ -201,15 +202,15 @@ export function InscricaoCampeonatosTab({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => onUpdateConfig({ aberta: !config.aberta })}
+                onClick={() => onUpdateConfig(liberadaPelaDiretoria && config.aberta ? { aberta: false, liberadaPelaDiretoria: false } : { aberta: true, liberadaPelaDiretoria: true })}
                 className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
                   config.aberta
                     ? 'bg-red-500/15 border border-red-500/40 text-red-600 dark:text-red-300'
                     : 'bg-[#A3E635] text-[#071716]'
                 }`}
               >
-                {config.aberta ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                <span>{config.aberta ? 'Fechar Inscrições' : 'Abrir Inscrições'}</span>
+                {liberadaPelaDiretoria && config.aberta ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                <span>{liberadaPelaDiretoria && config.aberta ? 'Fechar Inscrições' : 'Liberar Inscrições'}</span>
               </button>
               <button
                 type="button"
@@ -350,6 +351,12 @@ export function InscricaoCampeonatosTab({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Formulário de Inscrição */}
+        {!liberadaPelaDiretoria && !isDiretoria ? (
+          <div className="lg:col-span-5 bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-2">
+            <h4 className="font-display text-sm font-extrabold text-slate-900 dark:text-white">Inscrições em breve</h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">Aguardando liberação da diretoria. Quando a diretoria liberar, o formulário de inscrição aparece aqui.</p>
+          </div>
+        ) : (
         <div className="lg:col-span-5 bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
           <h4 className="font-display text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
             <ClipboardCheck className="w-4 h-4 text-[#65A30D] dark:text-[#A3E635]" />
@@ -453,6 +460,7 @@ export function InscricaoCampeonatosTab({
           </button>
         </div>
 
+        )}
         {/* Lista de Inscritos */}
         <div className="lg:col-span-7 bg-white dark:bg-[#0C2422] border border-slate-200 dark:border-emerald-900/60 rounded-2xl p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">

@@ -730,7 +730,7 @@ export function CapasImagemImportPanel({
               retryable: classified.retryable,
               message: classified.message,
               httpCode: classified.httpCode ?? res.status,
-              errorCode: json?.code,
+              errorCode: classified.code,
             };
           }
 
@@ -741,6 +741,7 @@ export function CapasImagemImportPanel({
             const emptyClassified = classifyCapasExtractError({
               online: true,
               httpStatus: 422,
+              serverCode: 'NADA_RECONHECIDO',
               serverMessage: 'Nada reconhecido na imagem. Tente recortar só a tabela ou use "Colar texto da tabela".',
             });
             return {
@@ -748,7 +749,7 @@ export function CapasImagemImportPanel({
               retryable: false,
               message: emptyClassified.message,
               httpCode: emptyClassified.httpCode,
-              errorCode: 'NADA_RECONHECIDO',
+              errorCode: emptyClassified.code,
             };
           }
 
@@ -767,7 +768,7 @@ export function CapasImagemImportPanel({
             retryable: classified.retryable,
             message: classified.message,
             httpCode: classified.httpCode,
-            errorCode: undefined as string | undefined,
+            errorCode: classified.code,
           };
         } finally {
           window.clearTimeout(timeoutId);
@@ -816,6 +817,7 @@ export function CapasImagemImportPanel({
           ok: false,
           text: classified.message,
           httpCode: classified.httpCode,
+          errorCode: classified.code,
           showPlanBPrompt: true,
         });
       }
@@ -1748,12 +1750,15 @@ export function CapasImagemImportPanel({
               )}
               <div className="space-y-0.5">
                 <p>{feedbackMsg.text}</p>
-                {(feedbackMsg.errorCode ||
-                  (typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0)) && (
+                {((typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0) ||
+                  feedbackMsg.errorCode) && (
                   <p className="text-[10px] font-mono opacity-80">
-                    Código do erro: {feedbackMsg.errorCode || 'SEM_CODIGO'}
+                    Código recebido:{' '}
                     {typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0
-                      ? ` · HTTP ${feedbackMsg.httpCode}`
+                      ? `HTTP ${feedbackMsg.httpCode}`
+                      : ''}
+                    {feedbackMsg.errorCode
+                      ? `${typeof feedbackMsg.httpCode === 'number' && feedbackMsg.httpCode > 0 ? ' · ' : ''}${feedbackMsg.errorCode}`
                       : ''}
                   </p>
                 )}

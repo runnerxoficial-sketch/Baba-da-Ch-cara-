@@ -58,6 +58,7 @@ import {
   compartilharTextoWhatsApp,
   copiarTextoSeguro,
 } from '../utils/whatsappShare';
+import { CampeonatoFinalizadoTresCamadas } from './CampeonatoFinalizadoTresCamadas';
 import { ShareMenuButton } from './ShareMenuButton';
 import { TeamEscudo } from './TeamEscudo';
 
@@ -87,6 +88,7 @@ interface CampeoesHistoriaProps {
     apelido?: string;
   }) => Promise<{ associado: Associado; inviteUrl: string }>;
   onOpenRecopaAmbiente?: () => void;
+  onUpdateCampeonatoAtual?: (patch: Partial<Campeonato>) => void;
 }
 
 function parseElencoTextoParaItens(raw: string): {
@@ -147,6 +149,7 @@ export function CampeoesHistoria({
   onAssignApelidoAssociado,
   onCreateAssociadoWithInvite,
   onOpenRecopaAmbiente,
+  onUpdateCampeonatoAtual,
 }: CampeoesHistoriaProps) {
   void onAddRecopa;
   const isDirecao = nivelAcesso === 'direcao';
@@ -618,6 +621,18 @@ export function CampeoesHistoria({
 
   return (
     <div className="space-y-6">
+      {campeonatoAtual && (
+        <CampeonatoFinalizadoTresCamadas
+          campeonato={campeonatoAtual}
+          times={times}
+          jogos={jogos}
+          eventos={eventos}
+          sumulas={sumulas}
+          associados={associados}
+          isDirecao={isDirecao}
+          onUpdateCampeonato={onUpdateCampeonatoAtual}
+        />
+      )}
       {/* Banner História + Troféu */}
       <section className="relative overflow-hidden rounded-3xl bg-[#0C2422] border border-emerald-900/70 text-white">
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_260px]">

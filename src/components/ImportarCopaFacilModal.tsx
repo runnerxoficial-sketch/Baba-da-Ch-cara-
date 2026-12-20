@@ -1244,6 +1244,7 @@ export function ImportarCopaFacilModal({
     let nextClassificacaoImportada: ClassificacaoImportadaItem[] | null | undefined =
       store.classificacaoImportada ?? null;
     const finalizedGameIds = new Set<string>();
+    const ignoredOverwriteWarnings: string[] = [];
 
     if (includeCat.jogos && draftJogos.length > 0) {
       const validDraftJogos = draftJogos.filter(
@@ -1254,6 +1255,16 @@ export function ImportarCopaFacilModal({
           validTeamIds.has(j.timeMandanteId) &&
           validTeamIds.has(j.timeVisitanteId)
       );
+
+      const isFinalizadoComPlacar = (j?: Jogo | null): boolean =>
+        Boolean(
+          j &&
+            j.status === 'finalizado' &&
+            j.placarMandante !== null &&
+            j.placarMandante !== undefined &&
+            j.placarVisitante !== null &&
+            j.placarVisitante !== undefined
+        );
 
       const defaultYear = store.campeonatoAtual.dataInicio?.slice(0, 4) || '2026';
       const findExistingSameConfronto = (
@@ -1273,6 +1284,7 @@ export function ImportarCopaFacilModal({
         return store.jogos.find(
           (ex) =>
             ex.fase === fase &&
+            ex.rodada === rodada &&
             ((ex.timeMandanteId === timeMandanteId && ex.timeVisitanteId === timeVisitanteId) ||
               (ex.timeMandanteId === timeVisitanteId && ex.timeVisitanteId === timeMandanteId))
         );
@@ -1293,6 +1305,19 @@ export function ImportarCopaFacilModal({
             dj.timeVisitanteId,
             dj.rodada
           );
+          if (
+            existingMatch &&
+            isFinalizadoComPlacar(existingMatch) &&
+            (existingMatch.fase !== dj.fase || existingMatch.rodada !== dj.rodada)
+          ) {
+            const labelM = dj.rawMandante || dj.timeMandanteId;
+            const labelV = dj.rawVisitante || dj.timeVisitanteId;
+            ignoredOverwriteWarnings.push(
+              `${labelM} × ${labelV} (${dj.fase}, R${dj.rodada}): jogo ignorado para não sobrescrever resultado existente.`
+            );
+            mappedByKey.set(chaveCanonicaJogo(existingMatch), existingMatch);
+            return;
+          }
           const pmRaw = dj.placarMandante !== '' ? Number(dj.placarMandante) : null;
           const pvRaw = dj.placarVisitante !== '' ? Number(dj.placarVisitante) : null;
           const swapped = Boolean(
@@ -1357,6 +1382,7 @@ export function ImportarCopaFacilModal({
             matchIdx = nextJogos.findIndex(
               (ex) =>
                 ex.fase === dj.fase &&
+                ex.rodada === dj.rodada &&
                 ((ex.timeMandanteId === dj.timeMandanteId &&
                   ex.timeVisitanteId === dj.timeVisitanteId) ||
                   (ex.timeMandanteId === dj.timeVisitanteId &&
@@ -1366,12 +1392,28 @@ export function ImportarCopaFacilModal({
 
           if (matchIdx !== -1) {
             const cur = nextJogos[matchIdx];
+            if (
+              isFinalizadoComPlacar(cur) &&
+              (cur.fase !== dj.fase || cur.rodada !== dj.rodada)
+            ) {
+              const labelM = dj.rawMandante || dj.timeMandanteId;
+              const labelV = dj.rawVisitante || dj.timeVisitanteId;
+              ignoredOverwriteWarnings.push(
+                `${labelM} × ${labelV} (${dj.fase}, R${dj.rodada}): jogo ignorado para não sobrescrever resultado existente.`
+              );
+              return;
+            }
             const swapped =
               cur.timeMandanteId === dj.timeVisitanteId &&
               cur.timeVisitanteId === dj.timeMandanteId;
             const pm = swapped ? pvRaw : pmRaw;
             const pv = swapped ? pmRaw : pvRaw;
-            const finalStatus = pm !== null && pv !== null ? 'finalizado' : dj.status;
+            const finalStatus =
+              pm !== null && pv !== null
+                ? 'finalizado'
+                : cur.status === 'finalizado'
+                ? 'finalizado'
+                : dj.status;
             if (finalStatus === 'finalizado') finalizedGameIds.add(cur.id);
             const parsedIso = normalizeDateToIso(dj.data, defaultYear);
             const curValidIso = isValidIsoDateYmd(cur.dataIso) ? cur.dataIso!.slice(0, 10) : '';
@@ -1418,6 +1460,9 @@ export function ImportarCopaFacilModal({
         if (!includeCat.classificacao) {
           nextClassificacaoImportada = null;
         }
+      }
+      if (ignoredOverwriteWarnings.length > 0) {
+        setStatusMsg(ignoredOverwriteWarnings.join('\n'));
       }
     }
 
@@ -1631,10 +1676,13 @@ export function ImportarCopaFacilModal({
         return;
       }
       setHasPreview(false);
+      const baseMsg = res?.queued
+        ? 'Importação salva localmente e na fila para publicar assim que a conexão voltar.'
+        : 'Importação salva e publicada no Firestore! Todos os aparelhos já recebem os dados atualizados.';
       setStatusMsg(
-        res?.queued
-          ? 'Importação salva localmente e na fila para publicar assim que a conexão voltar.'
-          : 'Importação salva e publicada no Firestore! Todos os aparelhos já recebem os dados atualizados.'
+        ignoredOverwriteWarnings.length > 0
+          ? `${baseMsg}\n${ignoredOverwriteWarnings.join('\n')}`
+          : baseMsg
       );
     } finally {
       setSavingImport(false);

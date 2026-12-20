@@ -9,7 +9,6 @@ import { fileURLToPath } from 'url';
 import {
   classifyGeminiCapasError,
   getGeminiErrorStatus,
-  isTransientGeminiError,
   parseGeminiJsonObject,
 } from './src/utils/capasExtractShared.ts';
 
@@ -19,7 +18,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 const DEFAULT_GEMINI_MODEL_FALLBACK = 'gemini-3.5-flash-lite';
 
 function resolveGeminiModels(preferFallback = false): string[] {
@@ -31,6 +30,104 @@ function resolveGeminiModels(preferFallback = false): string[] {
     return fallback === primary ? [fallback] : [fallback, primary];
   }
   return fallback === primary ? [primary] : [primary, fallback];
+}
+
+const CAPAS_EXTRACTION_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    ano: { type: Type.INTEGER },
+    edicaoTitulo: { type: Type.STRING },
+    competenciaLabel: { type: Type.STRING },
+    jogadoresLinha: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          nome: { type: Type.STRING },
+          capas: { type: Type.NUMBER },
+          gols: { type: Type.INTEGER },
+          jogos: { type: Type.INTEGER },
+          observacao: { type: Type.STRING },
+        },
+        required: ['nome', 'capas', 'gols', 'jogos'],
+      },
+    },
+    goleiros: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          nome: { type: Type.STRING },
+          capas: { type: Type.NUMBER },
+          gols: { type: Type.INTEGER },
+          jogos: { type: Type.INTEGER },
+          golsSofridos: { type: Type.INTEGER },
+          observacao: { type: Type.STRING },
+        },
+        required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
+      },
+    },
+    observacoes: { type: Type.STRING },
+  },
+  required: [
+    'ano',
+    'edicaoTitulo',
+    'competenciaLabel',
+    'jogadoresLinha',
+    'goleiros',
+    'observacoes',
+  ],
+};
+
+function parseJsonTolerant(rawText: string): Record<string, unknown> {
+  const trimmed = rawText.trim();
+  const withoutFences = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(withoutFences);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  } catch {
+    // tenta fatiar entre primeiro '{' e último '}'
+  }
+  const first = withoutFences.indexOf('{');
+  const last = withoutFences.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    const sliced = withoutFences.slice(first, last + 1);
+    const parsed = JSON.parse(sliced);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+  }
+  throw new SyntaxError('Resposta JSON inválida da IA.');
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const obj = typeof err === 'object' && err !== null ? (err as { status?: number; code?: string | number; message?: string }) : {};
+  const status = Number(obj.status || obj.code || 0);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const lower = String(obj.message || err || '').toLowerCase();
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('permission_denied') ||
+    lower.includes('invalid argument')
+  ) {
+    return false;
+  }
+  return (
+    lower.includes('timeout') ||
+    lower.includes('deadline_exceeded') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('unavailable') ||
+    lower.includes('econnreset') ||
+    lower.includes('fetch failed')
+  );
 }
 
 function mapThinkingLevelForModel(
@@ -268,45 +365,6 @@ const EXTRACTION_SCHEMA = {
 };
 
 
-const CAPAS_EXTRACTION_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    ano: { type: Type.INTEGER },
-    edicaoTitulo: { type: Type.STRING },
-    competenciaLabel: { type: Type.STRING },
-    jogadoresLinha: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          nome: { type: Type.STRING },
-          capas: { type: Type.NUMBER },
-          gols: { type: Type.INTEGER },
-          jogos: { type: Type.INTEGER },
-          observacao: { type: Type.STRING },
-        },
-        required: ['nome', 'capas', 'gols', 'jogos'],
-      },
-    },
-    goleiros: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          nome: { type: Type.STRING },
-          capas: { type: Type.NUMBER },
-          gols: { type: Type.INTEGER },
-          jogos: { type: Type.INTEGER },
-          golsSofridos: { type: Type.INTEGER },
-          observacao: { type: Type.STRING },
-        },
-        required: ['nome', 'capas', 'gols', 'jogos', 'golsSofridos'],
-      },
-    },
-    observacoes: { type: Type.STRING },
-  },
-  required: ['ano', 'edicaoTitulo', 'competenciaLabel', 'jogadoresLinha', 'goleiros', 'observacoes'],
-};
 
 const EXTRACTION_SYSTEM_INSTRUCTION = `Você é um extrator estruturado de dados esportivos do site Copa Fácil para o campeonato amador Baba da Chácara.
 Analise o texto e/ou prints/PDFs fornecidos e retorne APENAS JSON válido seguindo exatamente o schema solicitado.
@@ -378,8 +436,20 @@ async function extractWithGemini(params: {
   };
 }
 
-async function startServer() {
+export function createApiApp(): express.Express {
   const app = express();
+
+  // Endpoint de diagnóstico de saúde do servidor e das rotas de leitura de imagem (sem expor chaves)
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      status: 'ok',
+      imageExtractionConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      routes: {
+        capasExtractImage: true,
+      },
+    });
+  });
 
   // Rota de leitura de imagens para Capas/Artilharia aceita corpo de até 25 MB e até 4 imagens
   app.post(
@@ -454,7 +524,7 @@ async function startServer() {
         if (totalApproxBytes > 25 * 1024 * 1024) {
           res.status(413).json({
             ok: false,
-            code: 'IMAGEM_MUITO_GRANDE',
+            code: 'IMAGEM_GRANDE_DEMAIS',
             message: 'As imagens enviadas ultrapassaram o limite de 25 MB do servidor. Reduza ou envie menos fotos.',
           });
           return;
@@ -558,7 +628,7 @@ REGRAS OBRIGATÓRIAS:
         if (!responseText) {
           res.status(422).json({
             ok: false,
-            code: 'RESPOSTA_VAZIA_IA',
+            code: 'NADA_RECONHECIDO',
             message:
               'Nada reconhecido na imagem enviada. Tente recortar só a tabela ou use "Colar texto da tabela".',
           });
@@ -1286,11 +1356,12 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
   app.use('/api', (_req, res) => {
     res.status(404).json({
       ok: false,
+      code: 'ROTA_API_NAO_ENCONTRADA',
       message: 'Rota de API não encontrada neste servidor.',
     });
   });
 
-  // Tratador global de erros do Express: garante resposta JSON { ok: false, message } para body > limite, JSON inválido ou exceções
+  // Tratador global de erros do Express: garante resposta JSON { ok: false, code, message } para body > limite, JSON inválido ou exceções
   app.use(
     (
       err: { type?: string; status?: number; statusCode?: number; message?: string } | null,
@@ -1305,6 +1376,7 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
       if (err && (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413)) {
         res.status(413).json({
           ok: false,
+          code: 'IMAGEM_GRANDE_DEMAIS',
           message: req.path.startsWith('/api/capas')
             ? 'Foto ou lote grande demais para o servidor (limite de 25 MB). Reduza o tamanho ou envie menos imagens.'
             : 'Os arquivos anexados ultrapassaram o limite de envio. Remova algum arquivo ou envie prints menores.',
@@ -1314,6 +1386,7 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
       if (err && (err.type === 'entity.parse.failed' || (err.status === 400 && err instanceof SyntaxError))) {
         res.status(400).json({
           ok: false,
+          code: 'ERRO_SERVIDOR',
           message: 'Dados enviados em formato inválido (JSON corrompido). Tente novamente.',
         });
         return;
@@ -1327,6 +1400,7 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
             : 500;
         res.status(statusCode).json({
           ok: false,
+          code: 'ERRO_SERVIDOR',
           message: err.message || 'Erro interno ao processar a requisição no servidor.',
         });
         return;
@@ -1335,6 +1409,11 @@ DECISÃO REGISTRADA PELA COMISSÃO (DECISÕES INDEPENDENTES):
     }
   );
 
+  return app;
+}
+
+export async function startServer() {
+  const app = createApiApp();
   const httpServer = http.createServer(app);
 
   if (!IS_PROD) {
@@ -1432,7 +1511,12 @@ export class ErrorOverlay {}
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const isDirectMain =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectMain) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

@@ -72,6 +72,8 @@ import {
   RODADA_1_SEED_VERSION,
   RODADA_2_SYNC_VERSION,
   RODADA_3_FINAL_SYNC_VERSION,
+  SUMULA_GOLS_CARTOES_SYNC_VERSION,
+  reconciliarEventosOficiaisJogos1a14,
 } from './data/initialData';
 import {
   auth,
@@ -150,7 +152,11 @@ import {
   normalizarCalendario12Edicao,
   precisaNormalizacao12Edicao,
 } from './utils/normalizacao12Edicao';
-import { atribuirApelidoSemDuplicar } from './utils/capasArtilharia';
+import {
+  atribuirApelidoSemDuplicar,
+  restaurarPontuacaoCapasDoAno,
+  zerarPontuacaoCapasDoAno,
+} from './utils/capasArtilharia';
 import { copiarTextoSeguro } from './utils/whatsappShare';
 import {
   isEscudoRefString,
@@ -165,6 +171,7 @@ import {
   Campeonato,
   CampeonatoSubTab,
   CapasConfig,
+  CapasZeroBackup,
   ClassificacaoImportadaItem,
   ClubStoreState,
   ClubeSubTab,
@@ -636,6 +643,13 @@ function hydrateStore(
       parsed.reconciliacao12Backup && typeof parsed.reconciliacao12Backup === 'object'
         ? parsed.reconciliacao12Backup
         : undefined,
+    sumulaEventos1a14SyncVersion:
+      typeof parsed.sumulaEventos1a14SyncVersion === 'number'
+        ? parsed.sumulaEventos1a14SyncVersion
+        : 0,
+    sumulaEventosRemovidosIds: Array.isArray(parsed.sumulaEventosRemovidosIds)
+      ? parsed.sumulaEventosRemovidosIds
+      : [],
   };
 
   const isCamp12 =
@@ -643,7 +657,7 @@ function hydrateStore(
     hydratedResult.campeonatoAtual.id === 'camp-12-libertadores-2026';
 
   const normalizedLoaded = isCamp12
-    ? hydratedResult
+    ? reconciliarEventosOficiaisJogos1a14(hydratedResult).nextState
     : reconciliarRodada3EFinal(
         limparJogosDuplicadosState(
           applyRodada2UpdatesIfNeeded(
@@ -1274,6 +1288,13 @@ export default function App() {
               typeof safePayload.rodada3FinalSyncVersion === 'number'
                 ? safePayload.rodada3FinalSyncVersion
                 : 0,
+            sumulaEventos1a14SyncVersion:
+              typeof safePayload.sumulaEventos1a14SyncVersion === 'number'
+                ? safePayload.sumulaEventos1a14SyncVersion
+                : 0,
+            sumulaEventosRemovidosIds: Array.isArray(safePayload.sumulaEventosRemovidosIds)
+              ? safePayload.sumulaEventosRemovidosIds
+              : [],
             disciplinaScopeVersion:
               typeof safePayload.disciplinaScopeVersion === 'number'
                 ? safePayload.disciplinaScopeVersion
@@ -1305,9 +1326,8 @@ export default function App() {
         ((payload.rodada1SeedVersion ?? 0) < RODADA_1_SEED_VERSION ||
           (payload.rodada2SyncVersion ?? 0) < RODADA_2_SYNC_VERSION ||
           (payload.rodada3FinalSyncVersion ?? 0) < RODADA_3_FINAL_SYNC_VERSION ||
-          // Estado remoto ainda sem a normalização pelo numeroJogo: a Direção
-          // republica o estado já corrigido para o erro não voltar ao recarregar.
-          precisaNormalizacao12Edicao(payload)) &&
+          precisaNormalizacao12Edicao(payload) ||
+          (payload.sumulaEventos1a14SyncVersion ?? 0) < SUMULA_GOLS_CARTOES_SYNC_VERSION) &&
         !meta?.fromCache
       ) {
         setNeedsRemoteRodada1Publish(true);
@@ -3102,7 +3122,12 @@ export default function App() {
         return j;
       });
 
-      return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
+      return {
+        ...prev,
+        ...(sumulaAtualizada.encerrada ? { classificacaoImportada: null } : {}),
+        sumulas: nextSumulas,
+        jogos: nextJogos,
+      };
     });
   };
 
@@ -3121,7 +3146,12 @@ export default function App() {
             : j
         );
 
-        return { ...prev, sumulas: nextSumulas, jogos: nextJogos };
+        return {
+          ...prev,
+          ...(sumulaParaSalvar.encerrada ? { classificacaoImportada: null } : {}),
+          sumulas: nextSumulas,
+          jogos: nextJogos,
+        };
       },
       true
     );
@@ -3132,6 +3162,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore((prev) => ({
       ...prev,
+      classificacaoImportada: null,
       jogos: prev.jogos.map((j) =>
         j.id === jogoId
           ? {
@@ -3218,6 +3249,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore((prev) => ({
       ...prev,
+      classificacaoImportada: null,
       jogos: prev.jogos.map((j) =>
         j.id === jogoId ? { ...j, status: jogoStatusSnapshot } : j
       ),
@@ -3253,8 +3285,13 @@ export default function App() {
       criadoEm: nowIso,
     };
     // Cartões vermelhos de Campeonato seguem exclusivamente as regras do ambiente Campeonatos
+    const ehLanceDePlacar =
+      evento.tipo === 'gol' ||
+      evento.tipo === 'gol_contra' ||
+      evento.tipo === 'penalti_marcado';
     void commitSumulaStore((prev) => ({
       ...prev,
+      ...(ehLanceDePlacar ? { classificacaoImportada: null } : {}),
       eventos: [...prev.eventos, evento],
     }));
   };
@@ -3263,6 +3300,7 @@ export default function App() {
     if (!isDiretoriaAtiva) return;
     void commitSumulaStore((prev) => ({
       ...prev,
+      classificacaoImportada: null,
       eventos: prev.eventos.filter((e) => e.id !== eventoId),
       disciplinaProcessos: (prev.disciplinaProcessos || []).filter(
         (p) => !(p.eventoId === eventoId && p.status === 'aguardando_comissao')
@@ -3279,6 +3317,7 @@ export default function App() {
       const removed = prev.eventos[realIdx];
       return {
         ...prev,
+        classificacaoImportada: null,
         eventos: prev.eventos.filter((_, i) => i !== realIdx),
         disciplinaProcessos: removed
           ? (prev.disciplinaProcessos || []).filter(
@@ -5791,6 +5830,8 @@ export default function App() {
                       campeoesHistoricos={store.campeoesHistoricos}
                       calendarioPresencas={store.calendarioPresencas || []}
                       planilhaRegistros={store.capasPlanilhaRegistros || []}
+                      capasZeroBackups={store.capasZeroBackups || []}
+                      capasZeroLog={store.capasZeroLog || []}
                       championshipTimes={store.times}
                       onOpenBabaRapido={isYuri ? (ev) => openBabaRapido(ev) : undefined}
                       onSaveCapasConfig={(next: CapasConfig) => {
@@ -5813,6 +5854,33 @@ export default function App() {
                           ...prev,
                           capasPlanilhaRegistros: next,
                         }));
+                      }}
+                      onZerarCapasAno={(ano: number): CapasZeroBackup | null => {
+                        if (!isDiretoriaAtiva) return null;
+                        const autorNome =
+                          loggedAssociado?.apelido ||
+                          loggedAssociado?.nome ||
+                          (isYuri ? 'Yuri (Direção)' : 'Direção');
+                        const { backup } = zerarPontuacaoCapasDoAno(
+                          store,
+                          ano,
+                          autorNome
+                        );
+                        commitStore((prev) => zerarPontuacaoCapasDoAno(prev, ano, autorNome).nextState);
+                        return backup;
+                      }}
+                      onRestaurarCapasAno={(backupId: string): boolean => {
+                        if (!isDiretoriaAtiva) return false;
+                        const autorNome =
+                          loggedAssociado?.apelido ||
+                          loggedAssociado?.nome ||
+                          (isYuri ? 'Yuri (Direção)' : 'Direção');
+                        const check = restaurarPontuacaoCapasDoAno(store, backupId, autorNome);
+                        if (!check.backupRestaurado) return false;
+                        commitStore((prev) =>
+                          restaurarPontuacaoCapasDoAno(prev, backupId, autorNome).nextState
+                        );
+                        return true;
                       }}
                       onAssignApelidoAssociado={handleAssignApelidoAssociado}
                       onCreateAssociadoWithInvite={
@@ -5858,6 +5926,13 @@ export default function App() {
                       jogos={store.jogos}
                       eventos={store.eventos}
                       sumulas={store.sumulas}
+                      onUpdateCampeonatoAtual={(patch: Partial<Campeonato>) => {
+                        if (!isDiretoriaAtiva) return;
+                        commitStore((prev) => ({
+                          ...prev,
+                          campeonatoAtual: { ...prev.campeonatoAtual, ...patch },
+                        }));
+                      }}
                       onUpdateConfig={(patch: Partial<ConfiguracoesAssociacao>) => {
                         if (!isDiretoriaAtiva) return;
                         commitStore((prev) => ({
