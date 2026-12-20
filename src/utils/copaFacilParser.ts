@@ -1,3 +1,5 @@
+import { isPlaceholderTeamName } from './teamEscudos';
+
 export interface ParsedCopaFacilJogo {
   rodada?: number;
   rodadaGlobal?: number;
@@ -165,12 +167,18 @@ export function parseCopaFacilText(rawText: string): ParsedCopaFacilBundle {
     // Metadados de torneio histórico / resumo
     const champMatch = line.match(/^(?:campe[aã]o|vencedor)\s*[:\-]\s*(.+)$/i);
     if (champMatch) {
-      result.torneio = { ...(result.torneio || {}), campeao: champMatch[1].trim() };
+      // Marcador do Copa Fácil antes do lançamento da final ("1º LUGAR")
+      // nunca vira campeão importado.
+      if (!isPlaceholderTeamName(champMatch[1])) {
+        result.torneio = { ...(result.torneio || {}), campeao: champMatch[1].trim() };
+      }
       continue;
     }
     const viceMatch = line.match(/^(?:vice(?:-campe[aã]o)?|2º colocado)\s*[:\-]\s*(.+)$/i);
     if (viceMatch) {
-      result.torneio = { ...(result.torneio || {}), vice: viceMatch[1].trim() };
+      if (!isPlaceholderTeamName(viceMatch[1])) {
+        result.torneio = { ...(result.torneio || {}), vice: viceMatch[1].trim() };
+      }
       continue;
     }
     const artResumoMatch = line.match(/^artilheiro\s*[:\-]\s*(.+)$/i);
